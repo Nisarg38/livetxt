@@ -109,7 +109,7 @@ class Client(BaseHTTPRequestHandler):
     def do_POST(self):
         if (
             self.path != "/turn"
-            or self.headers.get("Content-Type") != "application/json"
+            or self.headers.get_content_type() != "application/json"
             or self.headers.get("X-LiveTxt") != "playground"
         ):
             return self.respond(403, {})

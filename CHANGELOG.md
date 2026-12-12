@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Restore tools by their Python binding and choose replay for dynamic bindings. Preserve dataclass extras, enum keys and participant attributes.
+- Copy task and handoff histories, preserve tool call pairs and isolate discarded turn edits.
+- Recover from invalid model tool requests and request text after the tool budget or a handoff.
+- Adapt SDK task model and voice options, order transient speech and include tool arguments and call IDs in events.
+- Check aliased imports, reject missing channel senders and improve HTTP, Lambda and form handling.
+
 - Respect SDK turn hooks, recoverable tool errors, ephemeral speech and tool-initiated shutdown.
 - Isolate active model contexts, keep handoff replies and preserve retrieval edits.
 - Restore additional application state, journal supported random draws and verify SDK tool names during replay.

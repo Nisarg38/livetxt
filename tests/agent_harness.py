@@ -184,6 +184,7 @@ def run_agent(
             out = []
             for i, t in enumerate(turns, 1):
                 req = dict(t)
+                headers = req.pop("_headers", {})
                 route = req.pop("_route", "/v1/run")
                 ctype = req.pop("_content_type", "application/json")
                 raw_body = req.pop("_raw_body", None)
@@ -193,7 +194,9 @@ def run_agent(
                     if state is not None and "state" not in req:
                         req["state"] = state
                     raw_body = json.dumps(req)
-                res = mod.dispatch(route, "POST", {"content-type": ctype}, raw_body)
+                res = mod.dispatch(
+                    route, "POST", {"content-type": ctype, **headers}, raw_body
+                )
                 try:
                     body = json.loads(res.body)
                 except Exception:

@@ -687,7 +687,8 @@ if __name__ == "__main__":
             }
         ],
     )
-    assert r_bnd[0][0] == 422
+    assert r_bnd[0][0] == 200
+    assert any(e.get("is_error") for e in r_bnd[0][1]["events"])
     with MockOpenAI(
         lambda b, i: {
             "id": "1",

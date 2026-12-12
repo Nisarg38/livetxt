@@ -20,9 +20,13 @@ The builder walks reachable Python modules including regular packages, relative 
 
 A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2.10.6 and its WebAssembly dependencies. Those builds use a separate `-deps` directory and an external Workers SDK. Other third-party dependencies are conservative build errors on Workers. Python builds defer them to the host. The dependency versions in an application's own lockfile are not automatically reconciled.
 
+### Tool recovery
+
+On the portable engine an unknown tool or invalid arguments produce an error result for the model. The model can correct the call. After a handoff or when the tool budget runs out, LiveTxt requests a text reply with `tool_choice="none"`. Simulations need a final text frame for that reply.
+
 ### State restoration
 
-The portable engine first tries to sign a snapshot of the reachable application objects. It stores module-qualified agent classes, tool names, loaded modules, instance attributes, dataclasses and shared references. It reconstructs stored agents without calling their constructors. The entrypoint itself still runs on every request, including any constructors it calls. Keep setup repeatable.
+The portable engine first tries to sign a snapshot of the reachable application objects. It stores module-qualified agent classes, tool bindings by module and symbol or agent method, loaded modules, instance attributes, dataclasses and shared references. It reconstructs stored agents without calling their constructors. The entrypoint itself still runs on every request, including any constructors it calls. Keep setup repeatable.
 
 When an AgentTask needs input or the graph cannot encode a value, the portable engine can switch to bounded replay and later return to snapshots. The SDK engine always replays. Both paths can re-execute application code. Review [effect boundaries](stateless.md#effect-boundaries-and-failure-modes) before using real integrations. The public `state.userdata` view is included when JSON-compatible. Keep the full signed state private on your server. It may include instructions, private fields, HTTP responses and tool results. Old alpha states are incompatible with this revision.
 
@@ -78,7 +82,7 @@ POST JSON to these paths. In release send `Authorization: Bearer <LIVETXT_TOKEN>
 | `/v1/run` | Required string fields `conversation`, `id`, `input`. Optional `from`, `to`, object `metadata`, prior `state`, boolean `end` or `cancel`. Empty input permits greeting-only or shutdown. |
 | `/v1/stream` | Direct Workers only. Same identity as run. Invalid signed state fails before the SSE headers. Custom nodes can yield incremental deltas. The built-in provider sends one delta after receiving the complete reply. Commit only the terminal `result`. An `error` event invalidates provisional output. |
 | `/v1/webhook` | Generic trusted JSON event with the run fields, separate identity. |
-| `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Conversation defaults to a hash of the address pair. Encode form state and metadata as JSON and use lowercase true or false for flags. |
+| `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Both sender and recipient are required. Conversation defaults to a hash of the address pair. A form value of `transfer=false` skips transfer. Encode form state and metadata as JSON and use lowercase true or false for flags. |
 
 Channel endpoints adapt inbound data. The upstream server must verify provider signatures, authenticate users, normalize addresses, persist state and dispatch replies. No provider-specific webhook challenge, TwiML, outbound SMS, WhatsApp send or voice transfer is implemented. Phone attributes are virtual. No call SID is fabricated.
 
@@ -91,6 +95,6 @@ Successful responses contain `events`, ordered `messages`, `duplicate` and signe
 - With returned state, an identical ID and body deliver no additional messages. Conflicting reuse fails. Boundaries are 256 committed turns, 500,000 encoded state characters, 16,384 input characters, 512 events and five tool steps by default. Archive or start a new conversation before the limit.
 - Serialize turns per conversation, or atomically claim the inbound ID and compare the prior version before committing state and an outbox. [Example caller](../examples/caller.py) holds a SQLite write transaction across HTTP for simplicity. Use finer-grained locks in production. Never commit partial SSE output.
 - Concurrent stale snapshots, crashes before commit and external writes require downstream idempotency. Each portable tool gets a stable `context.idempotency_key` derived from identity, turn ID and journal position. Also validate operation and arguments at the write boundary. An arbitrary existing side effect cannot be made exactly-once by a stateless Worker.
-- `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn and commits the ID and a new state version. It cannot revoke an already running request or roll back a tool.
+- Choose at most one of `cancel:true` and `end:true`. `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn and commits the ID and a new state version. It cannot revoke an already running request or roll back a tool.
 
 See [reproduction and compatibility](verification.md) and [optional hosted product](hosting.md).

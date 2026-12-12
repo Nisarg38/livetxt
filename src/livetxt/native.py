@@ -33,7 +33,10 @@ async def native_request(data, previous, identity):
     except ValueError:
         raise Failure("SDK subprocess failed", 502)
     if "error" in result:
-        raise Failure(result["error"], result["status"])
+        exc = Failure(result["error"], result["status"])
+        if DEV and "detail" in result:
+            exc.detail = result["detail"]
+        raise exc
     return result["state"], result["events"]
 
 
@@ -51,7 +54,7 @@ def native_main():
         payload = encode(dict(state=result, events=turn.events))
     except Exception as exc:
         body, status = error(exc)
-        payload = encode(dict(error=body.get("detail") or body["error"], status=status))
+        payload = encode(dict(body, status=status))
     with os.fdopen(channel, "w") as dest:
         dest.write(payload)
     os._exit(0)
@@ -259,18 +262,30 @@ def sdk_modules(turn):
         def __init__(self, **kw):
             super().__init__(**options(kw))
 
-    Task = agents.AgentTask
+    Result = typing.TypeVar("Result")
+
+    class Task(agents.AgentTask[Result]):
+        def __init__(self, **kw):
+            super().__init__(**options(kw))
 
     UserData = typing.TypeVar("UserData")
 
     class Session(agents.AgentSession[UserData]):
         def __init__(self, **kw):
             super().__init__(**options(kw, True))
+            self._text_handles = []
+            self._ephemeral = []
 
         def say(self, text, **kwargs):
             handle = super().say(text, **kwargs)
+            self._text_handles.append(handle)
             if not kwargs.get("add_to_chat_ctx", True) and isinstance(text, str):
-                turn.event("message", text=text)
+
+                def delivered(done):
+                    if not done.interrupted:
+                        self._ephemeral.append((len(self.history.items), text))
+
+                handle.add_done_callback(delivered)
             return handle
 
         async def drain(self):
@@ -279,6 +294,10 @@ def sdk_modules(turn):
                 await super().drain()
 
         def shutdown(self, *, drain=True):
+            if not drain:
+                for handle in self._text_handles:
+                    if not handle.done():
+                        handle.interrupt(force=True)
             turn.journal.request["end"] = True
 
         async def aclose(self):
@@ -395,16 +414,34 @@ async def sdk_finish(turn):
                 raise Failure("Task still pending", 409)
             await session.finish_text()
         items = session.history.items
-        for item in items:
+        calls = {item.call_id: item for item in items if item.type == "function_call"}
+        pending = session._ephemeral
+        for index, item in enumerate(items):
+            while pending and pending[0][0] <= index:
+                turn.event("message", text=pending.pop(0)[1])
             if item.id in emitted:
                 continue
             emitted.add(item.id)
             if item.type == "message" and item.role == "assistant":
                 turn.event("message", text=item.text_content)
             elif item.type == "function_call_output":
+                call = calls.get(item.call_id)
+                try:
+                    args = json.loads(call.arguments) if call else {}
+                except ValueError:
+                    args = {}
+                # Provider-generated call IDs may differ during replay.
                 turn.event(
-                    "tool", name=item.name, output=item.output, is_error=item.is_error
+                    "tool",
+                    name=item.name,
+                    args=args,
+                    output=item.output,
+                    is_error=item.is_error,
                 )
+                if not turn.journal.replaying:
+                    turn.events[-1]["call_id"] = item.call_id
+        while pending:
+            turn.event("message", text=pending.pop(0)[1])
         userdata = public_data(getattr(session, "_userdata", None))
         turn.journal.record("sdk.boundary", [agent, userdata, waiting])
         if not turn.journal.advance():

@@ -149,6 +149,8 @@ def main():
     if args.simulate and not dev or args.dry_run and args.action != "deploy":
         parser.error("--simulate requires dev and --dry-run requires deploy")
     name = args.name or "livetxt-" + re.sub("[^a-z0-9-]", "-", args.worker.stem.lower())
+    if not args.name and len(name) > 63:
+        name = name[:54] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
     target = "python" if args.target == "aws" else args.target
     if args.requirements and target not in ("docker", "cloudflare", "aws-image"):
         parser.error("--requirements requires a container target")

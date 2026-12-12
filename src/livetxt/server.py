@@ -43,9 +43,17 @@ async def fetch(url, method, headers, body, timeout=30, redirect="follow"):
                 build_opener(NoRedirect()) if redirect == "manual" else build_opener()
             )
             with opener.open(req, timeout=timeout) as response:
-                return Response(response.read().decode(), response.status)
+                return Response(
+                    response.read().decode(
+                        response.headers.get_content_charset() or "utf-8",
+                        errors="replace",
+                    ),
+                    response.status,
+                )
         except HTTPError as e:
             return Response(e.read().decode(errors="replace"), e.code)
+        except OSError:
+            raise Failure("Upstream connection failed", 502) from None
 
     return await asyncio.to_thread(perform)
 
@@ -86,7 +94,14 @@ def handler(event, context):
     """Lambda Function URL / API Gateway HTTP API payload v2."""
     body = event.get("body") or ""
     if event.get("isBase64Encoded"):
-        body = base64.b64decode(body).decode()
+        try:
+            body = base64.b64decode(body, validate=True).decode()
+        except (TypeError, ValueError):
+            return dict(
+                statusCode=400,
+                headers={"content-type": "application/json"},
+                body=json.dumps({"error": "Invalid request body"}),
+            )
     response = dispatch(
         event["rawPath"],
         event["requestContext"]["http"]["method"],
@@ -130,11 +145,18 @@ class LocalHandler(BaseHTTPRequestHandler):
             n = int(size, 16)
             if n + len(data) > 600000:
                 raise OverflowError()
+            if not n:
+                # Discard bounded optional trailers, never treat them as headers.
+                for _ in range(64):
+                    trailer = self.rfile.readline(1024)
+                    if trailer == b"\r\n":
+                        return data
+                    if not trailer.endswith(b"\r\n") or b":" not in trailer:
+                        raise ValueError()
+                raise ValueError()
             chunk = self.rfile.read(n)
             if len(chunk) != n or self.rfile.read(2) != b"\r\n":
                 raise ValueError()
-            if not n:
-                return data
             data.extend(chunk)
 
     def do_POST(self):

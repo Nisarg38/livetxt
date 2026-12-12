@@ -73,7 +73,7 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 - State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
 
-The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Two passed the portable static checks and seven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
+The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Three passed the portable static checks and seven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
 
 ## Verify and contribute
 

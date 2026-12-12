@@ -138,7 +138,15 @@ class Project:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "read_text"
-                and not node.args
+                and (
+                    not node.args
+                    or (
+                        len(node.args) == 1
+                        and not node.keywords
+                        and isinstance(node.args[0], ast.Constant)
+                        and node.args[0].value in ("utf8", "utf-8", "UTF-8")
+                    )
+                )
                 and all(
                     k.arg == "encoding"
                     and isinstance(k.value, ast.Constant)
@@ -148,16 +156,21 @@ class Project:
             ):
                 continue
             path = node.func.value
-            if not (
+            parts = []
+            while (
                 isinstance(path, ast.BinOp)
                 and isinstance(path.op, ast.Div)
-                and ast.unparse(path.left)
-                in ("Path(__file__).parent", "pathlib.Path(__file__).parent")
                 and isinstance(path.right, ast.Constant)
                 and isinstance(path.right.value, str)
             ):
+                parts.append(path.right.value)
+                path = path.left
+            if not parts or ast.unparse(path) not in (
+                "Path(__file__).parent",
+                "pathlib.Path(__file__).parent",
+            ):
                 continue
-            relative = Path(path.right.value)
+            relative = Path(*reversed(parts))
             asset = file.parent / relative
             if (
                 not asset.resolve().is_relative_to(self.root)
@@ -170,7 +183,9 @@ class Project:
                     f"{file.name}:{node.lineno}: unsafe or missing text asset {relative}"
                 )
                 continue
-            self.assets.append(asset.relative_to(self.root).as_posix())
+            label = asset.relative_to(self.root).as_posix()
+            if label not in self.assets:
+                self.assets.append(label)
             replacements.append((node, repr(asset.read_text()).encode()))
         raw = source.encode()
         lines = raw.splitlines(keepends=True)
@@ -202,6 +217,23 @@ class Project:
         self.sources[name] = self.bundle_text(file, source, tree)
         if name == "__main__" and package:
             self.include(package, str(file))
+        aliases = {}
+        for statement in ast.walk(tree):
+            if isinstance(statement, ast.ImportFrom) and statement.module:
+                for alias in statement.names:
+                    aliases[alias.asname or alias.name] = (
+                        statement.module + "." + alias.name
+                    )
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    if alias.asname:
+                        aliases[alias.asname] = alias.name
+
+        def canonical(expr):
+            raw = ast.unparse(expr)
+            root = raw.split(".")[0].split("[")[0]
+            return aliases.get(root, root) + raw[len(root) :]
+
         for node in ast.walk(tree):
             where = (
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
@@ -244,7 +276,7 @@ class Project:
                     f"{where}: finally spanning await may run on suspension"
                 )
             elif isinstance(node, ast.ClassDef):
-                if any("AgentTask" in ast.unparse(b) for b in node.bases):
+                if any("AgentTask" in canonical(b) for b in node.bases):
                     self.tasks.append(name + "." + node.name)
                 if any(ast.unparse(b).split(".")[-1] == "Agent" for b in node.bases):
                     self.agents.append(name + "." + node.name)
@@ -256,6 +288,7 @@ class Project:
                     self.tools.append(name + "." + node.name)
             elif isinstance(node, ast.Call):
                 call = ast.unparse(node.func)
+                resolved = canonical(node.func)
                 if (
                     call in ("importlib.import_module", "import_module", "__import__")
                     and node.args
@@ -268,17 +301,23 @@ class Project:
                     ):
                         self.include(literal.value, where)
                 if (
-                    call.startswith(("random.", "secrets."))
-                    and call
+                    resolved.startswith(("random.", "secrets."))
+                    and resolved
                     not in (
                         "random.randint",
                         "random.random",
                         "random.randrange",
                         "random.uniform",
                     )
-                ) or call in ("uuid.uuid4", "time.time"):
+                ) or resolved in (
+                    "uuid.uuid4",
+                    "time.time",
+                    "datetime.datetime.now",
+                    "datetime.datetime.utcnow",
+                    "datetime.date.today",
+                ):
                     self.replay_risks.append(
-                        f"{where}: unrecorded nondeterminism {call}"
+                        f"{where}: unrecorded nondeterminism {resolved}"
                     )
                 if call.split(".")[-1] == "function_tool":
                     self.warnings.append(f"{where}: runtime tool registration")
@@ -292,7 +331,16 @@ class Project:
                     self.warnings.append(
                         f"{where}: review dynamic code or resource {call}"
                     )
-                if call in (
+                if resolved in (
+                    "os.remove",
+                    "os.rename",
+                    "os.replace",
+                    "os.unlink",
+                    "os.rmdir",
+                    "os.mkdir",
+                    "os.write",
+                    "os.popen",
+                    "builtins.open",
                     "open",
                     "os.system",
                     "exec",
@@ -309,7 +357,9 @@ class Project:
                         ".connect_ex",
                     )
                 ):
-                    self.replay_risks.append(f"{where}: unrecorded operation {call}")
+                    self.replay_risks.append(
+                        f"{where}: unrecorded operation {resolved}"
+                    )
                 if any(
                     k.arg == "ivr_detection"
                     and isinstance(k.value, ast.Constant)
