@@ -188,6 +188,12 @@ class EndCallTool:
     tool_name = "end_call"
     description = "Request end of conversation"
 
+    def __init__(self, *, extra_description="", delete_room=False):
+        self.extra_description = extra_description
+        self.delete_room = delete_room
+        if extra_description:
+            self.description += " " + extra_description
+
     async def __call__(self):
         raise Failure("Voice termination unavailable", 409)
 
@@ -346,7 +352,7 @@ class SessionBase(EventEmitter):
     def __init__(self, *, userdata=None, llm=None, max_tool_steps=5, **kw):
         super().__init__(
             userdata=userdata,
-            llm=llm,
+            llm=self.turn.text_model(model=llm) if isinstance(llm, str) else llm,
             max_tool_steps=max_tool_steps,
             history=History(),
             pending=[],
@@ -356,6 +362,7 @@ class SessionBase(EventEmitter):
 
     def shutdown(self, *, drain=True, **kwargs):
         if not drain:
+            self.abort_generation = True
             self.interrupt()
         self.turn.journal.request["end"] = True
 
@@ -366,8 +373,6 @@ class SessionBase(EventEmitter):
         turn = self.turn
         if hasattr(turn, "session"):
             raise Failure("Only one session per turn is supported")
-        if turn.restore_setup and turn.setup_index != len(turn.setup):
-            raise Failure("Setup HTTP history incomplete", 409)
         turn.session = self
         self.participant = await turn.ctx.wait_for_participant()
         if turn.previous:
@@ -385,11 +390,13 @@ class SessionBase(EventEmitter):
             if getattr(agent, "chat_ctx", None) is not None:
                 self.history = agent.chat_ctx.copy()
             await self.activate(agent)
+        turn.post_start = True
 
     async def activate(self, agent, resume=False):
         previous = getattr(self, "current_agent", None)
         if previous and hasattr(previous, "on_exit"):
             await previous.on_exit()
+            await self.drain()
         self.current_agent = agent
         agent.session, agent.chat_ctx = (
             self,
@@ -445,6 +452,7 @@ class SessionBase(EventEmitter):
         return self.schedule(lambda: self.reply(user_input, instructions))
 
     async def reply(self, text=None, instructions=None, *, budget=None):
+        transient = None
         if budget is None:
             budget = self.max_tool_steps
         if text is not None:
@@ -453,17 +461,26 @@ class SessionBase(EventEmitter):
                 try:
                     ctx = self.current_agent.chat_ctx.copy()
                     await self.current_agent.on_user_turn_completed(ctx, msg)
-                    self.current_agent.chat_ctx = ctx
+                    if ctx.to_dict() != self.current_agent.chat_ctx.to_dict():
+                        transient = ctx
                 except StopResponse:
                     return
             await self.append(msg)
+            if transient is not None:
+                transient.items.append(msg)
+                cursor = len(self.history.items)
         for step in range(budget + 1):
+            if getattr(self, "abort_generation", False):
+                return
             agent = self.current_agent
+            if transient is not None:
+                transient.items.extend(self.history.items[cursor:])
+                cursor = len(self.history.items)
             tools = {t.tool_name: t for t in agent.tools}
             choice = "none" if step == budget else "auto"
             resp = None
             if hasattr(agent, "llm_node"):
-                context = agent.chat_ctx.copy()
+                context = (transient or agent.chat_ctx).copy()
                 context.items.insert(0, Message("system", agent.instructions))
                 if instructions:
                     context.add_message(role="system", content=instructions)
@@ -480,17 +497,22 @@ class SessionBase(EventEmitter):
                     frame = await self.turn.collect(resp)
                     tools = {t.tool_name: t for t in offered}
             else:
+                context = None
+                if transient is not None:
+                    context = transient.copy()
+                    context.items.insert(0, Message("system", agent.instructions))
                 frame = await self.turn.infer(
-                    agent, tools, instructions, tool_choice=choice
+                    agent, tools, instructions, context=context, tool_choice=choice
                 )
+            if frame == "":
+                return
             if isinstance(frame, str):
                 if not hasattr(agent, "llm_node") or isinstance(resp, DefaultModel):
                     self.turn.event("delta", text=frame)
                 await self.send(frame)
                 return
             if step == budget:
-                # Never execute another call after exhausting the tool budget.
-                return
+                raise Failure("Model ignored tool_choice=none", 502)
             if await self.invoke(frame, tools) or (
                 isinstance(agent, TextTask) and agent.done()
             ):
@@ -572,11 +594,19 @@ class SessionBase(EventEmitter):
             result = None
         except ToolError as exc:
             result, error = str(exc), True
-        if is_dataclass(result) and not inspect.isclass(result):
-            result = asdict(result)
-        elif hasattr(result, "model_dump"):
-            result = result.model_dump(mode="json")
-        output = result if isinstance(result, str) else encode(result)
+        except Failure:
+            raise
+        except Exception:
+            result, error = "An internal error occurred while executing the tool.", True
+        try:
+            if is_dataclass(result) and not inspect.isclass(result):
+                result = asdict(result)
+            elif hasattr(result, "model_dump"):
+                result = result.model_dump(mode="json")
+            output = result if isinstance(result, str) else encode(result)
+        except (ValueError, TypeError):
+            result, error = "Tool returned an unsupported result.", True
+            output = result
         item = Options(
             type="function_call_output",
             name=name,
@@ -771,10 +801,22 @@ class Snapshot:
     def tool_ref(self, agent, tool):
         # Resolve identity at save time. Display names are scoped to a toolset.
         if isinstance(tool, EndCallTool):
-            return ["builtin", "end_call", tool.tool_name]
+            return [
+                "builtin",
+                [tool.extra_description, tool.delete_room],
+                tool.tool_name,
+            ]
         if inspect.ismethod(tool) and tool.__self__ is agent:
             for key in dir(type(agent)):
                 if getattr(type(agent), key) is tool.__func__:
+                    return ["method", key, tool.tool_name]
+        if inspect.isfunction(tool):
+            for key in dir(type(agent)):
+                if (
+                    inspect.getattr_static(type(agent), key, None).__class__
+                    is staticmethod
+                    and getattr(type(agent), key) is tool
+                ):
                     return ["method", key, tool.tool_name]
         if inspect.isfunction(tool) and not tool.__closure__:
             module = tool.__module__
@@ -791,7 +833,7 @@ class Snapshot:
         elif module == "method":
             tool = getattr(agent, key, None)
         else:
-            tool = EndCallTool()
+            tool = EndCallTool(extra_description=key[0], delete_room=key[1])
         if getattr(tool, "tool_name", None) != expected:
             raise Failure("Snapshot tool binding changed", 409)
         return tool
@@ -878,7 +920,7 @@ class Snapshot:
             else:
                 data = value if kind == "dict" else vars(value)
             for k in data:
-                if kind == "dict" and (type(k) is int or isinstance(k, Enum)):
+                if kind == "dict" and not isinstance(k, str):
                     continue
                 if (
                     not isinstance(k, str)
@@ -888,6 +930,11 @@ class Snapshot:
                         and type(data[k]) is not bool
                         and any(
                             word in k.lower()
+                            and not (
+                                word == "authorization"
+                                and k.lower()
+                                in ("authorization_status", "prior_authorization")
+                            )
                             for word in (
                                 "api_key",
                                 "password",
@@ -902,9 +949,7 @@ class Snapshot:
                     raise Failure(
                         "Unsafe state field. Keep credentials outside serialized data."
                     )
-            if kind == "dict" and any(
-                type(k) is int or isinstance(k, Enum) for k in data
-            ):
+            if kind == "dict" and any(type(k) is not str for k in data):
                 node.update(
                     kind="mapping",
                     data=[[self.pack(k), self.pack(v)] for k, v in data.items()],
@@ -1021,9 +1066,25 @@ def http_adapter(turn):
             super().__init__(f"HTTP tool returned {response.status_code}", 502)
             self.response = response
 
+    class Headers(dict):
+        def __getitem__(self, key):
+            return super().__getitem__(key.lower())
+
+        def get(self, key, default=None):
+            return super().get(key.lower(), default)
+
+        def __contains__(self, key):
+            return super().__contains__(key.lower())
+
     class Reply:
-        def __init__(self, status, text):
+        def __init__(self, status, text, headers, encoded):
             self.status_code = status
+            import base64
+
+            self.headers = Headers(headers)
+            self.content = (
+                base64.b64decode(encoded) if encoded is not None else text.encode()
+            )
             self.text = text
             self.is_success = 200 <= status < 300
 
@@ -1085,11 +1146,24 @@ def http_adapter(turn):
             if body is not None and not isinstance(body, str):
                 raise Failure("Only text and JSON HTTP payloads supported")
             tape = turn.journal
-            setup = not hasattr(turn, "session")
+            setup = not hasattr(turn, "session") or (
+                turn.booting
+                and getattr(turn, "post_start", False)
+                and not tape.consumed
+            )
             follow = (
                 self.follow_redirects if follow_redirects is None else follow_redirects
             )
-            key = digest([method, url, h, body, follow])
+            key = digest(
+                [
+                    method,
+                    url,
+                    h,
+                    body,
+                    follow,
+                    getattr(turn, "post_start", False) if setup else None,
+                ]
+            )
             if setup:
                 n = turn.setup_index
                 turn.setup_index += 1
@@ -1127,8 +1201,28 @@ def http_adapter(turn):
                 )
             except TimeoutError:
                 raise Failure("HTTP tool timed out", 504) from None
-            value = [response.status, await response.text()]
-            if len(value[1]) > 100000:
+            import base64
+
+            headers = {
+                k.lower(): v
+                for k, v in response.headers.items()
+                if k.lower()
+                not in (
+                    "set-cookie",
+                    "authorization",
+                    "proxy-authorization",
+                    "x-api-key",
+                )
+            }
+            if TARGET == "workers":
+                raw = bytes(await response.bytes())
+                text = raw.decode(errors="replace")
+            else:
+                raw = response.content
+                text = await response.text()
+            encoded = None if text.encode() == raw else base64.b64encode(raw).decode()
+            value = [response.status, text, headers, encoded]
+            if len(raw) > 100000:
                 raise Failure("HTTP result exceeds replay budget", 413)
             if setup:
                 turn.setup.append([key, value])
@@ -1252,6 +1346,7 @@ class TextTask(Agent):
             getattr(self, "chat_ctx", None) or History(),
         )
         turn.event("task_started", agent=type(self).__name__)
+        inherited = {id(item): item for item in self.chat_ctx.items}
         await self.on_enter()
         await session.drain()
         while not self.done():
@@ -1265,6 +1360,15 @@ class TextTask(Agent):
                     turn.suspended = True
                     raise Waiting()
         await self.on_exit()
+        await session.drain()
+        # Merge only new dialogue. Inherited messages and task-local tools stay private.
+        parent.chat_ctx.items.extend(
+            item
+            for item in self.chat_ctx.items
+            if id(item) not in inherited
+            and item.type == "message"
+            and item.role in ("user", "assistant")
+        )
         session.current_agent = parent
         turn.event("task_completed", agent=type(self).__name__)
         if isinstance(self._result, Exception):
@@ -1367,6 +1471,16 @@ class Turn:
             raise Failure("Realtime model requires a text adapter", 422)
         if not model and isinstance(configured, OpenAI):
             model = getattr(configured, "model", None)
+            if isinstance(model, str) and model.startswith("openai/"):
+                model = model.split("/", 1)[1]
+            elif (
+                isinstance(model, str)
+                and "/" in model
+                and not provider_config(self.env)
+            ):
+                raise Failure(
+                    "Configure a compatible LIVETXT_BASE_URL for this provider", 503
+                )
         url = "https://api.openai.com/v1/chat/completions"
         custom = provider_config(self.env)
         if getattr(configured, "provider", None) and not custom:
@@ -1464,6 +1578,10 @@ class Turn:
         Session.turn = turn
 
         class TextModel(OpenAI):
+            @classmethod
+            def with_ollama(cls, **kw):
+                return cls(provider="ollama", **kw)
+
             @classmethod
             def with_groq(cls, **kw):
                 return cls(provider="groq", **kw)
@@ -1585,7 +1703,9 @@ class Turn:
                         try:
                             hints[field] = eval(hint, vars(mod), {c.__name__: c})
                         except NameError:
-                            pass
+                            hints[field] = typing.ForwardRef(hint)
+                        if isinstance(hints[field], str):
+                            hints[field] = typing.ForwardRef(hints[field])
                 return dataclasses.dataclass(c, **options)
 
             return decorate(cls) if cls else decorate
@@ -1630,8 +1750,20 @@ class Turn:
 
         def draw(name):
             def sample(*args, **kwargs):
-                if not hasattr(turn, "session"):
-                    key = digest(["setup.random", name, args, kwargs])
+                if not hasattr(turn, "session") or (
+                    turn.booting
+                    and getattr(turn, "post_start", False)
+                    and not turn.journal.consumed
+                ):
+                    key = digest(
+                        [
+                            "setup.random",
+                            name,
+                            args,
+                            kwargs,
+                            getattr(turn, "post_start", False),
+                        ]
+                    )
                     index = turn.setup_index
                     turn.setup_index += 1
                     if turn.restore_setup:
@@ -1665,12 +1797,29 @@ class Turn:
                     if child in PROGRAMS and not hasattr(obj, part):
                         execute(child)
                 return obj if fromlist else self.modules[root]
-            if (
-                ENGINE == "sdk"
-                and not SIMULATION
-                and not self.override_provider
-                and (name == "livekit.plugins" or name.startswith("livekit.plugins."))
+            if ENGINE == "sdk" and (
+                name == "livekit.plugins" or name.startswith("livekit.plugins.")
             ):
+                # Prefer text adapters for covered plugins. Leave other installed
+                # SDK plugins available in this turn's isolated subprocess.
+                requested = parts[1:2] or list(fromlist or ())
+                if (SIMULATION or self.override_provider) and requested:
+                    for part in requested:
+                        if not hasattr(self.voice_plugins, part):
+                            try:
+                                plugin = importlib.import_module(
+                                    "livekit.plugins." + part
+                                )
+                            except ImportError as exc:
+                                raise Failure(
+                                    "Install SDK plugin livekit.plugins." + part, 503
+                                ) from exc
+                            setattr(self.voice_plugins, part, plugin)
+                    obj = self.modules[root]
+                    if fromlist:
+                        for part in parts:
+                            obj = getattr(obj, part)
+                    return obj
                 mod = builtins.__import__(name, globals, locals, fromlist, 0)
                 if fromlist:
                     return mod
@@ -1713,6 +1862,25 @@ class Turn:
                 module.__path__ = [module.__file__.rsplit("/", 1)[0]]
             exec(PROGRAMS[name], vars(module))
             for cls in list(vars(module).values()):
+                if (
+                    inspect.isclass(cls)
+                    and cls.__module__ == name
+                    and is_dataclass(cls)
+                ):
+                    namespace = vars(module)
+                    hints = typing.get_type_hints(
+                        cls,
+                        namespace,
+                        dict(namespace, **vars(cls)),
+                        include_extras=True,
+                    )
+                    for field in fields(cls):
+                        if field.name in cls.__annotations__:
+                            cls.__annotations__[field.name] = field.type = hints[
+                                field.name
+                            ]
+                            if field.init and "__init__" in vars(cls):
+                                cls.__init__.__annotations__[field.name] = field.type
                 if (
                     inspect.isclass(cls)
                     and cls.__module__ == name
@@ -1809,6 +1977,8 @@ class Turn:
         if setup:
             await resolve(setup(self.ctx.proc))
         await self.server.entrypoint_fnc(self.ctx)
+        if self.restore_setup and self.setup_index != len(self.setup):
+            raise Failure("Setup HTTP history incomplete", 409)
         self.booting = False
         if not hasattr(self, "session"):
             raise Failure("Entrypoint did not start AgentSession")
@@ -1905,7 +2075,15 @@ def validate_request(data, key):
         [REVISION, data["channel"], data["conversation"], data["from"], data["to"]]
     )
     seen, version = {}, 0
-    fingerprint = digest(data)
+    fingerprint = digest(
+        dict(
+            data,
+            metadata=data.get(
+                "metadata",
+                (previous.get("metadata", {}) if isinstance(previous, dict) else {}),
+            ),
+        )
+    )
     if previous is not None:
         if not isinstance(previous, dict):
             raise Failure("Invalid state", 409)

@@ -132,6 +132,8 @@ def sdk_modules(turn):
     class Stream(llm.LLMStream):
         async def _run(self):
             model = self._llm
+            if getattr(turn, "abort_generation", False):
+                return
             try:
                 context = [
                     [
@@ -217,6 +219,8 @@ def sdk_modules(turn):
                     turn.journal.record("sdk.model", key, chunks)
                 for chunk in chunks:
                     self._event_ch.send_nowait(llm.ChatChunk.model_validate(chunk))
+            except agents.APIError:
+                fault(Failure("SDK provider failed", 502))
             except Exception as exc:
                 fault(exc)
 
@@ -254,6 +258,8 @@ def sdk_modules(turn):
             "turn_handling",
         ):
             kw.pop(attr, None)
+        if kw.get("llm") is agents.NOT_GIVEN:
+            kw.pop("llm")
         if session or "llm" in kw:
             kw["llm"] = Model(kw.get("llm"))
         return kw
@@ -275,6 +281,29 @@ def sdk_modules(turn):
             super().__init__(**options(kw, True))
             self._text_handles = []
             self._ephemeral = []
+            self._turn_context = None
+
+        def generate_reply(self, **kwargs):
+            if self._turn_context is not None:
+                kwargs.setdefault("chat_ctx", self._turn_context)
+                self._turn_context = None
+            handle = super().generate_reply(**kwargs)
+            self._text_handles.append(handle)
+            return handle
+
+        async def flush_text(self):
+            # Detached greetings and hook speech may outlive the captured run.
+            # A parent waiting on an AgentTask must stay suspended instead.
+            for handle in self._text_handles:
+                if (
+                    isinstance(self.current_agent, agents.AgentTask)
+                    and not self.current_agent.done()
+                ):
+                    break
+                if not handle.done():
+                    await handle
+            if turn.fault:
+                raise turn.fault
 
         def say(self, text, **kwargs):
             handle = super().say(text, **kwargs)
@@ -295,6 +324,7 @@ def sdk_modules(turn):
 
         def shutdown(self, *, drain=True):
             if not drain:
+                turn.abort_generation = True
                 for handle in self._text_handles:
                     if not handle.done():
                         handle.interrupt(force=True)
@@ -385,6 +415,7 @@ async def sdk_finish(turn):
             raise turn.fault
 
     await settle(turn.start_result)
+    await session.flush_text()
     while True:
         req = turn.journal.request
         if req["input"]:
@@ -400,8 +431,9 @@ async def sdk_finish(turn):
                 pass
             else:
                 if before != context.to_dict():
-                    await active.update_chat_ctx(context)
+                    session._turn_context = context
                 await settle(session.run(user_input=message.text_content or ""))
+        await session.flush_text()
         from livekit.agents import AgentTask
 
         waiting = (

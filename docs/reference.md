@@ -20,9 +20,15 @@ The builder walks reachable Python modules including regular packages, relative 
 
 A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2.10.6 and its WebAssembly dependencies. Those builds use a separate `-deps` directory and an external Workers SDK. Other third-party dependencies are conservative build errors on Workers. Python builds defer them to the host. The dependency versions in an application's own lockfile are not automatically reconciled.
 
+### Conversation boundaries
+
+Use `on_user_turn_completed(turn_ctx, new_message)` to inject retrieval results into the current generation. Edits to that temporary context expire before the next user turn. Use `update_chat_ctx()` for deliberate changes to the agent's history. A completed portable task returns its new user and assistant messages to the parent. Its private tool exchanges stay local to the task.
+
+The SDK adapter waits for unawaited greeting and moderation speech before sending the response. Calling `shutdown(drain=False)` interrupts queued speech and prevents further model output. Constructing an `EndCallTool` with voice options is supported. Invoking it returns a conflict because no call exists.
+
 ### Tool recovery
 
-On the portable engine an unknown tool or invalid arguments produce an error result for the model. The model can correct the call. After a handoff or when the tool budget runs out, LiveTxt requests a text reply with `tool_choice="none"`. Simulations need a final text frame for that reply.
+On the portable engine an unknown tool or invalid arguments produce an error result for the model. A Python tool exception or an unsupported result also produces an error event with a generic message. Intentional `ToolError` messages are visible to the model. The model can correct the call. Runtime failures such as a replay conflict or denied voice operation still fail the request. After a handoff or when the tool budget runs out, LiveTxt requests a text reply with `tool_choice="none"`. Simulations need a final text frame for that reply. If the model asks for another tool at that point, the portable engine returns HTTP 502 without executing that extra tool. Previously completed external writes still require idempotency.
 
 ### State restoration
 

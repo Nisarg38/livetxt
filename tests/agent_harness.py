@@ -25,6 +25,11 @@ class MockOpenAI:
                 body = json.loads(self.rfile.read(n).decode())
                 outer.received.append((self.path, dict(self.headers), body))
                 resp = outer.handler_fn(body, len(outer.received) - 1)
+                if isinstance(resp, tuple):
+                    status, resp = resp
+                    if status != 200:
+                        self.send_error(status)
+                        return
                 if body.get("stream"):
                     msg = resp["choices"][0]["message"]
                     chunks = []

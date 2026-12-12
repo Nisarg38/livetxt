@@ -168,6 +168,8 @@ class Project:
             if not parts or ast.unparse(path) not in (
                 "Path(__file__).parent",
                 "pathlib.Path(__file__).parent",
+                "Path(__file__).resolve().parent",
+                "pathlib.Path(__file__).resolve().parent",
             ):
                 continue
             relative = Path(*reversed(parts))
@@ -289,6 +291,8 @@ class Project:
             elif isinstance(node, ast.Call):
                 call = ast.unparse(node.func)
                 resolved = canonical(node.func)
+                if resolved.startswith("livekit.agents.beta.workflows."):
+                    call = resolved.removeprefix("livekit.agents.")
                 if (
                     call in ("importlib.import_module", "import_module", "__import__")
                     and node.args

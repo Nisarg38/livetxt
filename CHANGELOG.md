@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Deliver unawaited SDK greetings and moderation speech within the originating turn. Keep retrieval edits scoped to one generation and return nested task dialogue to its parent.
+- Resolve forward-referenced dataclasses in the application module, including imported schemas.
+- Recover from tool exceptions, report SDK provider failures as upstream errors and stop generating after immediate shutdown.
+- Preserve tuple mapping keys, support response bytes and headers, replay post-start setup HTTP and normalize inherited metadata for retries.
+
 - Restore tools by their Python binding and choose replay for dynamic bindings. Preserve dataclass extras, enum keys and participant attributes.
 - Copy task and handoff histories, preserve tool call pairs and isolate discarded turn edits.
 - Recover from invalid model tool requests and request text after the tool budget or a handoff.

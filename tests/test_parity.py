@@ -343,14 +343,19 @@ if __name__ == "__main__":
             src, engine="portable", turns=[{"input": "go", "model_frames": frames}]
         )
         assert s[0][0] == 200
-        assert p[0][0] == 200
-        assert len(_tool_outputs(p[0][1])) == 1
+        if isinstance(frames[1], dict):
+            assert p[0][0] == 502 and "tool_choice" in p[0][1]["error"]
+        else:
+            assert p[0][0] == 200
+            assert len(_tool_outputs(p[0][1])) == 1
 
 
 def test_setup_draw():
+    requests = []
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            requests.append(self.path)
             raw = json.dumps({"path": self.path}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -378,6 +383,8 @@ async def entrypoint(ctx: JobContext):
     async with httpx.AsyncClient() as c:
         r = await c.get(f"http://127.0.0.1:{port}/{{bucket}}")
     await AgentSession(llm="openai/gpt-4o-mini").start(agent=A(r.json()["path"]), room=ctx.room)
+    async with httpx.AsyncClient() as c:
+        assert (await c.get("http://127.0.0.1:{port}/after")).json()["path"] == "/after"
 
 if __name__ == "__main__":
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
@@ -391,6 +398,7 @@ if __name__ == "__main__":
         assert [st for st, _ in s] == [200, 200]
         assert p[0][0] == 200 and p[0][1]["state"]["mode"] == "snapshot"
         assert p[1][0] == 200
+        assert requests.count("/after") == 2 and len(requests) == 4
     finally:
         srv.shutdown()
         srv.server_close()
@@ -816,7 +824,10 @@ class A(Agent):
     @function_tool
     async def fetch_latin(self) -> str:
         async with httpx.AsyncClient() as c:
-            return (await c.get("http://127.0.0.1:{port}/latin")).text
+            response = await c.get("http://127.0.0.1:{port}/latin")
+            assert response.headers["Content-Type"].startswith("text/plain")
+            assert response.content == "café".encode("latin-1")
+            return response.text
     @function_tool
     async def fetch_err(self) -> str:
         async with httpx.AsyncClient() as c:
@@ -1079,7 +1090,7 @@ def test_builder_and_playground():
             "from pathlib import Path\n"
             'A = (Path(__file__).parent / "sub/a.md").read_text(encoding="utf-8")\n'
             'B = (Path(__file__).parent / "sub" / "a.md").read_text(encoding="utf-8")\n'
-            'C = (Path(__file__).parent / "b.md").read_text("utf-8")\n'
+            'C = (Path(__file__).resolve().parent / "b.md").read_text("utf-8")\n'
         )
         proj = Project(entry)
         assert set(proj.assets) == {"sub/a.md", "b.md"}

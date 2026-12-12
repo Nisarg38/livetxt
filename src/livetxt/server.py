@@ -42,16 +42,22 @@ async def fetch(url, method, headers, body, timeout=30, redirect="follow"):
             opener = (
                 build_opener(NoRedirect()) if redirect == "manual" else build_opener()
             )
-            with opener.open(req, timeout=timeout) as response:
-                return Response(
-                    response.read().decode(
-                        response.headers.get_content_charset() or "utf-8",
-                        errors="replace",
-                    ),
-                    response.status,
-                )
-        except HTTPError as e:
-            return Response(e.read().decode(errors="replace"), e.code)
+            try:
+                upstream = opener.open(req, timeout=timeout)
+            except HTTPError as exc:
+                upstream = exc
+            with upstream:
+                raw = upstream.read(100001)
+                if len(raw) > 100000:
+                    raise Failure("HTTP response too large", 413)
+                charset = upstream.headers.get_content_charset() or "utf-8"
+                try:
+                    text = raw.decode(charset, errors="replace")
+                except LookupError:
+                    text = raw.decode(errors="replace")
+                result = Response(text, upstream.status)
+                result.content, result.headers = raw, dict(upstream.headers)
+                return result
         except OSError:
             raise Failure("Upstream connection failed", 502) from None
 

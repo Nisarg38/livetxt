@@ -10,6 +10,14 @@
   "frequent_errors": [
     [
       "unsupported text operation beta.workflows.GetEmailTask",
+      4
+    ],
+    [
+      "unsupported text operation beta.workflows.GetPhoneNumberTask",
+      3
+    ],
+    [
+      "unsupported text operation beta.workflows.GetNameTask",
       3
     ],
     [
@@ -29,7 +37,7 @@
       2
     ],
     [
-      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+      "unsupported dependency aiohttp",
       2
     ],
     [
@@ -41,19 +49,11 @@
       2
     ],
     [
+      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+      2
+    ],
+    [
       "unsupported text operation ctx.room.local_participant.register_rpc_method",
-      2
-    ],
-    [
-      "unsupported dependency aiohttp",
-      2
-    ],
-    [
-      "unsupported text operation beta.workflows.GetNameTask",
-      2
-    ],
-    [
-      "unsupported text operation beta.workflows.GetPhoneNumberTask",
       2
     ]
   ],
@@ -230,7 +230,12 @@
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetPhoneNumberTask. Check the SDK engine on CPython.",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
-        "agent.py:108: unsupported text operation WarmTransferTask",
+        "agent.py:108: unsupported text operation beta.workflows.WarmTransferTask",
+        "agent.py:595: unsupported text operation beta.workflows.TaskGroup",
+        "agent.py:733: unsupported text operation beta.workflows.GetCreditCardTask",
+        "agent.py:602: unsupported text operation beta.workflows.GetNameTask",
+        "agent.py:609: unsupported text operation beta.workflows.GetDOBTask",
+        "agent.py:614: unsupported text operation beta.workflows.GetPhoneNumberTask",
         "fake_database.py:23: unrecorded nondeterminism datetime.date.today",
         "agent.py:789: unrecorded operation asyncio.create_task"
       ],
@@ -251,7 +256,8 @@
       ],
       "sdk_errors": [
         "agent.py:27: unsupported SDK symbol TaskGroup",
-        "agent.py:108: unsupported text operation WarmTransferTask",
+        "agent.py:108: unsupported text operation beta.workflows.WarmTransferTask",
+        "agent.py:595: unsupported text operation beta.workflows.TaskGroup",
         "fake_database.py:23: unrecorded nondeterminism datetime.date.today",
         "agent.py:789: unrecorded operation asyncio.create_task"
       ],
@@ -560,6 +566,8 @@
         "agent.py:23: unsupported SDK symbol TaskGroup",
         "agent.py:23: unsupported portable import livekit.agents.beta.workflows.GetEmailTask. Check the SDK engine on CPython.",
         "agent.py:23: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
+        "agent.py:297: unsupported text operation beta.workflows.TaskGroup",
+        "agent.py:304: unsupported text operation beta.workflows.GetEmailTask",
         "agent.py:80: unrecorded operation aiofiles.open",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
@@ -575,6 +583,7 @@
       ],
       "sdk_errors": [
         "agent.py:23: unsupported SDK symbol TaskGroup",
+        "agent.py:297: unsupported text operation beta.workflows.TaskGroup",
         "agent.py:80: unrecorded operation aiofiles.open",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
@@ -622,14 +631,14 @@
     "telephony/bank-ivr/ivr_system_agent.py": {
       "errors": [
         "ivr_system_agent.py:30: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
-        "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
-        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask",
+        "ivr_system_agent.py:75: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
+        "ivr_system_agent.py:118: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "mock_bank_service.py:82: unrecorded operation data_path.open"
       ],
       "warnings": [],
       "sdk_errors": [
-        "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
-        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask",
+        "ivr_system_agent.py:75: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
+        "ivr_system_agent.py:118: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "mock_bank_service.py:82: unrecorded operation data_path.open"
       ],
       "sdk_warnings": []
@@ -639,13 +648,13 @@
         "basic_dtmf_agent.py:15: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
         "basic_dtmf_agent.py:19: unsupported portable import livekit.agents.voice.events.RunContext. Check the SDK engine on CPython.",
         "basic_dtmf_agent.py:20: unsupported portable import livekit.agents.worker.AgentServer. Check the SDK engine on CPython.",
-        "basic_dtmf_agent.py:65: unsupported text operation GetDtmfTask",
-        "basic_dtmf_agent.py:103: unsupported text operation GetDtmfTask"
+        "basic_dtmf_agent.py:65: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
+        "basic_dtmf_agent.py:103: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask"
       ],
       "warnings": [],
       "sdk_errors": [
-        "basic_dtmf_agent.py:65: unsupported text operation GetDtmfTask",
-        "basic_dtmf_agent.py:103: unsupported text operation GetDtmfTask"
+        "basic_dtmf_agent.py:65: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
+        "basic_dtmf_agent.py:103: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask"
       ],
       "sdk_warnings": []
     },
@@ -752,11 +761,11 @@
         "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
         "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.TwilioConnectorWarmTransferTask. Check the SDK engine on CPython.",
         "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
-        "twilio_connector_warm_transfer.py:41: unsupported text operation TwilioConnectorWarmTransferTask"
+        "twilio_connector_warm_transfer.py:41: unsupported text operation beta.workflows.TwilioConnectorWarmTransferTask"
       ],
       "warnings": [],
       "sdk_errors": [
-        "twilio_connector_warm_transfer.py:41: unsupported text operation TwilioConnectorWarmTransferTask"
+        "twilio_connector_warm_transfer.py:41: unsupported text operation beta.workflows.TwilioConnectorWarmTransferTask"
       ],
       "sdk_warnings": []
     },
@@ -765,11 +774,11 @@
         "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
         "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
         "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
-        "warm_transfer.py:21: unsupported text operation WarmTransferTask"
+        "warm_transfer.py:21: unsupported text operation beta.workflows.WarmTransferTask"
       ],
       "warnings": [],
       "sdk_errors": [
-        "warm_transfer.py:21: unsupported text operation WarmTransferTask"
+        "warm_transfer.py:21: unsupported text operation beta.workflows.WarmTransferTask"
       ],
       "sdk_warnings": []
     }

@@ -277,7 +277,7 @@ def test_workerd_release_streaming_auth_and_tool_collision():
                     e.headers.get("Content-Type") or ""
                 )
 
-            # 4. Mid-stream tool error emits terminal error event after provisional output
+            # 4. Tool errors stay recoverable without exposing exception details
             req = Request(
                 url + "/v1/stream",
                 data=json.dumps(
@@ -291,7 +291,9 @@ def test_workerd_release_streaming_auth_and_tool_collision():
                     for line in r.read().decode().splitlines()
                     if line.startswith("data: ")
                 ]
-            assert evts[-1]["type"] == "error" and evts[-1]["error"] == "RuntimeError"
+            assert evts[-1]["type"] == "result"
+            assert any(e["type"] == "tool" and e["is_error"] for e in evts)
+            assert "Tool boom" not in str(evts)
 
             # Verify the active tool binding after resuming AgentB.
             req = Request(
