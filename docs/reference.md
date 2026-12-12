@@ -130,6 +130,22 @@ The default warm transfer policy returns HTTP 409 without new state. Set the run
 
 The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build.
 
+### SDK data files and output events
+
+Use `--asset` to bundle a prepared data file alongside an unchanged Python agent. Repeat the option for each input. For a vector index, supply every JSON component. Prepare the index once in a trusted environment before building. LiveTxt never crawls the project for documents.
+
+```sh
+livetxt dev worker.py --target python --engine sdk --asset data/catalog.json
+livetxt deploy worker.py --asset data/catalog.json --plan
+livetxt deploy worker.py --append-event results.csv --plan
+```
+
+- Only visible UTF-8 `.json`, `.txt` and `.md` files within the project are accepted, up to 8 MB total. Symlinks are rejected. The bundle contains their contents. Exclude secrets and private documents you cannot distribute. Changing data changes the revision and invalidates prior state.
+- Each SDK request gets a fresh temporary working directory when assets are supplied. The original project-relative paths are preserved. Other local files are unavailable by relative path. Writes there do not persist. This mechanism provides isolation between turns, without sandboxing arbitrary Python.
+- With `--append-event results.csv`, an application using `async with aiofiles.open(filename, "a", newline="")` can emit one self-contained UTF-8 text fragment per input. The adapter supports awaited `tell()` and `write(text)`. The buffer starts empty every time, so CSV fragments can each include a header. Other destinations, a second nonempty fragment or more than 100,000 bytes fail the turn. Filename extensions are limited to CSV, TXT and JSONL. Arbitrary filesystem writes remain unsupported.
+- A successful turn returns a `file_append` event containing `id`, `filename` and `text`. The caller must persist the fragment or an outbox entry with the next state, deduplicate on event ID and reject changed content for that ID. Treat the filename as a logical destination. Never join untrusted filenames to a disk path. Replayed turns suppress already recorded events. LiveTxt writes no shared CSV file.
+- Both options work with local Python SDK development and Cloudflare SDK builds. Automatic deploy selects the container path. The SDK still needs its Python dependencies installed. In text mode `Agent.chat_ctx` omits SDK configuration records added on resume. The full session history retains those events. A completed `on_enter` that raised an error fails the turn.
+
 ### Build and deployment
 
 ```sh
@@ -140,9 +156,9 @@ livetxt deploy worker.py --dry-run
 
 The plan prints the choice without building or publishing. The build command targets direct Workers by default. The deploy dry run builds the automatically selected target locally. A container dry run needs Docker and may download dependencies. Only a deploy without `--dry-run` or `--plan` publishes.
 
-With neither target nor engine specified, deploy checks direct Workers first. A failed portable check or explicit requirements list selects the SDK on Cloudflare Containers if SDK preflight and replay checks allow it. This can provision billable infrastructure on a real deploy. Use `--target workers` to forbid fallback. No runtime error triggers a second deployment. Local dev, check and build keep their explicit defaults.
+With neither target nor engine specified, deploy checks direct Workers first. A failed portable check, an explicit requirements list, a container environment name, SDK assets or an append policy selects the SDK on Cloudflare Containers if SDK preflight and replay checks allow it. This can provision billable infrastructure on a real deploy. Use `--target workers` to forbid fallback. No runtime error triggers a second deployment. Local dev, check and build keep their explicit defaults.
 
-The SDK image includes OpenTelemetry and Pydantic. For additional imports, automatic discovery accepts a source-root `requirements.txt` of plain exact pins whose names match the import names after replacing hyphens with underscores. For other layouts, review and supply a safe `--requirements` file. Preflight cannot prove packages, credentials or application logic will work. Choose a unique `--name` when several projects use the same entrypoint filename. The default name is `livetxt-<filename stem>`.
+The SDK image includes OpenTelemetry and Pydantic. For additional imports, automatic discovery accepts a source-root `requirements.txt` of plain exact pins whose names match the import names after replacing hyphens with underscores. A pin for `llama-index-core` also covers imports confined to `llama_index.core`. Separately pin the providers your application loads dynamically. For other layouts, review and supply a safe `--requirements` file. Preflight cannot prove packages, credentials or application logic will work. Choose a unique `--name` when several projects use the same entrypoint filename. The default name is `livetxt-<filename stem>`.
 
 **`livetxt deploy worker.py` publishes** to the selected Cloudflare account via Wrangler's normal login or API token environment. It can replace an existing Worker of that name. Confirm account, name, routes and source first. This path has only been exercised through dry run. Use [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for independent random `LIVETXT_KEY` (state HMAC) and `LIVETXT_TOKEN` (server bearer), plus optional model credentials. The release rejects turns until both required bindings exist. For example, after authorized deployment run `npx wrangler secret put LIVETXT_KEY --name livetxt-worker` and repeat for the token. Never put values in source or CLI arguments. State is invalidated by changing the signing key or source revision. Health remains public wherever the Worker is reachable.
 

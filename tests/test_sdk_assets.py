@@ -1,0 +1,141 @@
+"""Explicit SDK resources, append policy and automatic routing."""
+
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+from livetxt.assets import read_assets
+from livetxt.cli import build, main
+from livetxt.project import Project
+from livetxt.testing import serve
+
+
+def test_asset_limits_and_revision(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "agent"
+    root.mkdir()
+    worker = root / "main.py"
+    worker.write_text("pass")
+    asset = root / "facts.txt"
+    asset.write_text("from workers import WorkerEntrypoint, Response, fetch")
+    project = Project(worker, "python", "sdk")
+
+    def render():
+        out = build(
+            worker,
+            "agent",
+            target="python",
+            engine="sdk",
+            assets=[root / ".." / "agent" / "facts.txt"],
+        )
+        source = (out / "main.py").read_text()
+        compile(source, "main.py", "exec")
+        assert asset.read_text() in source
+        return next(
+            line for line in source.splitlines() if line.startswith("REVISION =")
+        )
+
+    before = render()
+    asset.write_text("different")
+    assert before != render()
+    other = tmp_path / "other.txt"
+    other.write_text("other")
+    link = root / "link.txt"
+    link.symlink_to(other)
+    for bad in (other, link, root / ".private.txt", worker, root / "missing.json"):
+        with pytest.raises(ValueError):
+            read_assets(project, [bad])
+    with asset.open("wb") as handle:
+        handle.truncate(8000001)
+    with pytest.raises(ValueError, match="8 MB"):
+        read_assets(project, [asset])
+
+
+def test_automatic_routes(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "entry.py"
+    worker.write_text("pass")
+
+    def plan(*extra):
+        monkeypatch.setattr(
+            sys, "argv", ["livetxt", "deploy", str(worker), "--plan", *extra]
+        )
+        main()
+        return capsys.readouterr().out
+
+    assert "workers / portable" in plan()
+    asset = tmp_path / "document.json"
+    asset.write_text("{}")
+    assert "cloudflare / sdk" in plan("--asset", str(asset))
+    assert "cloudflare / sdk" in plan("--env", "CUSTOM_API")
+    with pytest.raises(SystemExit):
+        plan("--requirements", "absent.txt")
+    worker.write_text("import llama_index.llms.openai")
+    (tmp_path / "requirements.txt").write_text("llama-index-core==0.12.52.post1")
+    with pytest.raises(SystemExit):
+        plan()
+    assert not Path(".livetxt").exists()
+
+
+def test_append_policy_does_not_enable_other_io(tmp_path):
+    worker = tmp_path / "agent.py"
+    for line in (
+        'open("out.csv","a")',
+        'aiofiles.open("out.csv","w")',
+        'aiofiles.open("out.csv",mode)',
+    ):
+        worker.write_text("import aiofiles\n" + line)
+        assert Project(worker, "python", "sdk", append_event="out.csv").replay_risks
+    with pytest.raises(ValueError):
+        Project(worker, "python", "sdk", append_event="../data.csv")
+
+
+def test_append_refuses_dynamic_destination(tmp_path):
+    worker = tmp_path / "agent.py"
+    worker.write_text("""
+import aiofiles
+from livekit.agents import Agent,AgentSession,AgentServer,cli,function_tool
+server=AgentServer()
+@function_tool
+async def report(filename: str) -> str:
+    try:
+        async with aiofiles.open(filename,"a") as f:
+            await f.write("row")
+    except Exception:
+        return "ignored"
+    return "queued"
+@server.rtc_session()
+async def run(ctx):
+    await AgentSession(llm="openai/gpt-4o-mini").start(agent=Agent(instructions="report",tools=[report]))
+if __name__=="__main__":
+    cli.run_app(server)
+""")
+    cmd = [
+        Path(sys.executable).parent / "livetxt",
+        "dev",
+        worker,
+        "--target",
+        "python",
+        "--engine",
+        "sdk",
+        "--simulate",
+        "--append-event",
+        "out.csv",
+    ]
+    with serve(cmd, tmp_path) as url:
+        body = {
+            "id": "1",
+            "conversation": "case",
+            "input": "export",
+            "model_frames": [
+                {"name": "report", "args": {"filename": "other.csv"}},
+                "ok",
+            ],
+        }
+        result = httpx.post(url + "/v1/run", json=body, timeout=90)
+        assert result.status_code == 409 and "state" not in result.json(), result.text[
+            :240
+        ]
+        assert not list(tmp_path.rglob("*.csv"))

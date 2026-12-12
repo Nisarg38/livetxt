@@ -6,9 +6,9 @@ See [real inference and the full corpus audit](live.md) for the separate real-mo
 
 ## Text compatibility score
 
-The [pinned results](corpus.json) cover **10 of 18 text-capable entrypoints** across local runtimes. Nine matched on both the local Worker and SDK. One additional agent ran on the SDK alone. Eight remain unverified. Eleven of the original 29 depend on live media and fail both builds with a reason. The classification applies to each example's main behavior. An escalation request can make sense in text, while measuring a live audio track cannot.
+The [pinned results](corpus.json) cover **14 of 18 text-capable entrypoints** across local runtimes. Nine matched on both the local Worker and SDK. Five additional agents ran on the SDK alone. Four remain unverified. Eleven of the original 29 depend on live media and fail both builds with a reason. The classification applies to each example's main behavior. An escalation request can make sense in text, while measuring a live audio track cannot.
 
-Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.11](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). The harness checks the extracted source hashes, sends HTTP turns through Wrangler's local Python Worker and the roomless SDK adapter, checks expected replies and compares active agents, public userdata, messages and tool arguments, outputs and error flags. The SDK-only exception is described below. Each accepted turn is retried with the returned state. A retry must preserve it and emit nothing. Model frames are scripted. A match covers the exercised path only. Both engines use LiveTxt's virtual room and channel semantics.
+Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.11](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). The harness checks the extracted source hashes, sends HTTP turns through Wrangler's local Python Worker and the roomless SDK adapter, checks expected replies and compares active agents, public userdata, messages and tool arguments, outputs and error flags. The SDK-only runs are described below. Each accepted turn is retried with the returned state. A retry must preserve it and emit nothing. Model frames are scripted. A match covers the exercised path only. Both engines use LiveTxt's virtual room and channel semantics.
 
 | Unmodified entrypoints | Exercised behavior |
 | --- | --- |
@@ -20,18 +20,26 @@ Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.
 
 The additional OpenTelemetry example selected the SDK container in the automatic plan. It ran two HTTP turns on CPython with the real roomless SDK, including its own weather tool and duplicate suppression. Trace export was pointed at loopback. Telemetry delivery, provider failover and realtime voice were outside this check. Wrangler dry runs built the basic agent as a direct Worker and the OpenTelemetry agent as a container-backed Worker. No cloud runtime was started.
 
-After installing the test extra and npm dependencies, run from the project root.
+Three LlamaIndex applications ran with `llama-index-core==0.12.52.post1` and their upstream text. The harness prepares a real vector index with test embeddings and bundles its JSON components. It moves the originals out of reach before either user turn. In retrieval mode a loopback provider inspects the final model context. In query mode the tool output includes the retrieved document. In chat mode the offline model streams the contextualized prompt. Each case checks a document marker and the current question on both turns, plus duplicate suppression. These are retrieval plumbing checks with test inference. They do not measure ranking quality or hosted model accuracy.
+
+The survey ran all five tasks over eight user turns, then closed. The harness checks the SDK tool outputs, the evaluated CSV row from `aiocsv==1.4.0`, delivery once through `--append-event results.csv`, and no file on disk. The static `sdk_compiled` count uses default policy, which still rejects the survey's append. Its extra execution credit requires the explicit caller-owned output policy.
+
+Four text applications remain unverified. Drive-through uses nondeterministic order IDs and background RPC fan-out. Front desk includes an unrecorded calendar client and random scheduling. Hotel reception uses database and filesystem writes outside the journal. Live decisions depends on a duplex model. All four remain in the denominator.
+
+From the project root, install the optional corpus dependencies in the development environment and the locked npm dependencies. The gate compares observed results with the checked-in scoreboard. Use `--output candidate.json` to produce a report for review.
 
 ```sh
+uv pip install -e '.[test,corpus]'
+npm ci
 archive=$(mktemp)
 curl -fsSL https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a -o "$archive"
-python tests/text_score.py "$archive" --output docs/corpus.json
-python tests/cloudflare_selection.py "$archive" --record docs/corpus.json
+python tests/text_gate.py "$archive"
+python tests/worker_soak.py
 python tests/transfer_denial.py "$archive"
 python tests/text_desk.py
 ```
 
-The command fails on a regression in a covered scenario. Unverified examples stay in the denominator. Use `--only healthcare/agent.py` on the score command for a focused run. The static scan alone cannot award credit.
+The gate fails on a regression in a covered scenario. Unverified examples stay in the denominator. Use `--only healthcare/agent.py` on `tests/text_score.py` for a focused run. The static scan alone cannot award credit.
 
 ### Hosted inference on a local Worker
 

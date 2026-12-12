@@ -9,8 +9,8 @@
     "compiled": 9,
     "sdk_compiled": 13,
     "e2e": 9,
-    "sdk_only": 1,
-    "any_engine": 10
+    "sdk_only": 5,
+    "any_engine": 14
   },
   "frequent_errors": [
     [
@@ -592,7 +592,10 @@
         "agent.py:341: runtime tool registration",
         "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
-      "e2e": "unverified"
+      "e2e": "sdk-only",
+      "policy": "--append-event results.csv",
+      "turns": 8,
+      "trace_sha256": "56a0bf6c945464612087c690f4662d4dd2c820c00f0ae9f818d6e47d138b8a37"
     },
     "telephony/amd.py": {
       "category": "live media",
@@ -717,7 +720,9 @@
         "chat_engine.py:11: install external dependency llama_index on server",
         "chat_engine.py:12: install external dependency llama_index on server"
       ],
-      "e2e": "unverified"
+      "e2e": "sdk-only",
+      "turns": 2,
+      "trace_sha256": "b210d28d3a4e7b0ab0eb36e44e4c42008c4a4b03eaa998e8089c28b5d3148640"
     },
     "voice_agents/llamaindex-rag/query_engine.py": {
       "category": "text",
@@ -730,7 +735,9 @@
       "sdk_warnings": [
         "query_engine.py:4: install external dependency llama_index on server"
       ],
-      "e2e": "unverified"
+      "e2e": "sdk-only",
+      "turns": 2,
+      "trace_sha256": "c5a964d94b77c94cdcef268e523d4a69d4c6d7721a2ad7fecf7155d3a33ac6a5"
     },
     "voice_agents/llamaindex-rag/retrieval.py": {
       "category": "text",
@@ -746,7 +753,9 @@
         "retrieval.py:4: install external dependency llama_index on server",
         "retrieval.py:10: install external dependency llama_index on server"
       ],
-      "e2e": "unverified"
+      "e2e": "sdk-only",
+      "turns": 2,
+      "trace_sha256": "0950c9adafda2adb798bda5920544d35697b7ea4ac083bad5a686217295efd17"
     },
     "voice_agents/mcp/mcp-agent.py": {
       "category": "text",

@@ -64,6 +64,8 @@ Run `livetxt deploy worker.py --plan` to see the automatic choice and its reason
 | `aws-image` | Lambda image with the AWS runtime client | `livetxt deploy worker.py --target aws-image --engine sdk --dry-run` |
 | `cloudflare` | Worker routing to Cloudflare Containers | `livetxt deploy worker.py --target cloudflare --engine sdk --dry-run` |
 
+For agents that read a prepared index or export CSV, see [bundled files and caller-owned output events](docs/reference.md#sdk-data-files-and-output-events).
+
 For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]'` and add `--engine sdk`. The SDK runner starts a fresh interpreter per turn. A direct Worker uses the portable engine. See [state and deployment details](docs/stateless.md) for requirements and tradeoffs.
 
 **Publishing a Worker** with `livetxt deploy worker.py` uses Wrangler's configured Cloudflare account and can replace a Worker with the same name. Review the dry run first. Configure separate `LIVETXT_KEY` and `LIVETXT_TOKEN` secrets before sending traffic. See the [deployment reference](docs/reference.md#build-and-deployment) for provider settings, authentication and supported targets.
@@ -75,7 +77,7 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 - State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
 
-**10 of 18 text-capable upstream agents** ran unmodified in [scripted conversations](docs/verification.md#text-compatibility-score). Nine matched across local Cloudflare Workers and the roomless SDK. One additional agent ran only on the SDK. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
+**14 of 18 text-capable upstream agents** ran unmodified in [scripted conversations](docs/verification.md#text-compatibility-score). Nine matched across local Cloudflare Workers and the roomless SDK. Five additional agents ran on the SDK with explicit dependencies or output policies. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
 
 ## Verify and contribute
 

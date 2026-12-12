@@ -3,6 +3,7 @@
 import ast
 from functools import cache
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -43,7 +44,15 @@ def portable_exports():
 
 
 class Project:
-    def __init__(self, path, target="workers", engine="portable"):
+    def __init__(self, path, target="workers", engine="portable", *, append_event=None):
+        self.append_event = append_event
+        if append_event:
+            if engine != "sdk" or not re.fullmatch(
+                r"[a-zA-Z0-9_-]+[.](?:csv|txt|jsonl)", append_event
+            ):
+                raise ValueError(
+                    "--append-event requires a plain .csv, .txt or .jsonl filename and the SDK engine"
+                )
         self.engine = engine
         self.entry = Path(path).resolve()
         root = self.entry.parent
@@ -55,6 +64,7 @@ class Project:
         self.workflows = False
         self.dependencies = set()
         self.external = set()
+        self.external_paths = set()
         self.environment = set()
         self.assets = []
         self.tasks = []
@@ -130,7 +140,10 @@ class Project:
         if top == "pydantic" and self.target == "workers":
             self.dependencies.add("pydantic==2.10.6")
             return
+        if self.append_event and name == "aiofiles":
+            return
         self.external.add(top)
+        self.external_paths.add(name)
         if self.target != "workers":
             self.warnings.append(
                 f"{where}: install external dependency {top} on server"
@@ -493,6 +506,17 @@ class Project:
                     and isinstance(node.func.value, ast.Call)
                     and ast.unparse(node.func.value.func) in local_open
                 ):
+                    continue
+                if (
+                    self.append_event
+                    and resolved == "aiofiles.open"
+                    and len(node.args) == 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "a"
+                ):
+                    self.warnings.append(
+                        f"{where}: append to {self.append_event} emits a file_append event for the caller"
+                    )
                     continue
                 if resolved in (
                     "os.remove",

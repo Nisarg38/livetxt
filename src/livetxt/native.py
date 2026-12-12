@@ -6,6 +6,21 @@ import os
 import sys
 
 
+def run_sdk_child(*args, **kwargs):
+    if "SDK_ASSETS" not in globals():
+        return subprocess.run(*args, **kwargs)
+    # The parent owns cleanup even when the child times out or uses os._exit.
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as directory:
+        for name, content in SDK_ASSETS.items():
+            file = Path(directory) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content.encode("utf-8"))
+        return subprocess.run(*args, cwd=directory, **kwargs)
+
+
 async def native_request(data, previous, identity):
     # Only the parent verifies and signs state. A new interpreter owns every
     # SDK task, import and callback. No session can outlive this invocation.
@@ -19,8 +34,14 @@ async def native_request(data, previous, identity):
     }
     try:
         child = await asyncio.to_thread(
-            subprocess.run,
-            [sys.executable, "-B", "-c", start, os.path.dirname(__file__)],
+            run_sdk_child,
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                start,
+                os.path.abspath(os.path.dirname(__file__)),
+            ],
             input=encode([data, previous, identity]),
             text=True,
             capture_output=True,
@@ -298,13 +319,23 @@ def sdk_modules(turn):
             kw["llm"] = Model(kw.get("llm"))
         return kw
 
-    class Agent(agents.Agent):
+    class TextHistory:
+        @property
+        def chat_ctx(self):
+            # Resuming after a task appends a configuration record to the SDK
+            # context. Keep it in session.history, outside the dialogue view.
+            ctx = super().chat_ctx
+            return type(ctx)(
+                [item for item in ctx.items if item.type != "agent_config_update"]
+            )
+
+    class Agent(TextHistory, agents.Agent):
         def __init__(self, **kw):
             super().__init__(**options(kw))
 
     Result = typing.TypeVar("Result")
 
-    class Task(agents.AgentTask[Result]):
+    class Task(TextHistory, agents.AgentTask[Result]):
         def __init__(self, **kw):
             super().__init__(**options(kw))
 
@@ -338,6 +369,9 @@ def sdk_modules(turn):
                     await handle
             if turn.fault:
                 raise turn.fault
+            entered = getattr(self._activity, "_on_enter_task", None)
+            if entered and entered.done() and not entered.cancelled():
+                entered.result()
 
         def say(self, text, **kwargs):
             pieces = []
@@ -497,6 +531,8 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
+    if "APPEND_EVENT" in globals():
+        turn.modules["aiofiles"] = append_adapter(turn, APPEND_EVENT)
     if fixture:
         scope = {"__name__": "__livetxt_fixture__", "Failure": Failure}
         exec(compile(SDK_FIXTURE, "<local SDK fixture>", "exec"), scope)
@@ -613,3 +649,55 @@ async def sdk_entry(turn):
     turn.booting = False
     turn.entry_task = job
     return await sdk_finish(turn)
+
+
+def append_adapter(turn, filename):
+    # Every open produces a self-contained fragment. The caller owns delivery.
+    from contextlib import asynccontextmanager
+
+    class Fragment:
+        def __init__(self):
+            self.data = []
+            self.size = 0
+
+        async def tell(self):
+            return self.size
+
+        async def write(self, text):
+            self.size += len(text.encode("utf-8"))
+            if self.size > 100000:
+                turn.fail(Failure("File event exceeds 100 KB", 413))
+            self.data.append(text)
+            return len(text)
+
+    @asynccontextmanager
+    async def capture(path, mode, *, newline=None, encoding="utf-8"):
+        if (
+            str(path) != filename
+            or mode != "a"
+            or newline not in ("", None)
+            or encoding != "utf-8"
+        ):
+            turn.fail(Failure("Unsupported file append destination or mode", 409))
+        fragment = Fragment()
+        yield fragment
+        if fragment.size:
+            req = turn.journal.request
+            op = digest(
+                [
+                    conversation_scope(
+                        req["channel"], req["conversation"], req["from"], req["to"]
+                    ),
+                    req["id"],
+                    filename,
+                ]
+            )
+            if op in emitted:
+                turn.fail(Failure("Only one nonempty append fragment per input", 409))
+            emitted.add(op)
+            turn.event(
+                "file_append", id=op, filename=filename, text="".join(fragment.data)
+            )
+
+    emitted = set()
+    return NS(open=capture)

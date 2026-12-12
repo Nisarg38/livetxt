@@ -1,6 +1,7 @@
 """Build an isolated Workers entry point without importing the voice project."""
 
 import argparse
+from .assets import read_assets
 from .project import Project, collect
 import hashlib
 import json
@@ -24,8 +25,10 @@ def build(
     engine="portable",
     *,
     fixture=None,
+    assets=(),
+    append_event=None,
 ):
-    project = Project(path, target, engine)
+    project = Project(path, target, engine, append_event=append_event)
     fixture_source = ""
     if fixture is not None:
         if not (dev and simulate and target == "python" and engine == "sdk"):
@@ -44,6 +47,8 @@ def build(
     runtime = (
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
+    if append_event:
+        runtime = f"APPEND_EVENT={append_event!r}\n" + runtime
     if fixture_source:
         runtime = f"SDK_FIXTURE={fixture_source!r}\n" + runtime
     if project.workflows and engine == "portable":
@@ -58,6 +63,12 @@ def build(
         if engine == "sdk":
             runtime += "\n" + Path(__file__).with_name("native.py").read_text()
         runtime += "\nif __name__ == '__main__': serve()\n"
+    if assets:
+        if engine != "sdk" or target not in ("python", "cloudflare") or fixture_source:
+            raise ValueError(
+                "Assets require Python or Cloudflare SDK builds without fixtures"
+            )
+        runtime = f"SDK_ASSETS={read_assets(project, assets)!r}\n" + runtime
     revision = hashlib.sha256(
         (
             runtime
@@ -128,13 +139,32 @@ def build(
 
 def select_cloudflare(args):
     portable = Project(args.worker)
-    if not portable.errors and not args.requirements:
+    if (
+        not portable.errors
+        and not args.requirements
+        and not args.append_event
+        and not args.asset
+        and not args.env
+    ):
         args.target, args.engine = "workers", "portable"
         return "portable Workers compatibility checks passed"
     if portable.media_requirements:
         raise ValueError(portable.errors[0])
-    sdk = Project(args.worker, "cloudflare", "sdk")
-    reason = "explicit requirements" if args.requirements else portable.errors[0]
+    sdk = Project(args.worker, "cloudflare", "sdk", append_event=args.append_event)
+    if args.requirements:
+        if not args.requirements.is_file():
+            raise ValueError("Missing --requirements file")
+        reason = "explicit requirements"
+    elif args.append_event:
+        reason = "file append event policy"
+    elif args.asset:
+        reason = "explicit SDK assets"
+    elif args.env:
+        reason = "container environment"
+    else:
+        reason = portable.errors[0]
+    if args.asset:
+        read_assets(sdk, args.asset)
     blockers = sdk.errors + sdk.replay_risks
     if blockers:
         raise ValueError(f"Workers: {reason}. SDK container blocked: {blockers[0]}")
@@ -159,6 +189,12 @@ def select_cloudflare(args):
                     "Automatic requirements must contain only exact package==version pins. Review and supply --requirements explicitly."
                 )
             pins.add(pin[1].lower().replace("-", "_"))
+        if "llama_index_core" in pins and all(
+            path == "llama_index.core" or path.startswith("llama_index.core.")
+            for path in sdk.external_paths
+            if path.split(".")[0] == "llama_index"
+        ):
+            pins.add("llama_index")
         if not external <= pins:
             raise ValueError(
                 "Cannot match import names to pins. Review and supply --requirements explicitly."
@@ -181,6 +217,17 @@ def main():
     )
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
+    parser.add_argument(
+        "--append-event",
+        help="Return appends to this filename as caller-owned events in SDK mode.",
+    )
+    parser.add_argument(
+        "--asset",
+        action="append",
+        type=Path,
+        default=[],
+        help="Bundle a project .txt, .md or .json file in an SDK build. Repeat per file.",
+    )
     parser.add_argument(
         "--fixture",
         type=Path,
@@ -233,6 +280,31 @@ def main():
     args.target = args.target or "workers"
     args.engine = args.engine or "portable"
     dev = args.action == "dev"
+    if (
+        args.append_event == ""
+        or args.append_event
+        and (
+            args.engine != "sdk"
+            or args.action in ("test", "play")
+            or args.target not in ("python", "cloudflare")
+            or (dev and args.target != "python")
+        )
+    ):
+        parser.error(
+            "--append-event requires the Python or Cloudflare SDK engine and local dev requires Python"
+        )
+    if args.asset and not (
+        args.engine == "sdk"
+        and (
+            args.action in ("build", "deploy")
+            and args.target in ("python", "cloudflare")
+            or args.action == "dev"
+            and args.target == "python"
+        )
+    ):
+        parser.error(
+            "--asset requires Python SDK dev/build or Cloudflare SDK build/deploy"
+        )
     if args.fixture and not (
         dev and args.simulate and args.target == "python" and args.engine == "sdk"
     ):
@@ -300,7 +372,9 @@ def main():
         if args.cases:
             parser.error("--cases requires test")
         if args.action == "check":
-            project = Project(args.worker, target, args.engine)
+            project = Project(
+                args.worker, target, args.engine, append_event=args.append_event
+            )
             if args.engine == "sdk":
                 from .fixture import review_id
 
@@ -326,6 +400,8 @@ def main():
             target,
             args.engine,
             fixture=args.fixture,
+            assets=args.asset,
+            append_event=args.append_event,
         )
     except (
         SyntaxError,
