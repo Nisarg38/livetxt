@@ -1,0 +1,293 @@
+"""Lost acknowledgements across unmodified agent styles and process boundaries."""
+
+import json
+import multiprocessing
+import os
+import secrets
+import socket
+import sqlite3
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+
+from livetxt.action_protocol import action_headers
+from livetxt.receipts import ActionConflict, ActionDenied, conversation_scope, transact
+from livetxt.testing import serve
+
+REQUEST = {
+    "id": "r1",
+    "input": "reserve",
+    "channel": "http",
+    "from": "customer",
+    "to": "",
+    "conversation": "customer",
+}
+BODY = b'{"quantity":3}'
+
+
+def authorize(db, scope):
+    if scope == conversation_scope("http", "customer", "customer", ""):
+        return "account-1"
+
+
+def reserve(db, principal, data):
+    db.execute("CREATE TABLE IF NOT EXISTS bookings(owner,quantity)")
+    row = db.execute("INSERT INTO bookings VALUES (?,?)", (principal, data["quantity"]))
+    return {"booking": row.lastrowid}
+
+
+def test_transaction(tmp_path):
+    db = tmp_path / "db"
+    key = secrets.token_hex(32)
+
+    def attempt(
+        request=REQUEST, body=BODY, grant=authorize, apply=reserve, modified=None
+    ):
+        headers = action_headers(key, request, body)
+        return transact(
+            db, key, headers, modified or body, authorize=grant, apply=apply
+        )
+
+    def crash(*args):
+        reserve(*args)
+        raise RuntimeError()
+
+    with pytest.raises(RuntimeError):
+        attempt(apply=crash)
+    with pytest.raises(ActionDenied):
+        attempt(modified=b"{}")
+    with pytest.raises(ActionDenied):
+        attempt({**REQUEST, "from": "other"})
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(lambda _: attempt(), range(16))) == [{"booking": 1}] * 16
+    with pytest.raises(ActionDenied):
+        attempt(grant=lambda *_: None)
+    with pytest.raises(ActionConflict):
+        attempt(grant=lambda *_: "other")
+    with pytest.raises(ActionConflict):
+        attempt(body=b'{"quantity":2}')
+    for field, value in [("input", "other"), ("metadata", {"store": "another"})]:
+        with pytest.raises(ActionConflict):
+            attempt({**REQUEST, field: value})
+    assert attempt({**REQUEST, "id": "r2"}) == {"booking": 2}
+
+
+def commit_then_exit(args):
+    transact(*args, authorize=authorize, apply=reserve)
+    os._exit(77)
+
+
+COMMON = """
+import httpx
+from livekit.agents import Agent, AgentServer, AgentSession, WorkerOptions, cli, function_tool
+
+async def book(quantity, lookup):
+    async with httpx.AsyncClient() as client:
+        if lookup:
+            await client.get(URL + "/check")
+        response = await client.post(URL, json={"quantity": quantity})
+        return str(response.json()["booking"])
+"""
+
+CLASS = """
+class Desk(Agent):
+    @function_tool
+    async def reserve(self, quantity: int, lookup: bool) -> str:
+        return await book(quantity, lookup)
+
+async def entrypoint(ctx):
+    session = AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=Desk(instructions="Bookings"), room=ctx.room)
+
+if __name__ == "__main__":
+    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
+"""
+SERVER = """
+server = AgentServer()
+@function_tool
+async def reserve(quantity: int, lookup: bool) -> str:
+    return await book(quantity, lookup)
+
+@server.rtc_session()
+async def serve_booking(ctx):
+    session = AgentSession(llm="openai/gpt-4o-mini", tools=[reserve])
+    await session.start(agent=Agent(instructions="Bookings"), room=ctx.room)
+
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+
+
+@pytest.mark.parametrize("target,engine", [("workers", "portable"), ("python", "sdk")])
+@pytest.mark.parametrize(
+    "agent", [SERVER, CLASS], ids=["session-tools", "agent-method"]
+)
+def test_lost_ack(tmp_path, monkeypatch, target, engine, agent):
+    db = tmp_path / "store.sqlite"
+    secret = secrets.token_hex(32)
+    attempts = []
+    checks = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def do_GET(self):
+            checks.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            args = (db, secret, dict(self.headers), body)
+            attempts.append(self.headers["Idempotency-Key"])
+            if len(attempts) == 1:
+                child = multiprocessing.get_context("spawn").Process(
+                    target=commit_then_exit, args=(args,)
+                )
+                child.start()
+                child.join(15)
+                assert child.exitcode == 77
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            try:
+                result = transact(*args, authorize=authorize, apply=reserve)
+            except ActionConflict:
+                self.send_error(409)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                b"broken" if len(attempts) == 3 else json.dumps(result).encode()
+            )
+
+    with HTTPServer(("127.0.0.1", 0), Backend) as server:
+        endpoint = f"http://127.0.0.1:{server.server_port}/reserve"
+        settings = {"LIVETXT_ACTION_URL": endpoint, "LIVETXT_ACTION_KEY": secret}
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("WRANGLER_SEND_METRICS", "false")
+        if target == "workers":
+            (tmp_path / "node_modules").symlink_to(
+                Path(__file__).resolve().parents[1] / "node_modules"
+            )
+            bindings = tmp_path / ".livetxt/action-test-dev/.dev.vars"
+            bindings.parent.mkdir(parents=True)
+            bindings.write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
+        source = f"URL={endpoint!r}\n" + COMMON + agent
+        entry = tmp_path / "worker.py"
+        entry.write_text(source)
+        cmd = [
+            str(Path(sys.executable).parent / "livetxt"),
+            "dev",
+            str(entry),
+            "--simulate",
+            "--target",
+            target,
+            "--engine",
+            engine,
+            "--name",
+            "action-test",
+        ]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with serve(cmd, tmp_path) as url:
+
+                def run(quantity, lookup):
+                    frames = [
+                        {
+                            "name": "reserve",
+                            "args": {"quantity": quantity, "lookup": lookup},
+                        },
+                        "Done",
+                    ]
+                    response = httpx.post(
+                        url + "/v1/run",
+                        json={**REQUEST, "model_frames": frames},
+                        timeout=90,
+                    )
+                    assert secret not in response.text
+                    return response
+
+                lost = run(3, False)
+                assert lost.status_code == 503 and "state" not in lost.json(), (
+                    lost.text[:500]
+                )
+                conflict = run(4, True)
+                assert conflict.status_code == 409 and "state" not in conflict.json(), (
+                    conflict.text[:500]
+                )
+                invalid = run(3, True)
+                assert invalid.status_code == 502 and "state" not in invalid.json(), (
+                    invalid.text[:500]
+                )
+                retry = run(3, True)
+                assert retry.status_code == 200 and retry.json()["messages"] == [
+                    "Done"
+                ], retry.text[:500]
+                assert [
+                    (e["name"], e["is_error"], e["output"])
+                    for e in retry.json()["events"]
+                    if e["type"] == "tool"
+                ] == [("reserve", False, "1")]
+                assert len(attempts) == 4 and len(set(attempts)) == 1
+                assert checks == ["/reserve/check"] * 3
+                assert entry.read_text() == source
+                with sqlite3.connect(db) as conn:
+                    assert conn.execute("SELECT * FROM bookings").fetchall() == [
+                        ("account-1", 3)
+                    ]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_channel_isolation_and_invalid_result(tmp_path):
+    key = secrets.token_hex(32)
+    db = tmp_path / "channels"
+    scopes = {
+        conversation_scope("sms", "same", "sender", line): line
+        for line in ("store-1", "store-2")
+    }
+
+    def write(line, apply):
+        headers = action_headers(
+            key,
+            {
+                **REQUEST,
+                "channel": "sms",
+                "conversation": "same",
+                "from": "sender",
+                "to": line,
+            },
+            BODY,
+        )
+        return transact(
+            db,
+            key,
+            headers,
+            BODY,
+            authorize=lambda _, scope: scopes.get(scope),
+            apply=apply,
+        )
+
+    def invalid_result(*args):
+        reserve(*args)
+        return {"message": "a" * 100000}
+
+    with pytest.raises(ValueError):
+        write("store-1", invalid_result)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(
+            pool.map(lambda line: write(line, reserve), ["store-1", "store-2"])
+        )
+    assert sorted(item["booking"] for item in results) == [1, 2]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT owner FROM bookings ORDER BY owner").fetchall() == [
+            ("store-1",),
+            ("store-2",),
+        ]

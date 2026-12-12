@@ -41,6 +41,9 @@ def build(
         raise ValueError("\n".join(project.replay_risks))
     sources = project.sources
     runtime = Path(__file__).with_name("runtime.py").read_text()
+    runtime = (
+        Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
+    )
     if fixture_source:
         runtime = f"SDK_FIXTURE={fixture_source!r}\n" + runtime
     if project.workflows and engine == "portable":

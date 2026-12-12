@@ -81,6 +81,8 @@ def sdk_modules(turn):
         return await event.wait()
 
     turn.wait_for_close = wait_for_close
+    turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
+    turn.env.LIVETXT_ACTION_KEY = os.environ.get("LIVETXT_ACTION_KEY")
     turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
     turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
     custom = (

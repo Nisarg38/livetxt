@@ -1491,7 +1491,64 @@ def http_adapter(turn):
                 ]
             )
 
+            action = url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
+
+            def reject_action(message, status):
+                turn.fault = Failure(message, status)
+                raise turn.fault
+
+            if action:
+                endpoint = urlsplit(url)
+                if (
+                    (
+                        endpoint.scheme != "https"
+                        and endpoint.hostname not in ("127.0.0.1", "::1")
+                    )
+                    or endpoint.username
+                    or endpoint.password
+                    or endpoint.fragment
+                    or follow
+                ):
+                    reject_action(
+                        "Actions require HTTPS or loopback and no redirects", 422
+                    )
+                if setup or method != "POST" or not isinstance(json, dict):
+                    reject_action("Actions require a JSON POST during a turn", 422)
+                try:
+                    auth = action_headers(
+                        getattr(turn.env, "LIVETXT_ACTION_KEY", None),
+                        tape.request,
+                        body.encode(),
+                    )
+                except ValueError:
+                    reject_action("Configure a dedicated action signing key", 503)
+                h.update(auth)
+
             def restore(value):
+                if action:
+                    if isinstance(value, dict):
+                        reject_action(
+                            "Action outcome unknown. Retry the same input ID.", 503
+                        )
+                    if value[0] == 409:
+                        reject_action(
+                            "Action conflicts with a committed operation", 409
+                        )
+                    if value[0] != 200:
+                        reject_action(
+                            "Action backend did not confirm the operation", 502
+                        )
+                    import json as codec
+
+                    try:
+                        result = codec.loads(value[1])
+                        encode(result)
+                    except ValueError:
+                        result = None
+                    if value[3] or not isinstance(result, dict):
+                        reject_action(
+                            "Invalid action receipt. Retry the same input ID.", 502
+                        )
                 if isinstance(value, dict) and "failure" in value:
                     if value["failure"] == 504:
                         raise TimeoutException("HTTP tool timed out", 504)
@@ -1545,7 +1602,7 @@ def http_adapter(turn):
             except TimeoutError:
                 return remember({"failure": 504})
             except Failure as exc:
-                if exc.status in (502, 504):
+                if action or exc.status in (502, 504):
                     return remember({"failure": exc.status})
                 raise
             except Exception:
@@ -1572,6 +1629,8 @@ def http_adapter(turn):
             encoded = None if text.encode() == raw else base64.b64encode(raw).decode()
             value = [response.status, text, headers, encoded]
             if len(raw) > 100000:
+                if action:
+                    reject_action("Action receipt exceeds replay budget", 413)
                 raise Failure("HTTP result exceeds replay budget", 413)
             return remember(value)
 
