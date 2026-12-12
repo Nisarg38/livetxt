@@ -7,7 +7,7 @@ This alpha replaces the 0.x library with a CLI and a versioned text HTTP API. Th
 - Build a direct Python Worker or run CPython locally, in Docker, on Lambda or in Cloudflare Containers.
 - Pass signed state between requests with snapshot restoration, bounded replay and duplicate detection.
 - Exercise agents through an offline transcript, the playground or an OpenAI-compatible model.
-- Use the [new license](LICENSE) for original 2.0 code. Earlier versions retain their original terms.
+- Adopt the [PolyForm Noncommercial License 1.0.0](LICENSE) for original LiveTxt code going forward. Earlier revisions retain their original terms.
 
 ## Previous releases
 

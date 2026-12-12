@@ -4,9 +4,9 @@
 
 LiveTxt packages your existing agent entrypoint for text conversations. Keep running the same source with LiveKit for voice. For text, your server sends a message and the previous state. LiveTxt returns replies, tool events and the next signed state. No active room or per-user process needs to survive between requests.
 
-**2.0 alpha** · [Compatibility](docs/verification.md) · [HTTP API](docs/reference.md#http-contract) · [Noncommercial license](LICENSE)
+**2.0 alpha** · [Compatibility](docs/verification.md) · [HTTP API](docs/reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](LICENSE)
 
-> Free for noncommercial use. Commercial use requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
+> Free for noncommercial use. Commercial use outside the license’s permitted purposes requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
 
 ## Run it locally
 
@@ -88,4 +88,4 @@ Found an incompatibility? [Open an issue](https://github.com/Nisarg38/livetxt/is
 
 ## Moving from 0.x
 
-2.0 replaces `execute_job()` and the earlier HTTP worker with a CLI and the versioned [turn API](docs/reference.md#http-contract). Existing integrations should stay on their current version until their transcripts pass. The [previous source and license](https://github.com/Nisarg38/livetxt/tree/d4f654b34128a550a90c3763e4f6ca5b765a691a) remain available. The new license covers original LiveTxt 2.0 materials. Third-party examples retain [their own licenses](NOTICE).
+2.0 replaces `execute_job()` and the earlier HTTP worker with a CLI and the versioned [turn API](docs/reference.md#http-contract). Existing integrations should stay on their current version until their transcripts pass. The [previous source and license](https://github.com/Nisarg38/livetxt/tree/d4f654b34128a550a90c3763e4f6ca5b765a691a) remain available. The [PolyForm Noncommercial License 1.0.0](LICENSE) covers original LiveTxt materials in this revision. Third-party examples retain [their own licenses](NOTICE).
