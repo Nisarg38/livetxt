@@ -1,0 +1,14 @@
+[
+  {
+    "request": {"input":"Order please","metadata":{"store":"Market"},"model_frames":[{"name":"order","args":{}}]},
+    "expect": {"messages":["Market visit 1","Ordering at Market"],"state":{"agent":"Ordering"}}
+  },
+  {
+    "request": {"input":"Two","model_frames":[{"name":"add","args":{"quantity":2}},"Added"]},
+    "expect": {"state":{"userdata":{"cart":{"quantity":2}}}}
+  },
+  {
+    "request": {"input":"Back","model_frames":[{"name":"back","args":{}}]},
+    "expect": {"messages":["Market visit 2"],"state":{"agent":"Router","userdata":{"cart":{"quantity":2}}}}
+  }
+]

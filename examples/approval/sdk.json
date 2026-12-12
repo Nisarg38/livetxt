@@ -1,0 +1,7 @@
+[
+{"request":{"input":"Hello","model_frames":["Hi"]},"expect":{"messages":["Hi"],"state":{"mode":"replay"}}},
+{"request":{"input":"Order","model_frames":[{"name":"order","args":{}}]},"expect":{"messages":["How many?"],"state":{"mode":"replay","agent":"Quantity"}}},
+{"request":{"input":"Three","model_frames":[{"name":"choose","args":{"quantity":3}}]},"expect":{"messages":["Confirm 3?"],"state":{"mode":"replay","agent":"Confirm"}}},
+{"request":{"input":"Yes","model_frames":[{"name":"answer","args":{"yes":true}},"Done"]},"expect":{"messages":["Done"],"state":{"mode":"replay","agent":"Shop","userdata":{"quantity":3,"confirmed":1}}}},
+{"request":{"id":"4","input":"Yes","model_frames":[{"name":"answer","args":{"yes":true}},"Done"]},"expect":{"duplicate":true,"messages":[],"state":{"userdata":{"quantity":3,"confirmed":1}}}}
+]

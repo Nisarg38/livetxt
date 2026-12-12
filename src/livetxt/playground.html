@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiveTxt · Playground</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#162920;font:16px/1.5 system-ui,sans-serif}
+main{margin:auto;max-width:810px;padding:24px;display:flex;flex-direction:column;height:100dvh}
+header,nav,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;letter-spacing:-1px;margin:0}header span{font-size:12px;background:#dce7de;border-radius:5px;padding:4px 9px}
+nav{margin:20px 0}button,select,input{border-radius:9px;padding:11px 14px;font:inherit;background:white;color:inherit;border:1px solid #cdd6d0}
+button,select{cursor:pointer}button:disabled{opacity:.55;cursor:wait}
+nav button{margin-left:auto}#log{overflow:auto;flex:1;min-height:130px;padding:16px 0;border-top:1px solid #d4dcd5}
+p{width:fit-content;max-width:88%;padding:12px 16px;border-radius:16px 16px 16px 3px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:white}
+.me{margin-left:auto;background:#174c3b;color:white;border-radius:16px 16px 3px 16px}
+.trace{font:13px/1.6 ui-monospace,monospace;color:#416952;padding:8px 0;background:none}
+#tips{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}#tips button{background:none;font-size:13px;padding:7px 10px;border-radius:18px}
+input{flex:1;min-width:120px}form button{background:#143e32;color:#fff}footer{font-size:12px;color:#53665c;margin:10px 0}
+@media(max-width:550px){main{padding:14px}nav{margin:12px 0}nav button,select{font-size:14px;padding:9px}footer{font-size:11px}}
+</style></head><body>
+<main>
+<header><h1>LiveTxt</h1><span>Private playground</span></header>
+<nav><select id="channel" aria-label="Channel"><option value="run">HTTP chat</option><option value="sms">SMS</option><option value="whatsapp">WhatsApp</option><option value="webhook">Webhook</option></select><button id="reset">New conversation</button></nav>
+<section id="log" aria-live="polite"></section>
+<div id="tips"><button>Start a new order</button><button>Add 3 units to my cart</button><button>Return to the previous agent</button></div>
+<form><input id="message" placeholder="Message the agent…" maxlength="2000" autocomplete="off" aria-label="Message" required><button>Send</button></form>
+<footer>Local inference · Test messages only · No SMS or WhatsApp delivery</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id),log=el('log'),input=el('message'),form=document.querySelector('form');
+let thread,pending;
+function show(text,kind=''){const p=document.createElement('p');p.className=kind;p.textContent=text;log.appendChild(p);log.scrollTop=log.scrollHeight;return p}
+function reset(){thread=crypto.randomUUID();pending=null;log.replaceChildren();show('Start a conversation with the shop. Tool calls and agent changes will appear here.','trace');input.value='';input.focus()}
+el('channel').onchange=el('reset').onclick=reset;reset();
+for(const b of el('tips').children)b.onclick=()=>{input.value=b.textContent;form.requestSubmit()};
+form.onsubmit=async e=>{
+ e.preventDefault();const value=input.value.trim();if(!value)return;
+ if(!pending||pending.input!==value){pending={thread,id:crypto.randomUUID(),route:el('channel').value,input:value};show(value,'me')}
+ const controls=document.querySelectorAll('input,button,select');controls.forEach(c=>c.disabled=true);
+ const status=show('Running agent…','trace');
+ try{
+ const response=await fetch('/turn',{method:'POST',headers:{'Content-Type':'application/json','X-LiveTxt':'playground'},body:JSON.stringify(pending)});
+ const r=await response.json();if(!response.ok)throw Error(r.error||'Turn failed');
+ status.remove();for(const text of r.messages)show(text);
+ show(['Turn '+r.version,r.agent,...r.tools.map(t=>t+'()'),r.mode].join(' · '),'trace');
+ pending=null;input.value='';
+ }catch(err){status.textContent=err.message+' Send again to retry.'}
+ finally{controls.forEach(c=>c.disabled=false);input.focus()}
+};
+</script></body></html>

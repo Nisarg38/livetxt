@@ -1,0 +1,56 @@
+[
+  {
+    "request": {
+      "input": "weather",
+      "model_frames": [
+        "Hello",
+        {
+          "name": "lookup_weather",
+          "args": {
+            "location": "London",
+            "latitude": "51.5",
+            "longitude": "-0.1"
+          }
+        },
+        "Weather retrieved"
+      ]
+    },
+    "expect": {
+      "messages": [
+        "Hello",
+        "Weather retrieved"
+      ],
+      "state": {
+        "agent": "MyAgent"
+      }
+    }
+  },
+  {
+    "request": {
+      "input": "thanks",
+      "model_frames": [
+        "Welcome"
+      ]
+    },
+    "expect": {
+      "messages": [
+        "Welcome"
+      ]
+    }
+  },
+  {
+    "request": {
+      "input": "end call",
+      "model_frames": [
+        {
+          "name": "end_call",
+          "args": {}
+        }
+      ]
+    },
+    "status": 409,
+    "expect": {
+      "error": "Voice termination unavailable"
+    }
+  }
+]

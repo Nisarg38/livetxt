@@ -1,164 +1,91 @@
-# LiveTxt: Run LiveKit Agents with SMS, Chat, and API Channels
+# LiveTxt
 
-Run your existing **LiveKit agents** across any text channel (like **SMS**, chat, or API) without modifying your agent code. **LiveTxt** extends **LiveKit**'s real-time voice and video capabilities to text, enabling channel-agnostic **AI agents** for **SMS** and other messaging platforms. Enjoy drop-in compatibility with `livekit-agents`.
+**Run a LiveKit Python agent over text, one HTTP request at a time.**
 
-- Channel-agnostic by design (voice/video via LiveKit, text/API via LiveTxt)
-- Drop-in compatibility with livekit-agents (no agent rewrites)
-- Stateless text execution (each turn in → result out)
+LiveTxt packages your existing agent entrypoint for text conversations. Keep running the same source with LiveKit for voice. For text, your server sends a message and the previous state. LiveTxt returns replies, tool events and the next signed state. No active room or per-user process needs to survive between requests.
 
-## Aim and vision
+**2.0 alpha** · [Compatibility](docs/verification.md) · [HTTP API](docs/reference.md#http-contract) · [Noncommercial license](LICENSE)
 
-A single agents/multi-agent system API (livekit-agents) that runs on any channel.
+> Free for noncommercial use. Commercial use requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
 
-- One codebase → many channels
-- Works for single agents and coordinating multi-agent entrypoints
-- LiveKit handles real-time voice/video; LiveTxt handles chat, SMS, and API
-- Keep agent code identical; switch runtimes by channel
+## Run it locally
 
-## Channels
+Use Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22 and npm. Install from this checkout for the 2.0 CLI. The included [offline agent](worker.py) needs no provider key, Cloudflare account or LiveKit server. Initial dependency and runtime downloads require internet access.
 
-- Voice/Video: LiveKit room runtime
-- Chat/SMS/API: LiveTxt `execute_job()`
-
-## Install
-
-```bash
-pip install -e .
-# or with dev tools
-pip install -e ".[dev]"
+```sh
+git clone https://github.com/Nisarg38/livetxt.git
+cd livetxt
+uv venv --python 3.12
+. .venv/bin/activate
+uv pip install -e .
+npm ci
+livetxt dev worker.py
 ```
 
-## Quick start: HTTP Worker
+In another terminal, send a turn to the local Cloudflare Workers runtime.
 
-The easiest way to run an agent is with the built-in HTTP server that **auto-loads** your agent:
-
-```bash
-# Start worker (agent auto-loads on startup)
-python -m livetxt.cli serve examples/weather-agent/weather_agent.py --port 8081
-
-# Agent is ready to receive requests - no manual loading needed!
+```sh
+curl -fsS http://127.0.0.1:8787/v1/run \
+  -H 'Content-Type: application/json' \
+  -d '{"conversation":"demo","id":"1","input":"add 7","metadata":{"store":"Corner Shop"}}'
 ```
 
-Then send requests from the gateway or directly:
+The `messages` field should contain `["Welcome to Corner Shop", "Result 7"]`. Save the complete `state` object on your server. Include it with the next message, keep the conversation ID and choose a new request ID. The [SQLite caller](examples/caller.py) demonstrates retries and an outbox.
 
-```bash
-curl -X POST http://localhost:8081/execute \
-  -H "Content-Type: application/json" \
-  -d '{
-    "request_id": "req_1",
-    "session_id": "session_1",
-    "user_id": "user_1",
-    "message": "What's the weather?"
-  }'
+## Try your own agent
+
+Replace the example path with the file that starts your LiveKit agent. The CLI follows reachable local imports and leaves the original files untouched.
+
+```sh
+livetxt check examples/shop/worker.py
+livetxt test examples/shop/worker.py --cases examples/shop/turns.json
 ```
 
-## Quick start: Programmatic
+`check` flags known import and runtime gaps without running your code. `test` starts a local runtime and plays a [conversation transcript](examples/shop/turns.json). The transcript supplies model decisions. Your Python tools actually run, so use test services and data.
 
-Define your agent exactly as you do for livekit-agents, then execute it with a user message.
+For a browser conversation with real inference, follow the [local model setup](docs/live.md). With a tool-capable model named `qwen3` listening on port 18921, run the following after stopping the offline demo.
 
-```python
-from livetxt import execute_job, JobRequest, SerializableSessionState
-from livekit.agents import JobContext
-
-async def my_agent(ctx: JobContext):
-    await ctx.connect()
-
-    @ctx.room.on("data_received")
-    def handle_message(data: bytes, topic: str, participant):
-        msg = data.decode("utf-8")
-        ctx.room.local_participant.publish_data(
-            f"You said: {msg}".encode("utf-8"),
-            topic="lk.chat",
-        )
-
-request = JobRequest(
-    job_id="conversation_123",
-    user_input="Hello!",
-    state=SerializableSessionState(),
-)
-
-result = await execute_job(my_agent, request)
-print(result.response_text)  # You said: Hello!
+```sh
+livetxt play examples/shop/worker.py --model qwen3
 ```
 
-### Multi‑turn
+Open [the playground](http://127.0.0.1:8787/). Ask to start an order, add three units, then return to the previous agent. The [six-module shop](examples/shop/) passes a shared cart between two agents. The playground shows tool calls, the active agent and how state was saved.
 
-Pass the previous turn's state into the next request.
+## Choose a runtime
 
-```python
-# turn 1
-r1 = JobRequest(job_id="t1", user_input="My name is Alice", state=SerializableSessionState())
-res1 = await execute_job(my_agent, r1)
+| Target | What runs | Local check |
+| --- | --- | --- |
+| `workers` (default) | Python inside a Cloudflare Worker with a lightweight LiveKit compatibility layer | `livetxt deploy worker.py --dry-run` |
+| `python` | CPython HTTP service | `livetxt dev worker.py --target python` |
+| `docker` | Local Docker container | `livetxt build worker.py --target docker` |
+| `aws` | Lambda ZIP with host-supplied dependencies | `livetxt deploy worker.py --target aws --dry-run` |
+| `aws-image` | Lambda image with the AWS runtime client | `livetxt deploy worker.py --target aws-image --engine sdk --dry-run` |
+| `cloudflare` | Worker routing to Cloudflare Containers | `livetxt deploy worker.py --target cloudflare --engine sdk --dry-run` |
 
-# turn 2
-r2 = JobRequest(job_id="t2", user_input="What's my name?", state=res1.updated_state)
-res2 = await execute_job(my_agent, r2)
+For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]'` and add `--engine sdk`. The SDK runner starts a fresh interpreter per turn. A direct Worker uses the portable engine. See [state and deployment details](docs/stateless.md) for requirements and tradeoffs.
+
+**Publishing a Worker** with `livetxt deploy worker.py` uses Wrangler's configured Cloudflare account and can replace a Worker with the same name. Review the dry run first. Configure separate `LIVETXT_KEY` and `LIVETXT_TOKEN` secrets before sending traffic. See the [deployment reference](docs/reference.md#build-and-deployment) for provider settings, authentication and supported targets.
+
+## Compatibility and safety
+
+- The HTTP API accepts chat, webhook, SMS and WhatsApp inputs. Your application verifies channel signatures and delivers the replies. Direct Workers also support event streaming.
+- The portable runtime switches between snapshots and bounded replay. The SDK engine replays. Tools and setup code can run more than once. Use downstream idempotency keys, serialize updates per conversation and atomically commit state with outbound messages.
+- State is signed and readable. Keep it on a trusted server. Replay is limited to 32 requests per window. Source changes can invalidate saved state.
+- RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
+
+The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Two passed the portable static checks and eleven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
+
+## Verify and contribute
+
+```sh
+uv pip install -e '.[sdk,test]'
+python tests/verify_stateless.py
 ```
 
-## How it works (brief)
+Add `--containers` to include Docker, the local Lambda runtime test and a Cloudflare Containers dry run. [Real-model tests](docs/live.md#what-was-exercised) run separately. Remote deployment and real messaging delivery have not been verified.
 
-- `execute_job()` creates a text‑only JobContext with a fake Room and Participant.
-- Your agent registers handlers (e.g., `data_received`).
-- The user message is injected after handlers are registered.
-- When your agent calls `publish_data()`, the text is captured and returned as a `JobResult`.
+Found an incompatibility? [Open an issue](https://github.com/Nisarg38/livetxt/issues/new) with a minimal reproducible agent, the command, runtime versions, expected behavior and sanitized output. Remove credentials, signed state, phone numbers and customer data.
 
-## What works today
+## Moving from 0.x
 
-- Single-agent and multi-agent entrypoints (multiple handlers/agents)
-- Text agents using `ctx.room.on("data_received")`
-- Multi‑turn conversations via `SerializableSessionState`
-
-Not yet:
-- Agents built on `AgentSession` + LLM
-- Function/tool calling
-- Audio/video (handled by LiveKit runtime)
-
-## Examples
-
-See `examples/` for runnable agents. A good place to start:
-- `examples/weather-agent/`
-
-Each example folder includes its own README with run instructions.
-
-## Testing
-
-```bash
-# run all tests
-pytest tests/ -v
-
-# with coverage
-pytest --cov=livetxt --cov-report=term tests/
-```
-
-## Troubleshooting
-
-- No response? Ensure your handler listens to `data_received` and you call `await ctx.connect()` before relying on events.
-- Byte/str issues? Encode/decode UTF‑8 around `publish_data()` and handler inputs.
-- State not sticking? Always pass `result.updated_state` into the next `JobRequest`.
-
-## Development
-
-Contributions are welcome! To set up for development:
-
-```bash
-# Install with dev dependencies
-pip install -e ".[dev]"
-
-# Run tests
-pytest tests/ -v
-
-# Run linting
-ruff check --fix livetxt/
-black livetxt/
-mypy livetxt/
-```
-
-See `tests/README.md` for testing guidelines and `WARP.md` for architecture notes.
-
-## License
-
-Apache‑2.0. See `LICENSE` and `NOTICE`.
-
-## Related
-
-- livekit-agents: https://github.com/livekit/agents
+2.0 replaces `execute_job()` and the earlier HTTP worker with a CLI and the versioned [turn API](docs/reference.md#http-contract). Existing integrations should stay on their current version until their transcripts pass. The [previous source and license](https://github.com/Nisarg38/livetxt/tree/d4f654b34128a550a90c3763e4f6ca5b765a691a) remain available. The new license covers original LiveTxt 2.0 materials. Third-party examples retain [their own licenses](NOTICE).

@@ -1,0 +1,123 @@
+"""CPython transport. Included only in the generated Python deployment."""
+
+import asyncio
+import base64
+import os
+import sys
+import json
+from types import SimpleNamespace as NS
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Response:
+    def __init__(self, body, status=200, content_type="text/plain"):
+        self.body, self.status, self.content_type = body, status, content_type
+        self.ok = 200 <= status < 300
+
+    @classmethod
+    def json(cls, value, status=200):
+        return cls(json.dumps(value), status, "application/json")
+
+    async def text(self):
+        return self.body
+
+
+async def fetch(url, method, headers, body):
+    def perform():
+        req = Request(
+            url,
+            data=body.encode() if body is not None else None,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with urlopen(req, timeout=30) as response:
+                return Response(response.read().decode(), response.status)
+        except HTTPError as e:
+            return Response(e.read().decode(errors="replace"), e.code)
+
+    return await asyncio.to_thread(perform)
+
+
+class WorkerEntrypoint:
+    def __init__(self, env):
+        self.env = env
+
+
+def dispatch(path, method, headers, body):
+    if path.split("?")[0] == "/v1/stream":
+        return Response("Streaming unavailable on this transport", 501)
+
+    async def text():
+        return body
+
+    req = NS(
+        url=path,
+        method=method,
+        headers={k.title(): v for k, v in headers.items()},
+        text=text,
+    )
+    env = NS(
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith("LIVETXT_") or k == "OPENAI_API_KEY"
+        }
+    )
+    if DEV:
+        env.LIVETXT_KEY = LOCAL_KEY
+        if SIMULATION:
+            env.SIMULATE = "1"
+    return asyncio.run(Default(env).fetch(req))
+
+
+def handler(event, context):
+    """Lambda Function URL / API Gateway HTTP API payload v2."""
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode()
+    response = dispatch(
+        event["rawPath"],
+        event["requestContext"]["http"]["method"],
+        event.get("headers") or {},
+        body,
+    )
+    return dict(
+        statusCode=response.status,
+        headers={"content-type": response.content_type},
+        body=response.body,
+    )
+
+
+class LocalHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= length <= 600000:
+            return self.send_error(413)
+        response = dispatch(
+            self.path, self.command, self.headers, self.rfile.read(length).decode()
+        )
+        self.send_response(response.status)
+        self.send_header("Content-Type", response.content_type)
+        self.end_headers()
+        self.wfile.write(response.body.encode())
+
+    do_GET = do_POST
+
+
+def serve():
+    import secrets
+
+    global LOCAL_KEY
+    LOCAL_KEY = os.environ.get("LIVETXT_DEV_KEY") or secrets.token_hex(32)
+    with ThreadingHTTPServer(
+        (
+            "0.0.0.0" if TARGET in ("docker", "cloudflare") else "127.0.0.1",
+            int(sys.argv[1]),
+        ),
+        LocalHandler,
+    ) as server:
+        print("Ready on", server.server_address, flush=True)
+        server.serve_forever()

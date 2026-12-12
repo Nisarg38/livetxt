@@ -1,0 +1,341 @@
+"""Inspect local imports without importing or executing application code."""
+
+import ast
+from functools import cache
+import importlib.util
+import sys
+from pathlib import Path
+
+
+@cache
+def portable_exports():
+    """Derive the public import paths from the request-local namespace declarations."""
+    tree = ast.parse(Path(__file__).with_name("runtime.py").read_text())
+    load = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load"
+    )
+    assignments = {
+        n.targets[0].id: n.value
+        for n in load.body
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+    }
+    root = next(
+        n.value
+        for n in ast.walk(load)
+        if isinstance(n, ast.keyword) and n.arg == "livekit"
+    )
+    exports = set()
+
+    def visit(path, value):
+        exports.add(path)
+        if isinstance(value, ast.Name):
+            value = assignments.get(value.id)
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "NS"
+        ):
+            for kw in value.keywords:
+                visit(path + "." + kw.arg, kw.value)
+
+    visit("livekit", root)
+    return exports
+
+
+class Project:
+    def __init__(self, path, target="workers", engine="portable"):
+        self.engine = engine
+        self.entry = Path(path).resolve()
+        root = self.entry.parent
+        while (root / "__init__.py").exists():
+            root = root.parent
+        self.root = root
+        self.target = target
+        self.dependencies = set()
+        self.assets = []
+        self.tasks = []
+        self.replay_risks = []
+        self.sources, self.packages, self.files = {}, {}, {}
+        self.errors, self.warnings, self.agents, self.tools = [], [], [], []
+        self.visit(
+            "__main__", self.entry, ".".join(self.entry.parent.relative_to(root).parts)
+        )
+
+        if self.tasks:
+            self.errors.extend(self.replay_risks)
+        else:
+            self.warnings.extend(self.replay_risks)
+
+    def location(self, name):
+        base = self.root.joinpath(*name.split("."))
+        for f in (base / "__init__.py", base.with_suffix(".py")):
+            if f.is_file():
+                if not f.resolve().is_relative_to(self.root):
+                    raise ValueError(f"Local import escapes source root: {name}")
+                return f
+
+    def include(self, name, where, optional=False):
+        if not name:
+            return
+        f = self.location(name)
+        if f:
+            parent = name.rpartition(".")[0]
+            if parent:
+                self.include(parent, where)
+            self.visit(name, f, name if f.name == "__init__.py" else parent)
+            return
+        directory = self.root.joinpath(*name.split("."))
+        if (
+            directory.is_dir()
+            and directory.resolve().is_relative_to(self.root)
+            and name.split(".")[0] not in sys.stdlib_module_names
+        ):
+            parent = name.rpartition(".")[0]
+            if parent:
+                self.include(parent, where)
+            self.sources.setdefault(name, "")
+            self.packages[name] = name
+            self.files[name] = name.replace(".", "/") + "/__init__.py"
+            return
+        if optional:
+            return
+        top = name.split(".")[0]
+        if (
+            top
+            in (
+                "sqlite3",
+                "subprocess",
+                "socket",
+                "requests",
+                "aiohttp",
+                "boto3",
+                "psycopg",
+                "redis",
+                "ftplib",
+                "smtplib",
+                "ctypes",
+            )
+            or name == "urllib.request"
+        ):
+            self.replay_risks.append(f"{where}: unrecorded I/O dependency {name}")
+        if top in ("dotenv", "livekit", "httpx") or top in sys.stdlib_module_names:
+            return
+        if top == "pydantic" and self.target == "workers":
+            self.dependencies.add("pydantic==2.10.6")
+            return
+        if self.target != "workers":
+            self.warnings.append(
+                f"{where}: install external dependency {top} on server"
+            )
+        else:
+            self.errors.append(f"{where}: unsupported dependency {name}")
+
+    def bundle_text(self, file, source, tree):
+        # Restrict automatic inclusion to static, module-relative text resources.
+        replacements = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "read_text"
+                and not node.args
+                and not node.keywords
+            ):
+                continue
+            path = node.func.value
+            if not (
+                isinstance(path, ast.BinOp)
+                and isinstance(path.op, ast.Div)
+                and ast.unparse(path.left)
+                in ("Path(__file__).parent", "pathlib.Path(__file__).parent")
+                and isinstance(path.right, ast.Constant)
+                and isinstance(path.right.value, str)
+            ):
+                continue
+            relative = Path(path.right.value)
+            asset = file.parent / relative
+            if (
+                not asset.resolve().is_relative_to(self.root)
+                or relative.is_absolute()
+                or any(p.startswith(".") for p in relative.parts)
+                or relative.suffix not in (".md", ".txt")
+                or not asset.is_file()
+            ):
+                self.errors.append(
+                    f"{file.name}:{node.lineno}: unsafe or missing text asset {relative}"
+                )
+                continue
+            self.assets.append(asset.relative_to(self.root).as_posix())
+            replacements.append((node, repr(asset.read_text()).encode()))
+        raw = source.encode()
+        lines = raw.splitlines(keepends=True)
+        for node, value in reversed(
+            sorted(replacements, key=lambda pair: (pair[0].lineno, pair[0].col_offset))
+        ):
+            start = sum(map(len, lines[: node.lineno - 1])) + node.col_offset
+            end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
+            raw = raw[:start] + value + raw[end:]
+        return raw.decode()
+
+    def check_import(self, where, path):
+        if (
+            self.engine == "portable"
+            and path.startswith("livekit.")
+            and path not in portable_exports()
+        ):
+            self.errors.append(
+                f"{where}: unsupported portable import {path}. Check the SDK engine on CPython."
+            )
+
+    def visit(self, name, file, package):
+        if name in self.sources:
+            return
+        source = file.read_text()
+        self.files[name] = file.relative_to(self.root).as_posix()
+        self.sources[name], self.packages[name] = source, package
+        tree = ast.parse(source, filename=str(file))
+        self.sources[name] = self.bundle_text(file, source, tree)
+        if name == "__main__" and package:
+            self.include(package, str(file))
+        for node in ast.walk(tree):
+            where = (
+                f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
+            )
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    self.check_import(where, a.name)
+                    self.include(a.name, where)
+            elif isinstance(node, ast.ImportFrom):
+                try:
+                    module = importlib.util.resolve_name(
+                        "." * node.level + (node.module or ""), package
+                    )
+                except ImportError as e:
+                    self.errors.append(f"{where}: {e}")
+                    continue
+                if module == "livekit.agents":
+                    for a in node.names:
+                        if a.name in (
+                            "TaskGroup",
+                            "BackgroundAudioPlayer",
+                        ):
+                            self.errors.append(
+                                f"{where}: unsupported SDK symbol {a.name}"
+                            )
+                self.include(module, where)
+                for a in node.names:
+                    self.check_import(where, module + "." + a.name)
+                    self.include(module + "." + a.name, where, True)
+            elif (
+                isinstance(node, ast.Try)
+                and node.finalbody
+                and any(isinstance(n, ast.Await) for n in ast.walk(node))
+            ):
+                self.replay_risks.append(
+                    f"{where}: finally spanning await may run on suspension"
+                )
+            elif isinstance(node, ast.ClassDef):
+                if any("AgentTask" in ast.unparse(b) for b in node.bases):
+                    self.tasks.append(name + "." + node.name)
+                if any(ast.unparse(b).split(".")[-1] == "Agent" for b in node.bases):
+                    self.agents.append(name + "." + node.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if any(
+                    ast.unparse(d).split("(")[0].split(".")[-1] == "function_tool"
+                    for d in node.decorator_list
+                ):
+                    self.tools.append(name + "." + node.name)
+            elif isinstance(node, ast.Call):
+                call = ast.unparse(node.func)
+                if (
+                    call in ("importlib.import_module", "import_module", "__import__")
+                    and node.args
+                ):
+                    literal = node.args[0]
+                    if (
+                        isinstance(literal, ast.Constant)
+                        and isinstance(literal.value, str)
+                        and not literal.value.startswith(".")
+                    ):
+                        self.include(literal.value, where)
+                if call.split(".")[-1] == "function_tool":
+                    self.warnings.append(f"{where}: runtime tool registration")
+                if call in (
+                    "__import__",
+                    "importlib.import_module",
+                    "exec",
+                    "eval",
+                    "open",
+                ) or call.endswith((".read_text", ".read_bytes")):
+                    self.warnings.append(
+                        f"{where}: review dynamic code or resource {call}"
+                    )
+                if call in (
+                    "open",
+                    "os.system",
+                    "exec",
+                    "eval",
+                    "asyncio.create_task",
+                    "asyncio.gather",
+                ) or call.endswith(
+                    (
+                        ".write_text",
+                        ".write_bytes",
+                        ".unlink",
+                        ".sendall",
+                        ".connect_ex",
+                    )
+                ):
+                    self.replay_risks.append(f"{where}: unrecorded operation {call}")
+                if call.endswith(("RealtimeModel", "delete_room")):
+                    self.warnings.append(
+                        f"{where}: {call} cannot execute as a voice operation"
+                    )
+                if call.split(".")[-1] in {
+                    "AvatarSession",
+                    "WarmTransferTask",
+                    "TwilioConnectorWarmTransferTask",
+                    "GetDtmfTask",
+                    "BrowserSession",
+                    "AudioResampler",
+                    "DuplexSession",
+                    "AMD",
+                }:
+                    self.errors.append(f"{where}: unsupported text operation {call}")
+                sdk_capture = self.engine == "sdk" and call in {
+                    "beta.workflows.GetNameTask",
+                    "beta.workflows.GetEmailTask",
+                    "beta.workflows.GetAddressTask",
+                    "beta.workflows.GetPhoneNumberTask",
+                    "beta.workflows.GetDOBTask",
+                    "beta.workflows.GetCreditCardTask",
+                }
+                if not sdk_capture and call.startswith(
+                    ("rtc.Audio", "beta.workflows.", "rtc.LocalAudio")
+                ):
+                    self.errors.append(f"{where}: unsupported text operation {call}")
+
+    def report(self):
+        return dict(
+            dependencies=sorted(self.dependencies),
+            target=self.target,
+            modules=self.files,
+            assets=self.assets,
+            agents=self.agents,
+            tasks=self.tasks,
+            state="automatic: snapshot or bounded replay",
+            tools=self.tools,
+            warnings=self.warnings,
+            replay_risks=self.replay_risks,
+            errors=self.errors,
+            scope="static analysis only",
+        )
+
+    def validate(self):
+        if self.errors:
+            raise ValueError("\n".join(self.errors))
+        return self
+
+
+def collect(path):
+    return Project(path).validate().sources

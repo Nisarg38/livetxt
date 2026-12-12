@@ -1,0 +1,81 @@
+# Stateless execution and deployment
+
+## Decide what to run
+
+Start with `livetxt check worker.py`. It follows local imports without starting the agent. Review its errors, replay risks, warnings, assets, discovered tasks and tools. Then exercise the actual entrypoint with a transcript. Each tool executes application code. Run against test integrations.
+
+| Target | Local execution | Release operation |
+| --- | --- | --- |
+| `workers` (default) | Python running inside workerd via Wrangler | Wrangler builds and publishes a Python Worker |
+| `python` | Loopback HTTP server | Build a CPython module and ZIP for a host you operate |
+| `aws` | Same CPython HTTP server for development. Tests invoke the ZIP's Lambda handler locally | AWS CLI replaces the code of a named existing Lambda |
+| `aws-image` | Docker with a local Lambda Runtime API double | Publish an image to an existing private ECR repository and update an existing image function |
+| `docker` | Docker on a loopback port | Build and start a local detached container |
+| `cloudflare` | Local workerd edge forwarding to a loopback Docker container | Wrangler packages an edge Worker, Durable Object binding and Cloudflare Container image |
+
+Use the portable engine for direct Workers and wherever the compatibility APIs cover the project. Choose `--engine sdk` on CPython targets when the application needs the real LiveKit task scheduler, plugins or native libraries. It requires LiveKit Agents 1.8.11. Install the sdk extra locally, or supply the SDK on the Lambda host. Docker installs it automatically. The SDK runner creates a short-lived child for a turn, then discards its memory. It holds no process for a conversation. The SDK uses more memory and CPU than the portable engine. It imports SDK dependencies including native components, without starting a LiveKit worker or joining an RTC room.
+
+State selection is automatic in the portable engine. Deployment target and use of the native SDK are explicit. The CLI never switches a direct Worker deployment to paid container infrastructure on its own.
+
+## Run the approval workflow
+
+Using Python 3.12 and Node 22 from the project root, install the test extra and run `npm ci` as described in [verification](verification.md). Docker targets need a running Docker daemon.
+
+```sh
+agent=examples/approval/worker.py
+cases=examples/approval/turns.json
+sdk=examples/approval/sdk.json
+livetxt check "$agent"
+livetxt test "$agent" --cases "$cases"
+livetxt test "$agent" --target python --cases "$cases"
+livetxt test "$agent" --target python --engine sdk --cases "$sdk"
+livetxt test "$agent" --target docker --engine sdk --cases "$sdk"
+livetxt test "$agent" --target cloudflare --engine sdk --cases "$sdk"
+livetxt test examples/shop/worker.py --target python --engine sdk --cases examples/shop/turns.json
+python tests/concurrent_tasks.py
+python tests/replay.py workers
+python tests/replay.py python
+python tests/replay.py python sdk
+livetxt deploy "$agent" --target cloudflare --engine sdk --name livetxt-approval --dry-run
+livetxt deploy worker.py --target aws --engine sdk --name livetxt-demo --dry-run
+```
+
+The approval example uses only LiveKit imports and Python's standard library. Model frames supply tool choices and generated text. The order, quantity, nested confirmation and mutation run in the application. The two case files differ only in the expected state strategy.
+
+| Request | Newly emitted message | Portable state | SDK state |
+| --- | --- | --- | --- |
+| Hello | Hi | Snapshot | Replay |
+| Order | How many? | Replay, Quantity task | Replay |
+| Three | Confirm 3? | Replay, Confirm task | Replay |
+| Yes | Done | Snapshot, quantity 3, one confirmation | Replay |
+| Retry with same ID | None | Unchanged | Unchanged |
+
+The separate ledger harness instruments a temporary copy with four real HTTP writes. It starts a fresh server for every row and passes only signed state forward. The ledger received exactly one setup, reservation, question and confirmation on each tested engine. This exercises clean restarts between turns. A crash after a remote commit and before receipt of state still requires an idempotent receiver.
+
+The concurrent SDK test runs three conversations with quantities 3, 7 and 11. It rejects one order, confirms the other two and retries all three. Injecting the second conversation's signed state into the first returns HTTP 409. This measures isolation at small concurrency. Plan native process memory for peak simultaneous turns.
+
+## What crosses a turn
+
+1. The caller supplies the prior signed state, current message, identity and request ID. LiveTxt validates the signature, revision, sender, recipient, channel and conversation. Duplicate IDs with identical requests return no new messages. Conflicting content fails.
+2. A portable snapshot stores supported agent fields, tool names, history, userdata and references. Each invocation runs fresh project modules and the entrypoint. Setup HTTP results are recorded separately.
+3. A pending text AgentTask, a captured tool closure or a value without graph encoding selects replay when known risks allow it. The state holds a base snapshot if available, normalized requests, recorded default model responses, supported HTTP responses and digests of observed operations. Python stacks never enter JSON. The runner reconstructs prior turns and suppresses replayed output. It checks the observed sequence before advancing. A mismatch returns 409. When the graph is representable again the portable engine discards the journal.
+4. The SDK runner uses replay throughout. It awaits SDK run results, including suspension at a pending AgentTask. It compares semantic history inputs, emitted messages, tool outputs, active class, visible userdata and task status. It never restores internal SDK futures. Full replay costs grow with conversation length.
+5. The caller atomically commits the next state and outgoing work. Use per-conversation serialization, durable inbound ID claims, version checks and a transactional outbox. Only deliver final committed messages.
+
+A replay window permits 32 requests, with the usual 500,000-character state cap and 256 committed-turn limit. End or archive before exceeding a bound. A state signature provides integrity. Encrypt stored state and keep it server-side. Journals can contain prompts, message content, setup data and full tool HTTP response bodies. Never record credentials or return state to an end user.
+
+## Effect boundaries and failure modes
+
+- The project loader adapts a subset of `httpx.AsyncClient` for text and JSON requests, basic headers, query parameters and response status/text/JSON. Non-read requests receive an Idempotency-Key when absent. During replay the adapter compares request digests and returns recorded responses. A downstream service must enforce keys across crash retries. Use an explicit business key for high-value operations.
+- The static scanner rejects several known unrecorded operations in detected task projects and SDK builds, including SQLite, raw file writes and subprocess calls. The SDK child also checks selected CPython audit events during replay. A regression test uses an external package that appends to a file. Its attempted second append is rejected. These checks cannot see every native call or arbitrary external package. They do not sandbox untrusted code.
+- Custom model nodes, constructors, imports, callbacks and tool bodies can run again. Hidden state, changing external data, time, randomness, non-idempotent effects, background jobs, asynchronous cleanup and parallel task scheduling need individual verification. An observed trace match cannot guarantee equality of all hidden Python values. The portable task implementation unwinds on suspension. Avoid cleanup code with observable effects across a suspended await.
+- No general TaskGroup, indefinite waits, parallel tools, arbitrary RTC behavior, or live transfer guarantee. The SDK adapter substitutes registration, context, session start and model plumbing. The portable runtime emulates a smaller API surface. Neither engine replaces a telephony system.
+- The build revision covers bundled code and runtime settings. Pin external packages separately. Rotate signing keys or start new conversations for incompatible host dependency changes.
+
+## Container and AWS operations
+
+Use `--requirements path/to/requirements.txt` for extra container dependencies. Supply a self-contained, pinned public dependency list without secrets or local paths. The Docker context allowlists the generated module, Dockerfile and explicit dependency file. Cloudflare release builds use Linux x86-64 binary wheels. Local development uses the host architecture. Verify native libraries on the deployment architecture before release.
+
+The Cloudflare release uses a two-instance pool with a two-minute idle sleep setting. The edge checks authorization before choosing one of two named Durable Objects. Each uses [Durable Object scheduling](https://developers.cloudflare.com/containers/guides/migrate-to-durable-object-scheduling-policy/) to start the named base image, probes the health endpoint and forwards a turn once. Existing instances can continue running the old image until they stop. Review rollout and secret rotation before deployment. Conversation state stays with the caller. The local Wrangler Containers bridge timed out on the ARM host before the application started. The local dev command therefore launches Docker directly and routes through a real Wrangler Worker. The local route does not exercise the production Durable Object, container scheduling, secret propagation or cloud resource limits. A separate `python tests/edge.py` test exercises authorization and forwarding on an actual local Durable Object, substituting the managed Container API with loopback HTTP to an authenticated release. The release dry run built the image and bundled the Worker. It did not execute the x86-64 image on the ARM host.
+
+The AWS ZIP target uses `main.handler`, an HTTP API v2 event and a ZIP containing the application module. Supply dependencies through a compatible runtime or layer and allow sufficient time, memory and subprocess support. The local test imports the actual ZIP. The [image path](live.md#lambda-images) also ran the AWS Python runtime client locally. No managed Lambda service was invoked. Docker and hosted releases require independent LIVETXT_KEY and LIVETXT_TOKEN secrets. Never put signing keys or provider credentials in source. No deployment command without a dry-run flag was used for remote resources.

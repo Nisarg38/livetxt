@@ -1,0 +1,95 @@
+# CLI and HTTP reference
+
+## Check a repository and test a workflow
+
+```sh
+livetxt check examples/shop/worker.py
+livetxt test examples/shop/worker.py --cases examples/shop/turns.json
+livetxt test examples/shop/worker.py --cases examples/shop/turns.json --target python
+```
+
+The first command inspects imports without executing the application. It reports discovered modules, direct Agent subclasses, decorated tools, dependencies, text assets and source locations for known blockers. A clean report means no detected static blocker. The second command runs real workerd and sends a sequence of HTTP requests. The third runs the same transcript on CPython.
+
+Copy [turns.json](../examples/shop/turns.json) to write a transcript for your own entrypoint. Each step has a `request`, optional expected HTTP `status` and an `expect` object. Object matching allows additional fields. Arrays and scalar values must match exactly. The runner provides IDs by default and carries signed state between successful turns per conversation. Model frames supply model decisions, never tool outputs. A mismatch exits nonzero. **Tests execute your application code**, including custom model nodes and tools. Use sandbox credentials, stub external writes and review code before testing. The isolated build directory and simulated model do not disable arbitrary network calls.
+
+The [six-module shop](../examples/shop/worker.py) delays importing the ordering agent until a customer requests it. A router passes a cart into a second agent that takes constructor arguments. A customer can add items, return to the original router, then enter ordering again with their cart intact. [The SDK reference](../tests/shop_sdk.py) exercises the same agents with a real roomless AgentSession. Run `python tests/verify.py` with the test extra installed to compare that session to both local targets.
+
+### How the builder handles different layouts
+
+The builder walks reachable Python modules including regular packages, relative imports, local namespace directories and literal dynamic imports. The source root is the entrypoint directory or the parent of its outer package. It can inline literal `(Path(__file__).parent / "prompt.md").read_text()` calls for in-tree, non-hidden .txt and .md resources. Review the asset list. It does not copy the whole repository or read a .env. Computed module paths, arbitrary resources, custom Python search paths, package distributions and complex SDK extensions require additional work.
+
+A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2.10.6 and its WebAssembly dependencies. Those builds use a separate `-deps` directory and an external Workers SDK. Other third-party dependencies are conservative build errors on Workers. Python builds defer them to the host. The dependency versions in an application's own lockfile are not automatically reconciled.
+
+### State restoration
+
+The portable engine first tries to sign a snapshot of the reachable application objects. It stores module-qualified agent classes, tool names, loaded modules, instance attributes, dataclasses and shared references. It reconstructs stored agents without calling their constructors. The entrypoint itself still runs on every request, including any constructors it calls. Keep setup repeatable.
+
+When an AgentTask needs input or the graph cannot encode a value, the portable engine can switch to bounded replay and later return to snapshots. The SDK engine always replays. Both paths can re-execute application code. Review [effect boundaries](stateless.md#effect-boundaries-and-failure-modes) before using real integrations. The public `state.userdata` view is included when JSON-compatible. Keep the full signed state private on your server. It may include instructions, private fields, HTTP responses and tool results. Old alpha states are incompatible with this revision.
+
+### CPython and AWS Lambda
+
+```sh
+livetxt dev worker.py --target python --port 8789
+livetxt build worker.py --target python
+livetxt deploy worker.py --target aws --dry-run
+```
+
+CPython defaults to the portable engine. Add `--engine sdk` for the native LiveKit implementation. Its loopback HTTP server is for development. The release module exports `main.handler` for [Lambda function URL and API Gateway v2 events](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html). Dry run writes a local ZIP and never contacts AWS. Test coverage includes loading the ZIP, authorization and two tool turns on each engine. The package contains the generated module. Supply any external dependencies through the host environment or a compatible Lambda layer. Streaming is currently Workers-only.
+
+For a separately authorized deployment to an existing, configured Python Lambda function, `livetxt deploy worker.py --target aws --name existing-function` invokes the AWS CLI [update-function-code](https://docs.aws.amazon.com/cli/latest/reference/lambda/update-function-code.html) operation. It replaces function code. It does not provision infrastructure, set handler configuration, attach dependencies, create URLs or configure secrets. No AWS deployment has been performed.
+
+### Try the unchanged official agent
+
+```sh
+livetxt dev examples/basic_agent.py --simulate --port 8788
+```
+
+```sh
+curl -fsS http://127.0.0.1:8788/v1/run -H 'Content-Type: application/json' \
+  -d '{"conversation":"demo","id":"first","input":"Weather in Oslo?",
+       "model_frames":["Hello",{"name":"lookup_weather","args":{"location":"Oslo","latitude":"59","longitude":"10"}},"Thanks"]}'
+```
+
+The caller supplies model decisions only in explicit dev simulation. Inspect the tool event for the output of LiveKit's own method. The upstream example itself returns a constant weather string. No forecast was fetched. For local OpenAI access, omit `--simulate` and configure `OPENAI_API_KEY` and `LIVETXT_MODEL` in the generated dev directory's `.dev.vars`. Restart after edits. This selects OpenAI Chat Completions explicitly, including for agents that originally requested LiveKit Inference. External model use can incur charges and transmit input, history and tool data. The deterministic suite uses simulated inference. Separate real-model tests use a local server.
+
+### Use an existing project
+
+Install this package into your CLI environment. In the agent directory run `livetxt dev worker.py`. A local Wrangler installation takes precedence, with pinned npx fallback. The builder resolves the entrypoint and reachable modules. It compiles the source into a generated module under `.livetxt/<name>-dev/` or `.livetxt/<name>-deps-dev/` and starts Wrangler on loopback. Restart the command after editing sources. Inspect `GET /health` for revision and mode. Keep the generated directory private. Dev has no bearer check and may include diagnostic details.
+
+Only build trusted projects. All bundled code can execute on each turn. Review the import closure, logging, embedded literals and side effects before deployment. Existing top-level code, prewarm and entrypoint must be safe to repeat. No automatic .env loading or credential copying. A voice command importing the real LiveKit package still uses the original file.
+
+### Build and deployment
+
+```sh
+livetxt build worker.py
+livetxt deploy worker.py --dry-run
+```
+
+The first command writes a release directory. The second rebuilds and runs Wrangler's dry run, with output in `.livetxt/livetxt-worker-dist/`. Neither publishes. Choose a unique `--name` when several projects use the same entrypoint filename. The default name is `livetxt-<filename stem>`.
+
+**`livetxt deploy worker.py` publishes** to the selected Cloudflare account via Wrangler's normal login or API token environment. It can replace an existing Worker of that name. Confirm account, name, routes and source first. This path has only been exercised through dry run. Use [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for independent random `LIVETXT_KEY` (state HMAC) and `LIVETXT_TOKEN` (server bearer), plus optional model credentials. The release rejects turns until both required bindings exist. For example, after authorized deployment run `npx wrangler secret put LIVETXT_KEY --name livetxt-worker` and repeat for the token. Never put values in source or CLI arguments. State is invalidated by changing the signing key or source revision. Health remains public wherever the Worker is reachable.
+
+## HTTP contract
+
+POST JSON to these paths. In release send `Authorization: Bearer <LIVETXT_TOKEN>` from a trusted server.
+
+| Path | Behavior |
+| --- | --- |
+| `/v1/run` | Required string fields `conversation`, `id`, `input`. Optional `from`, `to`, object `metadata`, prior `state`, boolean `end` or `cancel`. Empty input permits greeting-only or shutdown. |
+| `/v1/stream` | Direct Workers only. Same identity as run. SSE JSON events including custom node deltas. Commit only the terminal `result`. An `error` event invalidates provisional output. |
+| `/v1/webhook` | Generic trusted JSON event with the run fields, separate identity. |
+| `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Conversation defaults to a hash of the address pair. Encode form state as JSON. |
+
+Channel endpoints adapt inbound data. The upstream server must verify provider signatures, authenticate users, normalize addresses, persist state and dispatch replies. No provider-specific webhook challenge, TwiML, outbound SMS, WhatsApp send or voice transfer is implemented. Phone attributes are virtual. No call SID is fabricated.
+
+Successful responses contain `events`, ordered `messages`, `duplicate` and signed `state`. HTTP 409 indicates conflicting identity, request ID, versioned source, closed conversation or blocked voice operation. Invalid requests can return 400, 413 or 422. Provider errors can return 502 or 503. A failed turn returns no new state. Dev errors can expose application text. Treat state, logs and tool events as sensitive.
+
+## State and retries
+
+- Store the latest state on your server. Bind each conversation to the authenticated tenant and sender. Preserve JSON values exactly. HMAC provides integrity only. State is readable and an old signed version can be replayed.
+- With returned state, an identical ID and body deliver no additional messages. Conflicting reuse fails. Boundaries are 256 committed turns, 500,000 encoded state characters, 16,384 input characters, 512 events and five tool steps by default. Archive or start a new conversation before the limit.
+- Serialize turns per conversation, or atomically claim the inbound ID and compare the prior version before committing state and an outbox. [Example caller](../examples/caller.py) holds a SQLite write transaction across HTTP for simplicity. Use finer-grained locks in production. Never commit partial SSE output.
+- Concurrent stale snapshots, crashes before commit and external writes require downstream idempotency. Each portable tool gets a stable `context.idempotency_key` derived from identity, turn ID and journal position. Also validate operation and arguments at the write boundary. An arbitrary existing side effect cannot be made exactly-once by a stateless Worker.
+- `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn. It cannot revoke an already running request or roll back a tool.
+
+See [reproduction and compatibility](verification.md) and [optional hosted product](hosting.md).

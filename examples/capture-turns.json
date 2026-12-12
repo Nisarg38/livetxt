@@ -1,0 +1,5 @@
+[
+  {"request":{"input":"I want to give my name","model_frames":["Hello",{"name":"collect_name","args":{}},"What's your name?"]},"expect":{"messages":["Hello","What's your name?"],"state":{"agent":"GetNameTask","waiting":true}}},
+  {"request":{"input":"Alex Example","model_frames":[{"name":"update_name","args":{"first_name":"Alex","last_name":"Example"}},"Alex Example, correct?"]},"expect":{"messages":["Alex Example, correct?"],"state":{"agent":"GetNameTask","waiting":true}}},
+  {"request":{"input":"Yes","model_frames":[{"name":"confirm_name","args":{}},"Thanks"]},"expect":{"messages":["Thanks"],"state":{"agent":"DataCaptureAgent","waiting":false}}}
+]

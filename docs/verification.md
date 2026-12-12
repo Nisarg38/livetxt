@@ -1,0 +1,87 @@
+# Evidence and compatibility
+
+See [stateless execution](stateless.md) for the nested task transcripts, cold-restart ledger, Docker, Cloudflare Containers and Lambda tests. The matrix below covers the portable engine unless specified.
+
+See [real inference and the full corpus audit](live.md) for the separate real-model tests.
+
+## Reproduce
+
+From the project root with Node 22 and uv available, run the following. Network access is needed to install dependencies and fetch Wrangler's Python runtime on a cold machine.
+
+```sh
+uv venv --python 3.12
+. .venv/bin/activate
+uv pip install -e '.[test]'
+npm ci
+python tests/verify.py
+livetxt deploy examples/basic_agent.py --dry-run
+sha256sum examples/basic_agent.py
+```
+
+Run `python tests/verify_stateless.py --containers` for the complete local suite, including the above verifier, the official basic agent on both engines, nested tasks, cold restarts, Docker, the local Wrangler-to-Docker route and the Cloudflare container dry run. Omit `--containers` to skip Docker-dependent checks.
+
+The verifier starts real local Workers on temporary loopback ports. It waits for Wrangler readiness and checks health. It generates fresh local test secrets, validates a release dry run, runs a loopback HTTP model double, starts the CPython and workerd scenarios and executes pytest. It removes temporary builds and terminates only its own process groups. No provider, LiveKit server, Redis, phone or Cloudflare account is needed. Run `python tests/oracle.py` with `PYTHONPATH=.` to inspect the raw SDK history. The test extra installs the SDK on the development machine. Direct Python Worker bundles exclude the SDK.
+
+Verified on Linux arm64, CPython 3.12.3, LiveKit Agents 1.8.11, Node 22.23.5, Wrangler 4.173.1 and workerd 2026-12-08. Worker compatibility date 2026-06-01 with `python_workers` and `disable_python_external_sdk`. The latter selects workerd's bundled Python SDK for dependency-free builds. Pydantic builds use pywrangler 1.17.10, its external SDK, and a separate module root so the build virtual environment stays out of uploads. The initial attempt without it failed loading `workers`. Revalidate that choice when upgrading. See [Cloudflare Python internals](https://developers.cloudflare.com/workers/languages/python/how-python-workers-work/), [package support](https://developers.cloudflare.com/workers/languages/python/packages/) and [platform limits](https://developers.cloudflare.com/workers/platform/limits/).
+
+The December 12 run passed 35 pytest cases in addition to the standalone SDK, transport, upstream and release checks. The measured 50-turn local sequence had a median of 18.8 ms and a maximum of 25.2 ms, including HTTP and serialization with deterministic inference. These numbers exclude cold startup and provider latency. The Lambda tests execute generated ZIPs locally against Function URL v2 events with both engines, including a denied request and two authorized tool calls.
+
+## Multi-agent and repository verification
+
+The suite runs [the same shop modules](../examples/shop/) in a long-lived roomless LiveKit session, a generated CPython HTTP service and a generated Worker. The SDK uses an offline LLM stream. Each HTTP turn uses a fresh entrypoint namespace, a signed prior snapshot and the equivalent model decision. The comparison checks all six tool outputs, seven assistant messages, the active class and accumulated quantity after each turn.
+
+| Decision | Active agent | Quantity |
+| --- | --- | ---: |
+| Route to ordering | Ordering | 0 |
+| Add two | Ordering | 2 |
+| Add three | Ordering | 5 |
+| Return to original router | Router | 5 |
+| Open ordering again | Ordering | 5 |
+| Add one | Ordering | 6 |
+
+The ordering tool imports the sales package only when invoked. Its agent requires constructor arguments, retains its parent, and compares object identity between the cart in its own fields and the cart in typed session userdata. A regression test reproduced a 422 when imported classes were absent on resume. Restoring the names of previously executed local modules fixed it. The trace does not assert all internal SDK events or policies.
+
+The following additional fixtures are unmodified files from LiveKit. [Recorded SHA-256 values](../tests/upstream.sha256) detect edits. The older examples are from [the 1.2.18 source tree](https://github.com/livekit/agents/tree/3190f4af55a52f143261b2f469d925b09a6898a1/examples/voice_agents). The newer examples are from [the 1.8.11 tree](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). All use the included upstream license. The SDK oracle version remains 1.8.11.
+
+| Example | Local workerd coverage |
+| --- | --- |
+| Basic voice agent | Tool execution, SDK comparison and loopback provider protocol |
+| multi_agent | Intro to parameterized story agent, next turn, retained personalized instructions, voice deletion blocked with 409. The realtime provider is simulated. |
+| annotated_tool_args | Enum conversion, Literal constraints, Annotated optional integer and rejection of invalid inputs |
+| dynamic_tool_creation | Runtime Pydantic model, dynamically generated enum, temporary tool added by llm_node and rejection of malformed course data. Also exercised on CPython. |
+| expressive | Separate protocol module, prompt.md inclusion, metadata validation, virtual participant attributes and greeting once |
+| primitives/echo-agent | Expected rejection by static inspection because the core function requires RTC audio tracks. No text success claimed. |
+
+For new repositories, run `livetxt check worker.py`, then `livetxt test worker.py --cases path/to/turns.json`. A static report cannot establish runtime coverage. The included transcripts use simulated models. No private application repository was inspected.
+
+## What ran
+
+The official [basic agent at 296f28b](https://github.com/livekit/agents/blob/296f28b0198dea71211f9a5e5cb8187292ab896a/examples/voice_agents/basic_agent.py) came from tag `livekit-agents@1.8.11`. Its SHA-256 is `f0dd3e16159e02f8441b7aea20194a9a8434f848982f2107ecde7bb2d5f59b82`. The example and its [Apache license](../examples/LICENSE) are preserved. The hash is asserted before and after the comparison.
+
+The Worker executes that file under its own imports. The SDK reference imports the same agent class and subclasses it for offline inference. On resume the reference suppresses a second on-enter greeting and restores the prior agent chat context through the SDK's dictionary API. A dummy LLM raises if any real provider call is attempted. The comparison covers user and assistant text, tool name, parsed arguments, output and error flag. It excludes generated identifiers, timestamps, metrics, system and configuration records. The real SDK also parses the returned Worker history. This does not imply byte-identical SDK state or event ordering.
+
+A separate local HTTP model double checks that the Worker sends the agent's actual instructions, greeting request, inferred tool schema and tool output back over HTTP. It chooses Oslo instead of the London arguments in the direct-frame test. The agent's Python implementation supplies the weather output in both cases. The second agent performs arithmetic and changes agent class on both runtimes. An early run incorrectly issued a second generation after an agent-only handoff. The SDK trace showed that the handoff itself ended that generation. The regression test checks the message sequence, count and active class.
+
+Wrangler reported 62.79 KiB of source and 16.31 KiB gzip for the portable worker.py release (8f8447dd089f6fd2). The Cloudflare Containers approval dry run reported 2.57 KiB and 1.15 KiB gzip for its separate edge Worker. That figure excludes the container image. An earlier Pydantic dynamic-tool build measured 6267.26 KiB and 1771.36 KiB gzip.
+
+The release bundle was byte-compared with the generated Python entrypoint and exercised with local bindings. Unauthorized POST returned 401, authenticated arithmetic succeeded and simulated frames returned 403. These figures measure uploaded source. They exclude the platform Python runtime and snapshot. The local SDK environment occupied about 349 MiB on disk, including native RTC FFI, blingfire and inference libraries. The dependency-free Worker ships no pip packages. The dynamic tool bundle includes the WebAssembly build of Pydantic Core. Disk size, upload size and isolate memory are different measurements.
+
+Cloudflare documents a 128 MB isolate budget shared across concurrent requests and a one-second startup limit. Python Workers use Pyodide and deployment snapshots. Local success and a Wrangler dry run cannot establish edge startup, CPU or memory compliance. Verify snapshot creation, resource headroom, real model latency, cancellation and load on an authorized staging deployment before production use.
+
+## Feature matrix
+
+| Area | Verified behavior | Remaining gaps |
+| --- | --- | --- |
+| Loading | Package traversal, relative and lazy imports, embedded text assets, unchanged source digest, both AgentServer and legacy WorkerOptions registration | Computed import paths, custom loaders and arbitrary PyPI/native dependencies. Known native dependencies fail at build, other unsupported imports can fail at turn time. |
+| Isolation | Each request gets a new entrypoint and sibling namespace, import function and session. Twenty parallel identities each ran two turns. | This assumes trusted code. Standard library modules and compatibility classes are shared. Mutating shared libraries or logging configuration can leak across requests. |
+| Lifecycle | Virtual connect, participant, metadata, prewarm, greeting once, callbacks, explicit end, exit and restored specialist | No long-lived processes. Resume restores supported fields and references using module-qualified classes. Arbitrary closures, background work, clients and dynamically defined classes may fail. Startup speech is suppressed on resume. |
+| Models | Async generator llm_node, text chunks, function calls, simulation, loopback Chat Completions HTTP, real local Qwen inference | Live provider credentials, original LiveKit Inference routing, other providers, advanced model settings, multimodal input and provider token streaming remain unverified or unsupported. |
+| Tools | Decorated sync/async call path, RunContext injection, basic schemas, sequential steps, ToolError, mutation callback, agent-only handoff, sequential nested AgentTask approval and rejection | Some Pydantic, enum and nested model cases work. Parallel calls, mixed text and tool chunks and TaskGroup are unsupported. Some SDK options are accepted without effect. |
+| State | Signed history, nested dataclass userdata, agent graph and shared references, bounded replay, divergence rejection, SDK history parsing, tamper and cross-channel denial, same-ID replay, concurrent SQLite inbox | No automatic stale-state detection without caller storage, no migration across source revisions, no external exactly-once guarantee. |
+| Channels | JSON, generic webhook, SMS and WhatsApp form input, virtual phone attributes, SSE deltas and terminal result | No live transport, provider verification, delivery confirmation, media, RTC, SIP or real call control. Voice termination and explicit transfer requests fail closed. |
+| Cancellation | Discard an incoming turn against prior state, interrupt queued speech | No cross-request interruption, in-flight provider cancellation or rollback. |
+| Reliability | Malformed tool requests, runtime failure, 50 serial state round trips, 20 concurrent callers, eight simultaneous duplicate submissions | Add hostile payload limits at ingress, streaming backpressure, longer soak tests, crash recovery and provider retry policy before handling production traffic. |
+
+## Design references
+
+The [0.x worker](https://github.com/Nisarg38/livetxt/blob/d4f654b34128a550a90c3763e4f6ca5b765a691a/livetxt/worker.py) captured sessions using timing delays. The 2.0 request-local loader executes the developer's Python in the isolate and substitutes a limited compatibility surface. It never installs a global AgentSession patch. Deterministic queue draining replaces timing delays. The [upstream-managed state discussion](https://community.livekit.io/t/using-livekit-agents-for-a-stateless-text-only-endpoint-with-upstream-session-management/2262), [SDK agent implementation](https://github.com/livekit/agents/blob/296f28b0198dea71211f9a5e5cb8187292ab896a/livekit-agents/livekit/agents/voice/agent.py) and [tool documentation](https://docs.livekit.io/agents/logic/tools/) informed the contract. The installed SDK is the behavioral reference for tested paths.

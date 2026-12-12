@@ -1,0 +1,1710 @@
+from dataclasses import asdict, is_dataclass, fields
+from importlib.util import resolve_name
+from enum import Enum
+import typing
+import types
+from types import ModuleType
+from urllib.parse import urlsplit, parse_qs
+
+
+import builtins
+import hashlib
+import hmac
+import inspect
+import json
+from types import SimpleNamespace as NS
+from workers import WorkerEntrypoint, Response, fetch
+
+
+# Set by the generated bundle before this module body.
+DEV: bool
+REVISION: str
+PROGRAMS: dict
+
+
+class Options(NS):
+    def __init__(self, *args, **kw):
+        super().__init__(**kw)
+        if args:
+            self.args = args
+
+    @classmethod
+    def __class_getitem__(cls, item):
+        return cls
+
+
+def function_tool(fn=None, *, name=None, description=None):
+    def decorate(f):
+        f.tool_name = name or f.__name__
+        f.description = description or inspect.getdoc(f) or ""
+        return f
+
+    return decorate(fn) if fn else decorate
+
+
+def provider_config(env):
+    """Only server bindings can select a provider. Never forward a default API key."""
+    base = getattr(env, "LIVETXT_BASE_URL", "")
+    if not base:
+        return None
+    base = base.rstrip("/")
+    parts = urlsplit(base)
+    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if (
+        not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or any(c.isspace() or c == "\\" for c in base)
+        or (parts.scheme != "https" and not (local and parts.scheme == "http"))
+    ):
+        raise Failure("Provider URL requires HTTPS or loopback HTTP", 503)
+    model = getattr(env, "LIVETXT_MODEL", None)
+    key = getattr(env, "LIVETXT_PROVIDER_KEY", None)
+    if not model or (not local and not key):
+        raise Failure(
+            "Configure LIVETXT_MODEL and a dedicated LIVETXT_PROVIDER_KEY", 503
+        )
+    return base, model, key or "local"
+
+
+class DefaultModel:
+    def __init__(self, agent, chat_ctx, tools):
+        self.agent, self.chat_ctx, self.tools = agent, chat_ctx, tools
+
+    async def __aiter__(self):
+        turn = self.agent.session.turn
+        frame = await turn.infer(
+            self.agent,
+            {t.tool_name: t for t in self.tools},
+            None,
+            context=self.chat_ctx,
+        )
+        delta = Options(content=None, tool_calls=[])
+        if isinstance(frame, str):
+            delta.content = frame
+        else:
+            delta.tool_calls = [
+                Options(
+                    name=frame["name"],
+                    arguments=encode(frame["args"]),
+                    call_id=turn.call_id(),
+                )
+            ]
+        yield Options(id=turn.call_id(), delta=delta)
+
+
+class Agent(Options):
+    default = NS(
+        llm_node=lambda agent, chat_ctx, tools, model_settings: DefaultModel(
+            agent, chat_ctx, tools
+        )
+    )
+
+    def __init__(self, *, instructions, tools=(), **kw):
+        super().__init__(instructions=instructions, **kw)
+        self.tools = list(tools)
+        for key in dir(type(self)):
+            if hasattr(getattr(type(self), key), "tool_name"):
+                self.tools.append(getattr(self, key))
+
+    async def update_instructions(self, instructions):
+        self.instructions = instructions
+
+    async def update_tools(self, tools):
+        self.tools = list(tools)
+
+    async def update_chat_ctx(self, chat_ctx, **kw):
+        self.chat_ctx = chat_ctx
+        if hasattr(self, "session"):
+            self.session.history = chat_ctx
+
+    async def on_enter(self):
+        pass
+
+    async def on_exit(self):
+        pass
+
+    async def on_user_turn_completed(self, turn_ctx, new_message):
+        pass
+
+
+class EndCallTool:
+    tool_name = "end_call"
+    description = "Request end of conversation"
+
+    async def __call__(self):
+        raise Failure("Voice termination unavailable", 409)
+
+
+class Server(Options):
+    def rtc_session(self, fn=None, **kw):
+        def register(f):
+            if hasattr(self, "entrypoint_fnc"):
+                raise Failure("Only one RTC entrypoint per AgentServer is supported")
+            self.entrypoint_fnc = f
+            return f
+
+        return register(fn) if fn is not None else register
+
+
+class Failure(Exception):
+    def __init__(self, message, status=422):
+        self.status = status
+        super().__init__(message)
+
+
+class StopResponse(Exception):
+    pass
+
+
+class ToolError(Exception):
+    pass
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+async def resolve(value):
+    return await value if inspect.isawaitable(value) else value
+
+
+class Message(Options):
+    type = "message"
+
+    def __init__(self, role, content, **extra):
+        super().__init__(
+            type="message",
+            role=role,
+            content=[content] if isinstance(content, str) else content,
+            **extra,
+        )
+
+    @property
+    def text_content(self):
+        return "".join(self.content)
+
+
+class History:
+    def __init__(self, items=None):
+        self.items = items or []
+
+    def add_message(self, **kw):
+        item = Message(**kw)
+        self.items.append(item)
+        return item
+
+    def to_dict(self, **kw):
+        return {"items": [vars(i) for i in self.items]}
+
+    @classmethod
+    def from_dict(cls, data):
+        def load(type, **kw):
+            return Message(**kw) if type == "message" else Options(type=type, **kw)
+
+        return cls([load(**i) for i in data["items"]])
+
+    @classmethod
+    def empty(cls):
+        return cls()
+
+    def copy(
+        self,
+        *,
+        exclude_function_call=False,
+        exclude_instructions=False,
+        exclude_empty_message=False,
+        exclude_handoff=False,
+        exclude_config_update=False,
+        tools=None,
+    ):
+        names = {t if isinstance(t, str) else t.tool_name for t in tools or []}
+
+        def include(i):
+            if i.type in ("function_call", "function_call_output"):
+                return not exclude_function_call and (tools is None or i.name in names)
+            if i.type == "message":
+                return not (
+                    (exclude_instructions and i.role in ("system", "developer"))
+                    or (exclude_empty_message and not i.content)
+                )
+            return not (
+                (exclude_handoff and i.type == "agent_handoff")
+                or (exclude_config_update and i.type == "agent_config_update")
+            )
+
+        return self.from_dict({"items": [vars(i) for i in self.items if include(i)]})
+
+
+class Handle:
+    def __init__(self, work):
+        self.work = work
+        self.done = self.interrupted = False
+
+    def interrupt(self):
+        self.interrupted = True
+
+    async def wait_for_playout(self):
+        if not self.done and not self.interrupted:
+            self.done = True
+            await self.work()
+        return self
+
+    def __await__(self):
+        return self.wait_for_playout().__await__()
+
+
+class RunContext(Options):
+    @property
+    def userdata(self):
+        return self.session.userdata
+
+    async def wait_for_playout(self):
+        return None
+
+
+class EventEmitter(Options):
+    def on(self, event, callback=None):
+        def register(fn):
+            self.__dict__.setdefault("_handlers", {}).setdefault(event, []).append(fn)
+            return fn
+
+        return register(callback) if callback else register
+
+    async def emit(self, kind, **kw):
+        for f in getattr(self, "_handlers", {}).get(kind, []):
+            await resolve(f(Options(type=kind, **kw)))
+
+
+class SessionBase(EventEmitter):
+    def __init__(self, *, userdata=None, llm=None, max_tool_steps=5, **kw):
+        super().__init__(
+            userdata=userdata,
+            llm=llm,
+            max_tool_steps=max_tool_steps,
+            history=History(),
+            pending=[],
+            usage={},
+            **kw,
+        )
+
+    def shutdown(self, *, drain=True, **kwargs):
+        if not drain:
+            self.interrupt()
+        self.turn.journal.request["end"] = True
+
+    async def aclose(self):
+        self.shutdown()
+
+    async def start(self, agent, **kw):
+        turn = self.turn
+        if hasattr(turn, "session"):
+            raise Failure("Only one session per turn is supported")
+        if turn.restore_setup and turn.setup_index != len(turn.setup):
+            raise Failure("Setup HTTP history incomplete", 409)
+        turn.session = self
+        if turn.previous:
+            old = turn.previous
+            self.history = History.from_dict(old["history"])
+            agent, self.userdata = Snapshot(turn, self).restore(old["snapshot"], agent)
+            await self.activate(agent, resume=True)
+        else:
+            if getattr(agent, "chat_ctx", None) is not None:
+                self.history = agent.chat_ctx
+            await self.activate(agent)
+
+    async def activate(self, agent, resume=False):
+        previous = getattr(self, "current_agent", None)
+        if previous and hasattr(previous, "on_exit"):
+            await previous.on_exit()
+        self.current_agent = agent
+        agent.session, agent.chat_ctx = self, self.history
+        if not resume:
+            self.turn.event("agent_changed", agent=type(agent).__name__)
+            await self.emit(
+                "agent_state_changed", old_state="initializing", new_state="listening"
+            )
+            if hasattr(agent, "on_enter"):
+                await agent.on_enter()
+            await self.drain()
+
+    def update_agent(self, agent):
+        return self.schedule(lambda: self.activate(agent))
+
+    def schedule(self, work):
+        handle = Handle(work)
+        if self.turn.booting and self.turn.previous:
+            handle.done = True
+            return handle
+        self.pending.append(handle)
+        return handle
+
+    def interrupt(self, **kw):
+        for handle in self.pending:
+            handle.interrupt()
+        self.turn.event("interrupted")
+        return Handle(lambda: resolve(None))
+
+    async def drain(self):
+        while self.pending:
+            await self.pending.pop(0)
+
+    async def append(self, item):
+        self.history.items.append(item)
+        await self.emit("conversation_item_added", item=item)
+
+    async def send(self, text, add=True):
+        if not isinstance(text, str):
+            raise Failure("Only text output supported")
+        if add:
+            await self.append(Message("assistant", text))
+        self.turn.event("message", text=text)
+
+    def say(self, text, *, add_to_chat_ctx=True, **kw):
+        return self.schedule(lambda: self.send(text, add_to_chat_ctx))
+
+    def generate_reply(self, *, instructions=None, user_input=None, **kw):
+        return self.schedule(lambda: self.reply(user_input, instructions))
+
+    async def reply(self, text=None, instructions=None):
+        if text is not None:
+            msg = Message("user", text)
+            if hasattr(self.current_agent, "on_user_turn_completed"):
+                try:
+                    await self.current_agent.on_user_turn_completed(self.history, msg)
+                except StopResponse:
+                    return
+            await self.append(msg)
+        for step in range(self.max_tool_steps + 1):
+            agent = self.current_agent
+            tools = {t.tool_name: t for t in agent.tools}
+            if hasattr(agent, "llm_node"):
+                context = self.history.copy()
+                context.items.insert(0, Message("system", agent.instructions))
+                if instructions:
+                    context.add_message(role="system", content=instructions)
+                resp = await resolve(
+                    agent.llm_node(context, list(tools.values()), Options())
+                )
+                if isinstance(resp, DefaultModel):
+                    tools = {t.tool_name: t for t in resp.tools}
+                    frame = await self.turn.infer(agent, tools, instructions)
+                else:
+                    frame = await self.turn.collect(resp)
+            else:
+                frame = await self.turn.infer(agent, tools, instructions)
+            if isinstance(frame, str):
+                await self.send(frame)
+                return
+            if step == self.max_tool_steps:
+                raise Failure("Tool step limit reached")
+            if await self.invoke(frame, tools) or (
+                isinstance(agent, TextTask) and agent.done()
+            ):
+                return
+            await self.drain()
+        raise Failure("No reply")
+
+    async def invoke(self, frame, tools):
+        if (
+            not isinstance(frame, dict)
+            or not isinstance(frame.get("name"), str)
+            or "args" not in frame
+        ):
+            raise Failure("Expected tool name and arguments")
+        name, args = frame["name"], frame["args"]
+        if name not in tools or not isinstance(args, dict):
+            raise Failure("Unknown tool or invalid arguments")
+        tool = tools[name]
+        params = inspect.signature(tool, eval_str=True).parameters
+        injected = {k for k, p in params.items() if is_context(p)}
+        if injected.intersection(args):
+            raise Failure("Cannot inject RunContext")
+        converted = {}
+        for k, value in args.items():
+            if k not in params:
+                raise Failure("Unexpected tool argument")
+            converted[k] = coerce(params[k].annotation, value)
+        call_id = self.turn.call_id()
+        ctx = RunContext(
+            session=self,
+            function_call=Options(name=name, call_id=call_id),
+            idempotency_key=call_id,
+        )
+        bound = dict(converted, **dict.fromkeys(injected, ctx))
+        try:
+            inspect.signature(tool).bind(**bound)
+        except TypeError:
+            raise Failure("Invalid tool arguments")
+        call = Options(
+            type="function_call", name=name, call_id=call_id, arguments=encode(args)
+        )
+        self.turn.journal.record("tool", [name, args, call_id])
+        await self.append(call)
+        target = None
+        error = False
+        try:
+            result = await resolve(tool(**bound))
+            if isinstance(result, Agent):
+                target, result = result, ""
+            elif isinstance(result, tuple) and isinstance(result[0], Agent):
+                target, result = result
+        except ToolError as exc:
+            result, error = str(exc), True
+        output = result if isinstance(result, str) else encode(result)
+        item = Options(
+            type="function_call_output",
+            name=name,
+            call_id=call_id,
+            output=output,
+            is_error=error,
+        )
+        await self.append(item)
+        self.turn.event(
+            "tool", name=name, args=args, output=output, call_id=call_id, is_error=error
+        )
+        await self.emit(
+            "function_tools_executed",
+            function_calls=[call],
+            function_call_outputs=[item],
+        )
+        if target:
+            await self.activate(target)
+            return True
+        return result is None
+
+
+def is_context(p):
+    return "RunContext" in str(p.annotation) or (
+        p.name in ("context", "ctx") and p.annotation is inspect.Parameter.empty
+    )
+
+
+def arg_schema(t):
+    origin, args = typing.get_origin(t), typing.get_args(t)
+    if origin is typing.Annotated:
+        result = arg_schema(args[0])
+        for field in args[1:]:
+            if getattr(field, "description", None):
+                result["description"] = field.description
+        return result
+    if origin in (types.UnionType, typing.Union):
+        return {"anyOf": [arg_schema(a) for a in args]}
+    if origin is typing.Literal:
+        return {"enum": list(args)}
+    if inspect.isclass(t) and issubclass(t, Enum):
+        return {"enum": [a.value for a in t]}
+    if origin is list:
+        return {"type": "array", "items": arg_schema(args[0])}
+    if hasattr(t, "model_json_schema"):
+        return t.model_json_schema()
+    kinds = {
+        str: "string",
+        int: "integer",
+        float: "number",
+        bool: "boolean",
+        type(None): "null",
+        dict: "object",
+        list: "array",
+    }
+    if t not in kinds:
+        raise Failure(f"Unsupported tool annotation {t}")
+    return {"type": kinds[t]}
+
+
+def coerce(t, value):
+    origin, args = typing.get_origin(t), typing.get_args(t)
+    if origin is typing.Annotated:
+        return coerce(args[0], value)
+    if origin in (types.UnionType, typing.Union):
+        for a in args:
+            try:
+                return coerce(a, value)
+            except Failure:
+                pass
+    elif origin is typing.Literal:
+        if any(type(value) is type(a) and value == a for a in args):
+            return value
+    elif inspect.isclass(t) and issubclass(t, Enum):
+        try:
+            return t(value)
+        except ValueError:
+            pass
+    elif origin is list and isinstance(value, list):
+        return [coerce(args[0], a) for a in value]
+    elif hasattr(t, "model_validate"):
+        try:
+            return t.model_validate(value)
+        except ValueError:
+            pass
+    elif t in (typing.Any, inspect.Parameter.empty) or type(value) is t:
+        return value
+    elif t is float and type(value) is int:
+        return float(value)
+    raise Failure("Tool arguments do not match the declared schema")
+
+
+def schema(tool):
+    props = {}
+    required = []
+    for name, p in inspect.signature(tool, eval_str=True).parameters.items():
+        if is_context(p):
+            continue
+        props[name] = arg_schema(p.annotation)
+        if p.default is p.empty:
+            required.append(name)
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.tool_name,
+            "description": tool.description,
+            "parameters": {"type": "object", "properties": props, "required": required},
+        },
+    }
+
+
+def public_data(value):
+    try:
+        raw = asdict(value) if is_dataclass(value) else value
+        encode(raw)
+        return raw
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+class NeedsReplay(Failure):
+    """No safe object graph encoding exists for this state."""
+
+
+class Snapshot:
+    """Encode data and references only. Never deserialize code or import a class from state."""
+
+    def __init__(self, turn, session):
+        self.turn, self.session = turn, session
+        self.ids, self.nodes = {}, []
+        self.types = {
+            c.__name__: c for c in (Agent, Options, OpenAI, Realtime, EndCallTool)
+        }
+        for name, mod in turn.modules.items():
+            if name in PROGRAMS:
+                for cls in vars(mod).values():
+                    if (
+                        inspect.isclass(cls)
+                        and cls.__module__ == name
+                        and (
+                            issubclass(cls, (Agent, Enum))
+                            or is_dataclass(cls)
+                            or hasattr(cls, "__pydantic_fields__")
+                        )
+                    ):
+                        self.types[name + "." + cls.__qualname__] = cls
+
+    def pack(self, value):
+        if type(value) in (str, int, float, bool, type(None)):
+            return value
+        if value is self.session:
+            return {"session": True}
+        if value is self.session.history:
+            return {"history": True}
+        if id(value) in self.ids:
+            return {"ref": self.ids[id(value)]}
+        idx = len(self.nodes)
+        self.ids[id(value)] = idx
+        node = {}
+        self.nodes.append(node)
+        from datetime import datetime, date
+        from uuid import UUID
+
+        if type(value) in (date, datetime, UUID):
+            if (
+                type(value) is datetime
+                and value.tzinfo
+                and hasattr(value.tzinfo, "key")
+            ):
+                raise NeedsReplay("Named timezone requires replay")
+            node.update(
+                kind=type(value).__name__,
+                data=str(value),
+                fold=getattr(value, "fold", 0),
+            )
+        elif type(value) is set:
+            node.update(kind="set", data=[self.pack(v) for v in value])
+        elif type(value) is list:
+            node.update(kind="list", data=[self.pack(v) for v in value])
+        elif type(value) is tuple:
+            node.update(kind="tuple", data=[self.pack(v) for v in value])
+        else:
+            kind = (
+                "dict"
+                if type(value) is dict
+                else next((n for n, c in self.types.items() if c is type(value)), None)
+            )
+            if not kind:
+                raise NeedsReplay(
+                    "Cannot persist state type " + type(value).__qualname__
+                )
+            if isinstance(value, Enum):
+                node.update(kind="enum", cls=kind, data=value.name)
+                return {"ref": idx}
+            if isinstance(value, Agent):
+                if any(getattr(t, "__closure__", None) for t in value.tools):
+                    raise NeedsReplay("Tool captures local variables")
+                node["tools"] = [t.tool_name for t in value.tools]
+                data = {
+                    k: v
+                    for k, v in vars(value).items()
+                    if k not in ("tools", "session", "chat_ctx")
+                }
+            elif hasattr(type(value), "__pydantic_fields__"):
+                if getattr(value, "__pydantic_private__", None) or getattr(
+                    value, "__pydantic_extra__", None
+                ):
+                    raise NeedsReplay("Private or extra Pydantic data")
+                node["fields_set"] = sorted(value.model_fields_set)
+                data = vars(value)
+            elif is_dataclass(value):
+                data = {f.name: getattr(value, f.name) for f in fields(value)}
+            else:
+                data = value if kind == "dict" else vars(value)
+            for k in data:
+                if (
+                    not isinstance(k, str)
+                    or k.startswith("__")
+                    or any(
+                        word in k.lower()
+                        for word in (
+                            "api_key",
+                            "password",
+                            "secret",
+                            "access_token",
+                            "authorization",
+                            "credential",
+                        )
+                    )
+                ):
+                    raise Failure(
+                        "Unsafe state field. Keep credentials outside serialized data."
+                    )
+            node.update(kind=kind, data={k: self.pack(v) for k, v in data.items()})
+        return {"ref": idx}
+
+    def save(self):
+        root = self.pack([self.session.current_agent, self.session.userdata])
+        return {
+            "format": 1,
+            "root": root,
+            "nodes": self.nodes,
+            "modules": [k for k in self.turn.modules if k in PROGRAMS],
+        }
+
+    def restore(self, graph, entry):
+        memo = {}
+
+        def unpack(item):
+            if not isinstance(item, dict):
+                return item
+            if "session" in item:
+                return self.session
+            if "history" in item:
+                return self.session.history
+            i = item["ref"]
+            if i in memo:
+                return memo[i]
+            node = graph["nodes"][i]
+            kind, data = node["kind"], node["data"]
+            if kind in ("datetime", "date", "UUID"):
+                from datetime import datetime, date
+                from uuid import UUID
+
+                if kind == "datetime":
+                    result = datetime.fromisoformat(data).replace(fold=node["fold"])
+                else:
+                    result = date.fromisoformat(data) if kind == "date" else UUID(data)
+                memo[i] = result
+            elif kind == "enum":
+                result = memo[i] = self.types[node["cls"]][data]
+            elif kind == "set":
+                result = memo[i] = set(unpack(v) for v in data)
+            elif kind == "list":
+                result = memo[i] = []
+                result.extend(unpack(v) for v in data)
+            elif kind == "tuple":
+                result = memo[i] = tuple(unpack(v) for v in data)
+            elif kind == "dict":
+                result = memo[i] = {}
+                result.update({k: unpack(v) for k, v in data.items()})
+            else:
+                cls = self.types.get(kind)
+                if cls is None:
+                    raise Failure("Unavailable state class " + kind)
+                if "fields_set" in node:
+                    result = memo[i] = cls.model_construct(
+                        _fields_set=set(node["fields_set"]),
+                        **{k: unpack(v) for k, v in data.items()},
+                    )
+                    return result
+                result = memo[i] = (
+                    NS.__new__(cls) if issubclass(cls, NS) else object.__new__(cls)
+                )
+                for k, v in data.items():
+                    object.__setattr__(result, k, unpack(v))
+                if isinstance(result, Agent):
+                    result.session, result.chat_ctx = self.session, self.session.history
+                    available = {
+                        t.tool_name: t
+                        for t in entry.tools
+                        if type(entry) is cls and not inspect.ismethod(t)
+                    }
+                    for key in dir(cls):
+                        if hasattr(getattr(cls, key), "tool_name"):
+                            t = getattr(result, key)
+                            available[t.tool_name] = t
+                    for modname, mod in self.turn.modules.items():
+                        if modname in PROGRAMS:
+                            for t in vars(mod).values():
+                                if inspect.isfunction(t) and hasattr(t, "tool_name"):
+                                    available.setdefault(t.tool_name, t)
+                    available.setdefault("end_call", EndCallTool())
+                    try:
+                        result.tools = [available[n] for n in node["tools"]]
+                    except KeyError as exc:
+                        raise Failure(f"Cannot reconstruct dynamic tool {exc}")
+            return result
+
+        return unpack(graph["root"])
+
+
+class Realtime(Options):
+    pass
+
+
+class UsageCollector:
+    def get_summary(self):
+        return {"available": False}
+
+
+async def unsupported_room_delete(*args, **kwargs):
+    raise Failure("Voice room deletion unavailable", 409)
+
+
+def http_adapter(turn):
+    """A request-scoped HTTPX subset. Replayed responses never call fetch."""
+
+    class Reply:
+        def __init__(self, status, text):
+            self.status_code = status
+            self.text = text
+            self.is_success = 200 <= status < 300
+
+        def json(self):
+            return json.loads(self.text)
+
+        def raise_for_status(self):
+            if not self.is_success:
+                raise Failure(f"HTTP tool returned {self.status_code}", 502)
+            return self
+
+    class AsyncClient:
+        def __init__(self, *, base_url="", headers=None, timeout=30):
+            self.timeout = timeout
+            self.base = str(base_url)
+            self.headers = headers or {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def aclose(self):
+            pass
+
+        async def request(
+            self,
+            method,
+            url,
+            *,
+            json=None,
+            headers=None,
+            params=None,
+            content=None,
+            timeout=...,
+        ):
+            from urllib.parse import urlencode, urljoin
+
+            method = method.upper()
+            url = urljoin(self.base, str(url))
+            if params:
+                url += ("&" if "?" in url else "?") + urlencode(params, doseq=True)
+            if urlsplit(url).scheme not in ("http", "https"):
+                raise Failure("Expected HTTP(S) tool URL")
+            h = {k.lower(): v for k, v in {**self.headers, **(headers or {})}.items()}
+            body = content
+            if json is not None:
+                if content is not None:
+                    raise Failure("Ambiguous HTTP body")
+                h.setdefault("content-type", "application/json")
+                body = encode(json)
+            if body is not None and not isinstance(body, str):
+                raise Failure("Only text and JSON HTTP payloads supported")
+            tape = turn.journal
+            setup = not hasattr(turn, "session")
+            key = digest([method, url, h, body])
+            if setup:
+                n = turn.setup_index
+                turn.setup_index += 1
+                if turn.restore_setup:
+                    if n >= len(turn.setup) or turn.setup[n][0] != key:
+                        raise Failure("Setup HTTP replay diverged", 409)
+                    return Reply(*turn.setup[n][1])
+            elif tape.replaying:
+                return Reply(*tape.record("http", key))
+            elif turn.booting and turn.previous:
+                raise Failure("Unexpected post-start HTTP during resume", 409)
+            elif turn.suspended:
+                raise Failure("HTTP after task suspension is not replayable", 409)
+            else:
+                n = tape.cursor
+            if method not in ("GET", "HEAD"):
+                scope = "setup" if setup else ["input", tape.request["id"]]
+                h.setdefault("idempotency-key", digest([turn.identity, scope, n, key]))
+            import asyncio
+
+            limit = self.timeout if timeout is ... else timeout
+            if limit is not None and (type(limit) not in (int, float) or limit <= 0):
+                raise Failure("Expected positive HTTP timeout or None")
+            try:
+                response = await asyncio.wait_for(
+                    fetch(url, method=method, headers=h, body=body), timeout=limit
+                )
+            except TimeoutError:
+                raise Failure("HTTP tool timed out", 504) from None
+            value = [response.status, await response.text()]
+            if len(value[1]) > 100000:
+                raise Failure("HTTP result exceeds replay budget", 413)
+            if setup:
+                turn.setup.append([key, value])
+            else:
+                tape.record("http", key, value)
+            return Reply(*value)
+
+        async def get(self, url, **kwargs):
+            return await self.request("GET", url, **kwargs)
+
+        async def post(self, url, **kwargs):
+            return await self.request("POST", url, **kwargs)
+
+        async def put(self, url, **kwargs):
+            return await self.request("PUT", url, **kwargs)
+
+        async def patch(self, url, **kwargs):
+            return await self.request("PATCH", url, **kwargs)
+
+        async def delete(self, url, **kwargs):
+            return await self.request("DELETE", url, **kwargs)
+
+    return NS(AsyncClient=AsyncClient, Response=Reply)
+
+
+class Waiting(BaseException):
+    """Internal stop at a user-input boundary. No coroutine is serialized."""
+
+
+class Journal:
+    """Re-run just the interval since the last restorable graph."""
+
+    def __init__(self, data, previous):
+        old = (previous or {}).get("journal")
+        self.base = (
+            old["base"]
+            if old
+            else (
+                {name: previous[name] for name in ("history", "snapshot")}
+                if previous
+                else None
+            )
+        )
+        self.steps = list(old["steps"]) if old else []
+        if len(self.steps) >= 32:
+            raise Failure("Replay window exceeded", 413)
+        self.steps.append(
+            {
+                "request": {k: v for k, v in data.items() if k != "model_frames"},
+                "records": [],
+            }
+        )
+        self.index = 0
+        self.cursor = 0
+        self.consumed = False
+
+    @property
+    def replaying(self):
+        return self.index < len(self.steps) - 1
+
+    @property
+    def request(self):
+        return self.steps[self.index]["request"]
+
+    def record(self, kind, payload, value=None):
+        records = self.steps[self.index]["records"]
+        key = digest([kind, payload])
+        if self.replaying:
+            if self.cursor >= len(records) or records[self.cursor][0] != key:
+                raise Failure("Replay diverged at " + kind, 409)
+            value = records[self.cursor][1]
+        else:
+            records.append([key, value])
+        self.cursor += 1
+        return value
+
+    def advance(self):
+        if not self.replaying:
+            return False
+        if self.cursor != len(self.steps[self.index]["records"]):
+            raise Failure("Replay diverged before next input", 409)
+        self.index += 1
+        self.cursor = 0
+        self.consumed = False
+        return True
+
+    def save(self):
+        if self.replaying:
+            raise Failure("Replay ended before reaching current input", 409)
+        return {"base": self.base, "steps": self.steps}
+
+
+class TextTask(Agent):
+    _completed = False
+
+    def done(self):
+        return self._completed
+
+    def complete(self, result):
+        if self.done():
+            raise Failure("Task already completed")
+        self._result = result
+        self._completed = True
+
+    def cancel(self):
+        self.complete(ToolError("Task cancelled"))
+
+    def __await__(self):
+        return self._execute().__await__()
+
+    async def _execute(self):
+        turn = self._turn
+        session = turn.session
+        parent = session.current_agent
+        session.current_agent = self
+        self.session, self.chat_ctx = session, session.history
+        turn.event("task_started", agent=type(self).__name__)
+        await self.on_enter()
+        await session.drain()
+        while not self.done():
+            if not await turn.consume():
+                turn.event("task_waiting", agent=type(self).__name__)
+                turn.journal.record(
+                    "checkpoint",
+                    [session.history.to_dict(), public_data(session.userdata)],
+                )
+                if not turn.journal.advance():
+                    turn.suspended = True
+                    raise Waiting()
+        await self.on_exit()
+        session.current_agent = parent
+        turn.event("task_completed", agent=type(self).__name__)
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
+
+
+class Turn:
+    def __init__(self, data, env, previous, identity, sink):
+        self.data, self.env, self.previous, self.identity = (
+            data,
+            env,
+            previous,
+            identity,
+        )
+        self.restore_setup = previous is not None
+        self.setup = (previous or {}).get("setup", [])
+        self.setup_index = 0
+        self.suspended = False
+        self.journal = Journal(data, previous)
+        self.previous = self.journal.base
+        self.data = self.journal.request
+        self.events, self.callbacks, self.modules = [], [], {}
+        self.sink = sink
+        self.frames = iter(data.get("model_frames", []))
+
+    def event(self, kind, **kw):
+        if len(self.events) >= 512:
+            raise Failure("Event limit exceeded")
+        event = dict(type=kind, **kw)
+        self.journal.record("event", event)
+        if self.journal.replaying:
+            return
+        self.events.append(event)
+        if self.sink:
+            self.sink(event)
+
+    def call_id(self):
+        return digest([self.identity, self.journal.request["id"], self.journal.cursor])[
+            :32
+        ]
+
+    async def collect(self, resp):
+        async def chunks():
+            if hasattr(resp, "__aiter__"):
+                async for part in resp:
+                    yield part
+            else:
+                yield resp
+
+        content = ""
+        call = None
+        async for part in chunks():
+            if isinstance(part, str):
+                text = part
+            else:
+                delta = part.delta
+                if not delta:
+                    continue
+                text = getattr(delta, "content", None) or ""
+                for tool in getattr(delta, "tool_calls", []):
+                    if call:
+                        raise Failure("Parallel tool calls unsupported")
+                    call = dict(name=tool.name, args=json.loads(tool.arguments))
+            if text:
+                self.event("delta", text=text)
+                content += text
+        if call and content:
+            raise Failure("Mixed tool and text chunks unsupported")
+        return call or content
+
+    async def infer(self, agent, tools, instructions, context=None):
+        signature = [
+            agent.instructions,
+            instructions,
+            sorted(tools),
+            (context or self.session.history).to_dict(),
+        ]
+        frame = (
+            None
+            if self.journal.replaying
+            else await self._infer(agent, tools, instructions, context)
+        )
+        return self.journal.record("model", signature, frame)
+
+    async def _infer(self, agent, tools, instructions, context=None):
+        if DEV and getattr(self.env, "SIMULATE", None) == "1":
+            frame = next(self.frames, None)
+            if not isinstance(frame, (str, dict)):
+                raise Failure("Supply a model frame for each generation")
+            return frame
+        key = getattr(self.env, "OPENAI_API_KEY", None)
+        model = getattr(self.env, "LIVETXT_MODEL", None)
+        configured = getattr(agent, "llm", self.session.llm)
+        if isinstance(configured, Realtime):
+            raise Failure("Realtime model requires a text adapter", 422)
+        if not model and isinstance(configured, OpenAI):
+            model = getattr(configured, "model", None)
+        url = "https://api.openai.com/v1/chat/completions"
+        custom = provider_config(self.env)
+        if custom:
+            base, model, key = custom
+            url = base + "/chat/completions"
+        port = getattr(self.env, "LIVETXT_MOCK_PORT", None)
+        if DEV and port:
+            url = f"http://127.0.0.1:{int(port)}/v1/chat/completions"
+            key, model = "offline", "mock"
+        if not key or not model:
+            raise Failure(
+                "Configure OPENAI_API_KEY and LIVETXT_MODEL or supply llm_node", 503
+            )
+        messages = (
+            [] if context else [{"role": "system", "content": agent.instructions}]
+        )
+        if instructions:
+            messages.append({"role": "system", "content": instructions})
+        for item in (context or self.session.history).items:
+            if item.type == "message":
+                messages.append(dict(role=item.role, content=item.text_content))
+            elif item.type == "function_call":
+                messages.append(
+                    dict(
+                        role="assistant",
+                        tool_calls=[
+                            dict(
+                                type="function",
+                                id=item.call_id,
+                                function=dict(name=item.name, arguments=item.arguments),
+                            )
+                        ],
+                    )
+                )
+            else:
+                messages.append(
+                    dict(role="tool", tool_call_id=item.call_id, content=item.output)
+                )
+        payload = dict(model=model, messages=messages)
+        if custom and urlsplit(base).hostname in ("127.0.0.1", "localhost", "::1"):
+            payload["temperature"] = 0
+        if tools:
+            payload.update(
+                tools=[schema(t) for t in tools.values()], parallel_tool_calls=False
+            )
+        response = await fetch(
+            url,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + key,
+            },
+            body=encode(payload),
+        )
+        if not response.ok:
+            raise Failure(f"Provider HTTP {response.status}", 502)
+        try:
+            choice = json.loads(await response.text())["choices"][0]
+            if choice.get("finish_reason") in ("length", "content_filter"):
+                raise Failure("Incomplete provider response", 502)
+            message = choice["message"]
+            if message.get("tool_calls"):
+                if len(message["tool_calls"]) != 1:
+                    raise Failure("Parallel tool calls unsupported")
+                call = message["tool_calls"][0]["function"]
+                args = json.loads(call["arguments"])
+                if not isinstance(args, dict) or not isinstance(call["name"], str):
+                    raise ValueError()
+                return dict(name=call["name"], args=args)
+            if (
+                not isinstance(message["content"], str)
+                or not message["content"].strip()
+            ):
+                raise ValueError()
+            return message["content"]
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            raise Failure("Invalid chat completion from provider", 502) from None
+
+    def load(self):
+        turn = self
+
+        class Session(SessionBase):
+            pass
+
+        Session.turn = turn
+        llm = NS(
+            function_tool=function_tool,
+            ToolError=ToolError,
+            ChatContext=History,
+            ChatMessage=Message,
+            ChatChunk=Options,
+            ChoiceDelta=Options,
+            FunctionToolCall=Options,
+            Tool=Options,
+            LLM=Options,
+        )
+
+        class AgentTask(TextTask):
+            _turn = turn
+
+        agents = NS(
+            AgentTask=AgentTask,
+            Agent=Agent,
+            AgentServer=Server,
+            AgentSession=Session,
+            WorkerOptions=Options,
+            RunContext=RunContext,
+            JobContext=Options,
+            JobProcess=Options,
+            ChatContext=History,
+            FunctionTool=Options,
+            RoomInputOptions=Options,
+            RoomOutputOptions=Options,
+            voice=NS(
+                MetricsCollectedEvent=Options,
+                agent_session=NS(AgentSession=Session),
+                agent=NS(Agent=Agent, AgentTask=AgentTask),
+                AgentSession=Session,
+                Agent=Agent,
+                AgentTask=AgentTask,
+            ),
+            job=NS(get_job_context=lambda: turn.ctx),
+            ModelSettings=Options,
+            ToolError=ToolError,
+            StopResponse=StopResponse,
+            STTContextOptions=Options,
+            AgentStateChangedEvent=Options,
+            ConversationItemAddedEvent=Options,
+            FunctionToolsExecutedEvent=Options,
+            UserStateChangedEvent=Options,
+            TurnHandlingOptions=Options,
+            MetricsCollectedEvent=Options,
+            cli=NS(run_app=lambda server: setattr(turn, "server", server)),
+            inference=NS(LLM=Options, STT=Options, TTS=Options, TurnDetector=Options),
+            room_io=NS(RoomOptions=Options, AudioInputOptions=Options),
+            text_transforms=NS(replace=Options),
+            metrics=NS(UsageCollector=UsageCollector),
+            llm=llm,
+            beta=NS(EndCallTool=EndCallTool),
+            function_tool=function_tool,
+            get_job_context=lambda: turn.ctx,
+            AutoSubscribe=NS(AUDIO_ONLY="audio"),
+        )
+        voice = NS(STT=Options, TTS=Options)
+        plugins = NS(
+            openai=NS(
+                realtime=NS(RealtimeModel=Realtime),
+                LLM=OpenAI,
+                STT=Options,
+                TTS=Options,
+            ),
+            deepgram=voice,
+            cartesia=voice,
+            silero=NS(VAD=NS(load=Options)),
+            elevenlabs=voice,
+            ai_coustics=NS(
+                audio_enhancement=Options, EnhancerModel=NS(QUAIL_VF_S="QUAIL_VF_S")
+            ),
+            noise_cancellation=NS(BVC=Options, BVCTelephony=Options, NC=Options),
+            turn_detector=NS(
+                multilingual=NS(MultilingualModel=Options),
+                english=NS(EnglishModel=Options),
+            ),
+        )
+        # Postponed annotations normally require a globally registered module.
+        # Resolve them in this request instead of writing to sys.modules.
+        import dataclasses
+
+        def local_dataclass(cls=None, **options):
+            def decorate(c):
+                mod = self.modules[c.__module__]
+                hints = getattr(c, "__annotations__", {})
+                for field, hint in list(hints.items()):
+                    if isinstance(hint, str):
+                        try:
+                            hints[field] = eval(hint, vars(mod), {c.__name__: c})
+                        except NameError:
+                            pass
+                return dataclasses.dataclass(c, **options)
+
+            return decorate(cls) if cls else decorate
+
+        local_dc = ModuleType("dataclasses")
+        vars(local_dc).update(vars(dataclasses))
+        local_dc.dataclass = local_dataclass
+        self.modules["dataclasses"] = local_dc
+        self.modules.update(
+            httpx=http_adapter(self),
+            livekit=NS(
+                agents=agents,
+                api=NS(DeleteRoomRequest=Options),
+                plugins=plugins,
+                rtc=NS(Room=Options, RemoteParticipant=Options),
+            ),
+            dotenv=NS(load_dotenv=lambda *a, **k: False),
+        )
+
+        if ENGINE == "sdk":
+            self.voice_plugins = plugins
+            sdk_modules(self)
+        import importlib
+
+        def import_module(name, package=None):
+            resolved = resolve_name(name, package)
+            if resolved in PROGRAMS:
+                return execute(resolved)
+            return importlib.import_module(name, package)
+
+        local_importlib = ModuleType("importlib")
+        vars(local_importlib).update(vars(importlib))
+        local_importlib.import_module = import_module
+        self.modules["importlib"] = local_importlib
+
+        def imports(name, globals=None, locals=None, fromlist=(), level=0):
+            if level:
+                name = resolve_name("." * level + name, globals["__package__"])
+            root, *parts = name.split(".")
+            if name in PROGRAMS:
+                obj = execute(name)
+                for part in fromlist or ():
+                    child = name + "." + part
+                    if child in PROGRAMS and not hasattr(obj, part):
+                        execute(child)
+                return obj if fromlist else self.modules[root]
+            if (
+                ENGINE == "sdk"
+                and not SIMULATION
+                and (name == "livekit.plugins" or name.startswith("livekit.plugins."))
+            ):
+                mod = builtins.__import__(name, globals, locals, fromlist, 0)
+                if fromlist:
+                    return mod
+                self.modules["livekit"].plugins = mod.plugins
+                return self.modules["livekit"]
+            if root not in self.modules:
+                return builtins.__import__(name, globals, locals, fromlist, 0)
+            obj = self.modules[root]
+            if fromlist:
+                for part in parts:
+                    obj = getattr(obj, part)
+            return obj
+
+        def execute(name):
+            if name in self.modules:
+                return self.modules[name]
+            parent, _, attr = name.rpartition(".")
+            if parent:
+                package = execute(parent)
+                if name in self.modules:
+                    return self.modules[name]
+            module = self.modules[name] = ModuleType(name)
+            if parent:
+                setattr(package, attr, module)
+            module.__builtins__ = dict(vars(builtins), __import__=imports)
+            module.__package__ = PACKAGES[name]
+            module.__file__ = FILES[name]
+            if PACKAGES[name] == name:
+                module.__path__ = [module.__file__.rsplit("/", 1)[0]]
+            exec(PROGRAMS[name], vars(module))
+            for cls in list(vars(module).values()):
+                if (
+                    inspect.isclass(cls)
+                    and cls.__module__ == name
+                    and getattr(cls, "__pydantic_complete__", True) is False
+                ):
+                    cls.model_rebuild(_types_namespace=vars(module))
+            return module
+
+        if PACKAGES["__main__"]:
+            execute(PACKAGES["__main__"])
+        execute("__main__")
+        if self.previous:
+            for name in self.previous["snapshot"]["modules"]:
+                execute(name)
+
+    async def consume(self):
+        journal = self.journal
+        if journal.consumed or not journal.request["input"]:
+            return False
+        journal.consumed = True
+        await self.session.reply(journal.request["input"])
+        await self.session.drain()
+        return True
+
+    async def run(self):
+        try:
+            return await self._run()
+        except Waiting:
+            if REPLAY_RISKS:
+                raise Failure("Unsafe replay: " + REPLAY_RISKS[0], 409)
+            if self.journal.request.get("end"):
+                raise Failure("Cannot close while waiting for task input", 409)
+            return self.result(journal=self.journal.save())
+
+    def result(self, **state):
+        s = self.session
+        return dict(
+            **state,
+            setup=self.setup,
+            mode="replay" if "journal" in state else "snapshot",
+            history=s.history.to_dict(),
+            agent=type(s.current_agent).__name__,
+            userdata=public_data(s.userdata),
+            closed=bool(self.journal.request.get("end")),
+        )
+
+    async def _run(self):
+        self.booting = True
+        self.load()
+        d = self.data
+        room = EventEmitter(
+            name=d["conversation"], metadata=encode(d.get("metadata", {}))
+        )
+        attrs = {}
+        if d["channel"] in ("sms", "whatsapp"):
+            attrs.update(
+                {"sip.phoneNumber": d["from"], "sip.trunkPhoneNumber": d["to"]}
+            )
+        participant = Options(
+            identity=d["from"], attributes=attrs, metadata=room.metadata
+        )
+
+        async def set_attributes(attributes):
+            room.local_participant.attributes.update(attributes)
+            self.event(
+                "participant_attributes", attributes=dict(attributes), virtual=True
+            )
+
+        room.local_participant = Options(attributes={}, set_attributes=set_attributes)
+        room.remote_participants = {participant.identity: participant}
+
+        async def connect(**kw):
+            self.event("connected", virtual=True)
+
+        async def wait_for_participant(identity=None, **kw):
+            if identity and identity != participant.identity:
+                raise Failure("Unknown participant")
+            return participant
+
+        self.ctx = Options(
+            room=room,
+            connect=connect,
+            wait_for_participant=wait_for_participant,
+            job=Options(metadata=room.metadata),
+            proc=Options(userdata={}),
+            api=NS(room=NS(delete_room=unsupported_room_delete)),
+            add_shutdown_callback=self.callbacks.append,
+        )
+        setup = getattr(self.server, "prewarm_fnc", None) or getattr(
+            self.server, "setup_fnc", None
+        )
+        if setup:
+            await resolve(setup(self.ctx.proc))
+        await self.server.entrypoint_fnc(self.ctx)
+        self.booting = False
+        if not hasattr(self, "session"):
+            raise Failure("Entrypoint did not start AgentSession")
+        if ENGINE == "sdk":
+            return await sdk_finish(self)
+        s = self.session
+        await s.drain()
+        while True:
+            await self.consume()
+            if not self.journal.replaying:
+                break
+            self.settled()
+            self.journal.advance()
+        if self.journal.request.get("end"):
+            if hasattr(s.current_agent, "on_exit"):
+                await s.current_agent.on_exit()
+            for cb in self.callbacks:
+                await resolve(cb("end") if inspect.signature(cb).parameters else cb())
+            await s.drain()
+            self.event("closed")
+        try:
+            graph = Snapshot(self, s).save()
+        except NeedsReplay:
+            if REPLAY_RISKS:
+                raise Failure("Unsafe replay: " + REPLAY_RISKS[0], 409)
+            self.settled()
+            return self.result(journal=self.journal.save())
+        return self.result(snapshot=graph)
+
+    def settled(self):
+        s = self.session
+        self.journal.record(
+            "settled",
+            [
+                type(s.current_agent).__qualname__,
+                s.history.to_dict(),
+                public_data(s.userdata),
+            ],
+        )
+
+
+class OpenAI(Options):
+    pass
+
+
+def normalize(data, route):
+    if not isinstance(data, dict):
+        raise Failure("Expected JSON object", 400)
+    if route in ("sms", "whatsapp"):
+        data["channel"] = route
+        for key, alias in [
+            ("from", "From"),
+            ("to", "To"),
+            ("id", "MessageSid"),
+            ("input", "Body"),
+        ]:
+            if alias in data:
+                data[key] = data.pop(alias)
+        if not data.get("to"):
+            raise Failure("Recipient required")
+        data.setdefault("conversation", digest([data.get("from"), data["to"]]))
+    else:
+        data["channel"] = "webhook" if route == "webhook" else "http"
+    for flag in ("end", "cancel"):
+        if flag in data and not isinstance(data[flag], bool):
+            raise Failure("Expected boolean " + flag)
+    if not isinstance(data.get("metadata", {}), dict):
+        raise Failure("Expected metadata object")
+    if not isinstance(data.get("to", ""), str):
+        raise Failure("Invalid recipient")
+    data.setdefault("to", "")
+    data.setdefault("from", data.get("conversation"))
+    for key in ("conversation", "from", "id"):
+        if not isinstance(data.get(key), str) or not 0 < len(data[key]) <= 256:
+            raise Failure("Missing or invalid " + key)
+    if not isinstance(data.get("input"), str) or len(data["input"]) > 16384:
+        raise Failure("Expected input string up to 16384 characters")
+    if data.get("transfer"):
+        raise Failure("Voice transfers unavailable. Route externally.", 409)
+    return data
+
+
+def sign(key, payload):
+    return hmac.new(key.encode(), encode(payload).encode(), hashlib.sha256).hexdigest()
+
+
+async def process(data, env, key, sink=None):
+    previous = data.pop("state", None)
+    identity = digest(
+        [REVISION, data["channel"], data["conversation"], data["from"], data["to"]]
+    )
+    seen, version = {}, 0
+    fingerprint = digest(data)
+    if previous is not None:
+        if not isinstance(previous, dict):
+            raise Failure("Invalid state", 409)
+        mac = previous.pop("signature", "")
+        if (
+            not isinstance(mac, str)
+            or not hmac.compare_digest(mac.encode(), sign(key, previous).encode())
+            or previous["identity"] != identity
+        ):
+            raise Failure("State signature, source or identity mismatch", 409)
+        seen, version = previous["seen"], previous["version"]
+        if data["id"] in seen:
+            if seen[data["id"]] != fingerprint:
+                raise Failure("Request ID reused with different content", 409)
+            return dict(
+                duplicate=True,
+                events=[],
+                messages=[],
+                state=dict(previous, signature=mac),
+            )
+        if previous["closed"]:
+            raise Failure("Conversation closed", 409)
+    if data.get("cancel"):
+        if not previous:
+            raise Failure("Cancellation requires existing state", 409)
+        return dict(
+            duplicate=False,
+            events=[dict(type="interrupted")],
+            messages=[],
+            state=dict(previous, signature=mac),
+        )
+    if len(seen) >= 256:
+        raise Failure("Conversation limit reached", 413)
+    if ENGINE == "sdk":
+        result, events = await native_request(data, previous, identity)
+    else:
+        turn = Turn(data, env, previous, identity, sink)
+        result = await turn.run()
+        events = turn.events
+    seen[data["id"]] = fingerprint
+    state = dict(result, version=version + 1, seen=seen, identity=identity)
+    if len(encode(state)) > 500000:
+        raise Failure("State too large", 413)
+    state["signature"] = sign(key, state)
+    return dict(
+        duplicate=False,
+        events=events,
+        state=state,
+        messages=[e["text"] for e in events if e["type"] == "message"],
+    )
+
+
+def error(exc):
+    if isinstance(exc, Failure):
+        return {"error": str(exc)}, exc.status
+    info = {"error": type(exc).__name__}
+    if DEV:
+        info["detail"] = str(exc)[:300]
+    return info, 500
+
+
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        path = urlsplit(request.url).path
+        if path == "/health":
+            return Response.json(
+                {
+                    "revision": REVISION,
+                    "engine": ENGINE,
+                    "runtime": "python-workers" if TARGET == "workers" else "cpython",
+                    "dev": DEV,
+                }
+            )
+        if path not in (
+            "/v1/run",
+            "/v1/sms",
+            "/v1/whatsapp",
+            "/v1/webhook",
+            "/v1/stream",
+        ):
+            return Response("Not found", status=404)
+        if request.method != "POST":
+            return Response("POST required", status=405)
+        key = getattr(self.env, "LIVETXT_KEY", None)
+        if not key:
+            return Response("Configure LIVETXT_KEY", status=503)
+        token = getattr(self.env, "LIVETXT_TOKEN", None)
+        if not DEV and not token:
+            return Response("Configure LIVETXT_TOKEN", status=503)
+        if not DEV and not hmac.compare_digest(
+            (request.headers.get("Authorization") or "").encode(),
+            ("Bearer " + token).encode(),
+        ):
+            return Response("Unauthorized", status=401)
+        try:
+            length = request.headers.get("Content-Length")
+            if length and int(length) > 600000:
+                raise Failure("Body too large", 413)
+            raw = await request.text()
+            if len(raw) > 600000:
+                raise Failure("Body too large", 413)
+            if "application/x-www-form-urlencoded" in (
+                request.headers.get("Content-Type") or ""
+            ):
+                data = {
+                    k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()
+                }
+                if "state" in data:
+                    data["state"] = json.loads(data["state"])
+            else:
+                data = json.loads(raw)
+            data = normalize(data, path.split("/")[-1])
+            if "model_frames" in data and not (
+                DEV and getattr(self.env, "SIMULATE", None)
+            ):
+                raise Failure("Model simulation disabled", 403)
+            if path == "/v1/stream":
+                return self.stream(data, key)
+            return Response.json(await process(data, self.env, key))
+        except json.JSONDecodeError:
+            return Response.json({"error": "Malformed JSON"}, status=400)
+        except Exception as exc:
+            body, status = error(exc)
+            return Response.json(body, status=status)
+
+    def stream(self, data, key):
+        from js import TransformStream, TextEncoder
+
+        pair = TransformStream.new()
+        writer = pair.writable.getWriter()
+        encoder = TextEncoder.new()
+
+        def emit(event):
+            writer.write(encoder.encode("data: " + encode(event) + "\n\n"))
+
+        async def produce():
+            try:
+                result = await process(data, self.env, key, emit)
+                emit(dict(type="result", result=result))
+            except Exception as exc:
+                emit(dict(type="error", **error(exc)[0]))
+            finally:
+                await writer.close()
+
+        self.ctx.waitUntil(produce())
+        return Response(pair.readable, headers={"Content-Type": "text/event-stream"})

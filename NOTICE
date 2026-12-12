@@ -1,26 +1,21 @@
-LiveTxt
-Copyright (c) 2025 Nisarg Patel
+LiveTxt 2.0
+Copyright (c) 2026 Nisarg Patel
+https://github.com/Nisarg38/livetxt
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
+The LiveTxt Noncommercial License applies to original LiveTxt 2.0 materials.
+The following unmodified examples are separately licensed by their authors.
 
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU Affero General Public License for more details.
+examples/basic_agent.py and examples/upstream/ except starter/
+  LiveKit Agents, copyright LiveKit, Inc. and contributors
+  https://github.com/livekit/agents
+  Apache License 2.0, included in examples/LICENSE
+  Source revisions and file hashes are recorded in docs/verification.md,
+  docs/live.md and tests/upstream.sha256.
 
-You should have received a copy of the GNU Affero General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
+examples/upstream/starter/
+  LiveKit Python agent starter, copyright (c) 2025 LiveKit, Inc.
+  https://github.com/livekit-examples/agent-starter-python
+  MIT License, included in examples/upstream/starter/LICENSE
 
-This product includes software developed by third parties:
-
-- livekit-agents (https://github.com/livekit/agents)
-  Copyright (c) 2024 LiveKit, Inc.
-  Licensed under the Apache License, Version 2.0
-
-For a complete list of third-party dependencies and their licenses,
-see THIRD_PARTY_NOTICES.md
-
-For commercial licensing options, see COMMERCIAL-LICENSE.md
+Third-party libraries and models retain their respective licenses.
+LiveTxt is an independent project and is not affiliated with or endorsed by LiveKit.

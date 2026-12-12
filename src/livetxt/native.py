@@ -1,0 +1,378 @@
+"""Isolated, roomless SDK execution. Appended to native CPython bundles only."""
+
+import subprocess
+import asyncio
+import os
+import sys
+
+
+async def native_request(data, previous, identity):
+    # Only the parent verifies and signs state. A new interpreter owns every
+    # SDK task, import and callback. No session can outlive this invocation.
+    start = (
+        "import sys; sys.path.insert(0,sys.argv[1]); import main; main.native_main()"
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN", "LIVETXT_DEV_KEY")
+    }
+    try:
+        child = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-B", "-c", start, os.path.dirname(__file__)],
+            input=encode([data, previous, identity]),
+            text=True,
+            capture_output=True,
+            timeout=90,
+            env=env,
+        )
+        result = json.loads(child.stdout)
+    except subprocess.TimeoutExpired:
+        raise Failure("SDK turn timed out", 504)
+    except ValueError:
+        raise Failure("SDK subprocess failed", 502)
+    if "error" in result:
+        raise Failure(result["error"], result["status"])
+    return result["state"], result["events"]
+
+
+def native_main():
+    # Discard user stdout on the protocol pipe. Terminate at the boundary
+    # without running application shutdown handlers on a suspended task.
+    channel = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        data, previous, identity = json.load(sys.stdin)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        turn = Turn(data, NS(), previous, identity, None)
+        result = loop.run_until_complete(asyncio.wait_for(turn._run(), 80))
+        payload = encode(dict(state=result, events=turn.events))
+    except Exception as exc:
+        body, status = error(exc)
+        payload = encode(dict(error=body.get("detail") or body["error"], status=status))
+    with os.fdopen(channel, "w") as dest:
+        dest.write(payload)
+    os._exit(0)
+
+
+def sdk_modules(turn):
+    import livekit
+    from livekit import agents
+    from livekit.agents import llm
+
+    turn.fault = None
+    custom = (
+        None
+        if SIMULATION
+        else provider_config(
+            NS(**{k: v for k, v in os.environ.items() if k.startswith("LIVETXT_")})
+        )
+    )
+
+    # This process executes exactly one trusted project request. The audit
+    # hook lives only until _exit and does not modify the HTTP server.
+    def replay_guard(event, args):
+        if not turn.journal.replaying:
+            return
+        if event == "open":
+            if isinstance(args[0], int) or not (
+                args[2]
+                & (os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND)
+            ):
+                return
+        elif event not in {
+            "sqlite3.connect",
+            "socket.connect",
+            "socket.sendto",
+            "subprocess.Popen",
+            "os.system",
+            "os.remove",
+            "os.rename",
+            "os.truncate",
+            "os.rmdir",
+            "os.link",
+            "os.symlink",
+            "os.exec",
+            "os.posix_spawn",
+        }:
+            return
+        turn.fault = Failure("Unrecorded I/O during SDK replay: " + event, 409)
+        raise turn.fault
+
+    if turn.journal.replaying:
+        sys.addaudithook(replay_guard)
+
+    def fault(exc):
+        turn.fault = turn.fault or exc
+
+    def proxy(module, **overrides):
+        view = ModuleType(module.__name__)
+        vars(view).update(vars(module))
+        vars(view).update(overrides)
+        return view
+
+    class Stream(llm.LLMStream):
+        async def _run(self):
+            model = self._llm
+            try:
+                context = [
+                    [
+                        item.type,
+                        getattr(item, "role", None),
+                        getattr(item, "text_content", None),
+                        getattr(item, "name", None),
+                        getattr(item, "arguments", None),
+                        getattr(item, "output", None),
+                    ]
+                    for item in self._chat_ctx.items
+                ]
+                key = [context, [getattr(t, "name", None) for t in self._tools]]
+                if turn.journal.replaying:
+                    chunks = turn.journal.record("sdk.model", key)
+                elif DEV and SIMULATION:
+                    frame = next(turn.frames, None)
+                    if isinstance(frame, str):
+                        delta = llm.ChoiceDelta(content=frame)
+                    elif isinstance(frame, dict):
+                        delta = llm.ChoiceDelta(
+                            tool_calls=[
+                                llm.FunctionToolCall(
+                                    name=frame["name"],
+                                    arguments=encode(frame["args"]),
+                                    call_id=turn.call_id(),
+                                )
+                            ]
+                        )
+                    else:
+                        raise Failure("Missing SDK model frame")
+                    chunks = [
+                        llm.ChatChunk(
+                            id=str(turn.journal.cursor), delta=delta
+                        ).model_dump(mode="json")
+                    ]
+                    turn.journal.record("sdk.model", key, chunks)
+                else:
+                    if custom and not getattr(model, "overridden", False):
+                        try:
+                            from livekit.plugins.openai import LLM as Provider
+                        except ImportError:
+                            raise Failure(
+                                "Install livekit-plugins-openai for a custom SDK provider",
+                                503,
+                            )
+                        base, name, provider_key = custom
+                        model.source = Provider(
+                            model=name,
+                            base_url=base,
+                            api_key=provider_key,
+                            **(
+                                {"temperature": 0}
+                                if urlsplit(base).hostname
+                                in ("127.0.0.1", "localhost", "::1")
+                                else {}
+                            ),
+                            timeout=60.0,
+                            parallel_tool_calls=False,
+                        )
+                        model.overridden = True
+                    if isinstance(model.source, str):
+                        model.source = agents.inference.llm_from_model_string(
+                            model.source
+                        )
+                    if model.source is None:
+                        raise Failure("No SDK model configured", 503)
+                    chunks = []
+                    async with model.source.chat(
+                        chat_ctx=self._chat_ctx,
+                        tools=self._tools,
+                        conn_options=self._conn_options,
+                        **self.options,
+                    ) as upstream:
+                        async for chunk in upstream:
+                            chunks.append(chunk.model_dump(mode="json"))
+                    turn.journal.record("sdk.model", key, chunks)
+                for chunk in chunks:
+                    self._event_ch.send_nowait(llm.ChatChunk.model_validate(chunk))
+            except Exception as exc:
+                fault(exc)
+
+    class Model(llm.LLM):
+        def __init__(self, source):
+            super().__init__()
+            if (DEV and SIMULATION) or custom:
+                source = None
+            elif source is not None and not isinstance(source, (llm.LLM, str)):
+                raise Failure("Unsupported native model type")
+            self.source = source
+
+        def chat(
+            self,
+            *,
+            chat_ctx,
+            tools=None,
+            conn_options=agents.APIConnectOptions(),
+            **opts,
+        ):
+            stream = Stream(
+                self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options
+            )
+            stream.options = opts
+            return stream
+
+    def options(kw, session=False):
+        for attr in (
+            "expressive",
+            "stt_context_options",
+            "vad",
+            "tts",
+            "stt",
+            "turn_detection",
+            "turn_handling",
+        ):
+            kw.pop(attr, None)
+        if session or "llm" in kw:
+            kw["llm"] = Model(kw.get("llm"))
+        return kw
+
+    class Agent(agents.Agent):
+        def __init__(self, **kw):
+            super().__init__(**options(kw))
+
+    Task = agents.AgentTask
+
+    UserData = typing.TypeVar("UserData")
+
+    class Session(agents.AgentSession[UserData]):
+        def __init__(self, **kw):
+            super().__init__(**options(kw, True))
+
+        async def start(self, agent, **kwargs):
+            if hasattr(turn, "session"):
+                raise Failure("Multiple sessions per turn unsupported")
+            if turn.restore_setup and turn.setup_index != len(turn.setup):
+                raise Failure("Setup HTTP history incomplete", 409)
+            turn.session = self
+
+            @self.on("error")
+            def failed(ev):
+                fault(Failure("SDK provider failed", 502))
+
+            @self.on("function_tools_executed")
+            def executed(ev):
+                if any(o and o.is_error for o in ev.function_call_outputs):
+                    fault(Failure("SDK tool execution failed", 422))
+
+            turn.start_result = await super().start(
+                agent=agent, capture_run=True, record=False
+            )
+            return turn.start_result if kwargs.get("capture_run") else None
+
+    def register(server, **kwargs):
+        entry = getattr(server, "_entrypoint_fnc", None) or getattr(
+            server, "entrypoint_fnc", None
+        )
+        if not entry:
+            raise Failure("No registered SDK job")
+        turn.server = NS(
+            entrypoint_fnc=entry,
+            prewarm_fnc=getattr(server, "prewarm_fnc", None)
+            or getattr(server, "setup_fnc", None),
+        )
+
+    sim = DEV and SIMULATION
+    inference = proxy(agents.inference, STT=Options, TTS=Options, TurnDetector=Options)
+    if sim or custom:
+        inference.LLM = Options
+
+    def text_end_call(**kwargs):
+        @llm.function_tool
+        async def end_call() -> str:
+            """End the voice call."""
+            fault(Failure("Voice termination unavailable", 409))
+            raise llm.ToolError("Voice termination unavailable")
+
+        return end_call
+
+    from livekit.agents import beta
+
+    interface = proxy(
+        agents,
+        beta=proxy(beta, EndCallTool=text_end_call),
+        Agent=Agent,
+        AgentSession=Session,
+        AgentTask=Task,
+        get_job_context=lambda: turn.ctx,
+        cli=proxy(agents.cli, run_app=register),
+        inference=inference,
+        job=proxy(agents.job, get_job_context=lambda: turn.ctx),
+    )
+    turn.modules["livekit"] = proxy(livekit, agents=interface)
+    if sim or custom:
+        turn.modules["livekit"].plugins = turn.voice_plugins
+    interface.voice = proxy(
+        agents.voice,
+        Agent=Agent,
+        AgentSession=Session,
+        AgentTask=Task,
+        agent=proxy(agents.voice.agent, Agent=Agent, AgentTask=Task),
+        agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
+    )
+
+
+async def sdk_finish(turn):
+    session = turn.session
+    emitted = set()
+
+    async def settle(result):
+        await result
+        if turn.fault:
+            raise turn.fault
+
+    await settle(turn.start_result)
+    while True:
+        req = turn.journal.request
+        if req["input"]:
+            await settle(session.run(user_input=req["input"]))
+        from livekit.agents import AgentTask
+
+        waiting = (
+            isinstance(session.current_agent, AgentTask)
+            and not session.current_agent.done()
+        )
+        items = session.history.items
+        for item in items:
+            if item.id in emitted:
+                continue
+            emitted.add(item.id)
+            if item.type == "message" and item.role == "assistant":
+                turn.event("message", text=item.text_content)
+            elif item.type == "function_call_output":
+                turn.event(
+                    "tool", name=item.name, output=item.output, is_error=item.is_error
+                )
+        agent = type(session.current_agent).__name__
+        userdata = public_data(getattr(session, "_userdata", None))
+        turn.journal.record("sdk.boundary", [agent, userdata, waiting])
+        if not turn.journal.advance():
+            break
+    history = session.history.to_dict()
+    if req.get("end"):
+        if waiting:
+            raise Failure("Task still pending", 409)
+        await session.aclose()
+        for cb in turn.callbacks:
+            await resolve(cb("end") if inspect.signature(cb).parameters else cb())
+        turn.event("closed")
+    return dict(
+        mode="replay",
+        engine="sdk",
+        setup=turn.setup,
+        journal=turn.journal.save(),
+        agent=agent,
+        history=history,
+        userdata=userdata,
+        closed=bool(req.get("end")),
+        waiting=waiting,
+    )

@@ -1,0 +1,750 @@
+{
+  "revision": "296f28b0198dea71211f9a5e5cb8187292ab896a",
+  "scope": "Static checks and Python compilation only. compiled counts portable Workers. sdk_compiled counts CPython SDK builds. No execution or host dependency checks.",
+  "counts": {
+    "python_files": 83,
+    "entrypoints": 29,
+    "sdk_compiled": 11,
+    "compiled": 2
+  },
+  "frequent_errors": [
+    [
+      "unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+      5
+    ],
+    [
+      "unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+      3
+    ],
+    [
+      "unsupported text operation beta.workflows.GetEmailTask",
+      3
+    ],
+    [
+      "unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
+      3
+    ],
+    [
+      "unrecorded operation asyncio.create_task",
+      3
+    ],
+    [
+      "unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+      3
+    ],
+    [
+      "unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+      3
+    ],
+    [
+      "unsupported dependency llama_index.core",
+      3
+    ],
+    [
+      "unsupported SDK symbol BackgroundAudioPlayer",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
+      2
+    ]
+  ],
+  "results": {
+    "avatar/agent.py": {
+      "errors": [
+        "actions.py:11: unsupported dependency aiohttp",
+        "hold_music.py:5: unsupported dependency numpy",
+        "hold_music.py:102: unsupported text operation rtc.AudioFrame",
+        "agent.py:13: unsupported SDK symbol BackgroundAudioPlayer",
+        "agent.py:13: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "agent.py:13: unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
+        "agent.py:13: unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
+        "agent.py:28: unsupported portable import livekit.plugins.lemonslice. Check the SDK engine on CPython.",
+        "agent.py:28: unsupported portable import livekit.plugins.tavus. Check the SDK engine on CPython.",
+        "agent.py:29: unsupported portable import livekit.rtc.RpcError. Check the SDK engine on CPython.",
+        "agent.py:29: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+        "agent.py:107: unsupported text operation lemonslice.AvatarSession",
+        "agent.py:106: unsupported text operation tavus.AvatarSession"
+      ],
+      "warnings": [
+        "actions.py:11: unrecorded I/O dependency aiohttp"
+      ],
+      "sdk_errors": [
+        "hold_music.py:102: unsupported text operation rtc.AudioFrame",
+        "agent.py:13: unsupported SDK symbol BackgroundAudioPlayer",
+        "agent.py:107: unsupported text operation lemonslice.AvatarSession",
+        "agent.py:106: unsupported text operation tavus.AvatarSession",
+        "actions.py:11: unrecorded I/O dependency aiohttp"
+      ],
+      "sdk_warnings": [
+        "actions.py:11: install external dependency aiohttp on server",
+        "hold_music.py:5: install external dependency numpy on server",
+        "actions.py:11: unrecorded I/O dependency aiohttp"
+      ]
+    },
+    "avatar/inference_agent.py": {
+      "errors": [
+        "inference_agent.py:68: unsupported text operation inference.AvatarSession"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "inference_agent.py:68: unsupported text operation inference.AvatarSession"
+      ],
+      "sdk_warnings": []
+    },
+    "browser_agent.py": {
+      "errors": [
+        "browser_agent.py:6: unsupported portable import livekit.plugins.browser.AudioData. Check the SDK engine on CPython.",
+        "browser_agent.py:6: unsupported portable import livekit.plugins.browser.BrowserContext. Check the SDK engine on CPython.",
+        "browser_agent.py:6: unsupported portable import livekit.plugins.browser.BrowserSession. Check the SDK engine on CPython.",
+        "browser_agent.py:6: unsupported portable import livekit.plugins.browser.PaintData. Check the SDK engine on CPython.",
+        "browser_agent.py:54: unsupported text operation BrowserSession"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "browser_agent.py:54: unsupported text operation BrowserSession"
+      ],
+      "sdk_warnings": []
+    },
+    "data_capture_sim/agent.py": {
+      "errors": [
+        "agent.py:53: unsupported text operation beta.workflows.GetEmailTask",
+        "agent.py:60: unsupported text operation beta.workflows.GetPhoneNumberTask",
+        "agent.py:67: unsupported text operation beta.workflows.GetAddressTask",
+        "agent.py:74: unsupported text operation beta.workflows.GetDOBTask",
+        "agent.py:84: unsupported text operation beta.workflows.GetNameTask",
+        "agent.py:91: unsupported text operation beta.workflows.GetCreditCardTask"
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": []
+    },
+    "drive_thru/agent.py": {
+      "errors": [
+        "simulation.py:9: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
+        "simulation.py:10: unsupported portable import livekit.agents.voice.run_result.mock_tools. Check the SDK engine on CPython.",
+        "agent.py:24: unsupported SDK symbol BackgroundAudioPlayer",
+        "agent.py:24: unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
+        "agent.py:24: unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
+        "agent.py:38: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython."
+      ],
+      "warnings": [
+        "agent.py:551: unrecorded operation asyncio.create_task",
+        "agent.py:537: unrecorded operation asyncio.gather",
+        "agent.py:575: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_errors": [
+        "agent.py:24: unsupported SDK symbol BackgroundAudioPlayer",
+        "agent.py:551: unrecorded operation asyncio.create_task",
+        "agent.py:537: unrecorded operation asyncio.gather",
+        "agent.py:575: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "order.py:10: install external dependency pydantic on server",
+        "simulation.py:7: install external dependency pydantic on server",
+        "database.py:6: install external dependency pydantic on server",
+        "agent.py:22: install external dependency pydantic on server",
+        "agent.py:551: unrecorded operation asyncio.create_task",
+        "agent.py:537: unrecorded operation asyncio.gather",
+        "agent.py:575: unrecorded operation asyncio.create_task"
+      ]
+    },
+    "expressive_agent/agent.py": {
+      "errors": [],
+      "warnings": [
+        "agent.py:22: review dynamic code or resource (Path(__file__).parent / 'prompt.md').read_text"
+      ],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "protocol.py:27: install external dependency pydantic on server",
+        "agent.py:22: review dynamic code or resource (Path(__file__).parent / 'prompt.md').read_text"
+      ]
+    },
+    "frontdesk/agent.py": {
+      "errors": [
+        "calendar_api.py:13: unsupported dependency aiohttp",
+        "calendar_api.py:15: unsupported portable import livekit.agents.utils.http_context. Check the SDK engine on CPython.",
+        "simulation.py:9: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
+        "simulation.py:64: unsupported text operation beta.workflows.GetEmailTask",
+        "agent.py:26: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
+        "agent.py:26: unsupported portable import livekit.agents.mock_tools. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.accuracy_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.coherence_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.conciseness_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.handoff_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.relevancy_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.safety_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.task_completion_judge. Check the SDK engine on CPython.",
+        "agent.py:41: unsupported portable import livekit.agents.evals.tool_use_judge. Check the SDK engine on CPython.",
+        "agent.py:52: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+        "agent.py:161: unsupported text operation beta.workflows.GetEmailTask"
+      ],
+      "warnings": [
+        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "ui_view.py:90: unrecorded operation asyncio.create_task",
+        "agent.py:387: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_errors": [
+        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "ui_view.py:90: unrecorded operation asyncio.create_task",
+        "agent.py:387: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "calendar_api.py:13: install external dependency aiohttp on server",
+        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "ui_view.py:90: unrecorded operation asyncio.create_task",
+        "agent.py:387: unrecorded operation asyncio.create_task"
+      ]
+    },
+    "healthcare/agent.py": {
+      "errors": [
+        "agent.py:25: unsupported portable import livekit.agents.beta.Instructions. Check the SDK engine on CPython.",
+        "agent.py:26: unsupported portable import livekit.agents.beta.tools.EndCallTool. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetCreditCardTask. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetDOBTask. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetNameTask. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetPhoneNumberTask. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
+        "agent.py:36: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+        "agent.py:108: unsupported text operation WarmTransferTask",
+        "agent.py:789: unrecorded operation asyncio.create_task"
+      ],
+      "warnings": [
+        "agent.py:81: runtime tool registration",
+        "agent.py:226: runtime tool registration",
+        "agent.py:244: runtime tool registration",
+        "agent.py:332: runtime tool registration",
+        "agent.py:644: runtime tool registration",
+        "agent.py:662: runtime tool registration",
+        "agent.py:694: runtime tool registration",
+        "agent.py:701: runtime tool registration",
+        "agent.py:359: runtime tool registration",
+        "agent.py:404: runtime tool registration",
+        "agent.py:432: runtime tool registration",
+        "agent.py:507: runtime tool registration",
+        "agent.py:718: runtime tool registration"
+      ],
+      "sdk_errors": [
+        "agent.py:108: unsupported text operation WarmTransferTask",
+        "agent.py:789: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "agent.py:11: install external dependency pydantic on server",
+        "agent.py:81: runtime tool registration",
+        "agent.py:226: runtime tool registration",
+        "agent.py:244: runtime tool registration",
+        "agent.py:332: runtime tool registration",
+        "agent.py:644: runtime tool registration",
+        "agent.py:662: runtime tool registration",
+        "agent.py:694: runtime tool registration",
+        "agent.py:701: runtime tool registration",
+        "agent.py:359: runtime tool registration",
+        "agent.py:404: runtime tool registration",
+        "agent.py:432: runtime tool registration",
+        "agent.py:507: runtime tool registration",
+        "agent.py:718: runtime tool registration"
+      ]
+    },
+    "homepage/agent.py": {
+      "errors": [
+        "behaviors/scripted_callers.py:22: unsupported portable import livekit.agents.ChatMessage. Check the SDK engine on CPython.",
+        "knowledge_base/__init__.py:21: unsupported portable import livekit.agents.llm.RawFunctionTool. Check the SDK engine on CPython."
+      ],
+      "warnings": [
+        "behaviors/scripted_callers.py:79: get_job_context().delete_room cannot execute as a voice operation",
+        "behaviors/scripted_callers.py:44: review dynamic code or resource path.read_text",
+        "prompts/__init__.py:12: review dynamic code or resource resource.read_text",
+        "knowledge_base/__init__.py:51: runtime tool registration",
+        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text",
+        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_errors": [
+        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "behaviors/scripted_callers.py:79: get_job_context().delete_room cannot execute as a voice operation",
+        "behaviors/scripted_callers.py:44: review dynamic code or resource path.read_text",
+        "prompts/__init__.py:12: review dynamic code or resource resource.read_text",
+        "knowledge_base/__init__.py:51: runtime tool registration",
+        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text",
+        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
+      ]
+    },
+    "hotel_receptionist/agent.py": {
+      "errors": [
+        "benchmark.py:20: unsupported dependency apsw",
+        "hotel_db.py:12: unsupported dependency apsw",
+        "hotel_db.py:14: unsupported portable import livekit.agents.utils.shortuuid. Check the SDK engine on CPython.",
+        "policies/__init__.py:18: unsupported portable import livekit.agents.llm.RawFunctionTool. Check the SDK engine on CPython.",
+        "run_artifacts.py:21: unsupported portable import livekit.agents.voice.report.SessionReport. Check the SDK engine on CPython.",
+        "book_restaurant.py:11: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "book_restaurant.py:11: unsupported portable import livekit.agents.NotGivenOr. Check the SDK engine on CPython.",
+        "book_restaurant.py:13: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "book_restaurant.py:13: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
+        "book_restaurant.py:13: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "book_restaurant.py:128: unsupported text operation beta.workflows.GetNameTask",
+        "book_restaurant.py:140: unsupported text operation beta.workflows.GetPhoneNumberTask",
+        "get_card.py:8: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "get_card.py:8: unsupported portable import livekit.agents.NotGivenOr. Check the SDK engine on CPython.",
+        "get_card.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "get_card.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
+        "get_card.py:10: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "book_room.py:25: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "book_room.py:25: unsupported portable import livekit.agents.NotGivenOr. Check the SDK engine on CPython.",
+        "book_room.py:27: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "book_room.py:27: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
+        "book_room.py:27: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "book_room.py:443: unsupported text operation beta.workflows.GetNameTask",
+        "book_room.py:457: unsupported text operation beta.workflows.GetEmailTask",
+        "book_room.py:468: unsupported text operation beta.workflows.GetPhoneNumberTask",
+        "modify_booking.py:20: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "modify_booking.py:20: unsupported portable import livekit.agents.NotGivenOr. Check the SDK engine on CPython.",
+        "modify_booking.py:22: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "modify_booking.py:22: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
+        "modify_booking.py:22: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "verify_booking.py:8: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "verify_booking.py:8: unsupported portable import livekit.agents.NotGivenOr. Check the SDK engine on CPython.",
+        "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
+        "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "ui_view.py:8: unsupported dependency apsw",
+        "agent.py:31: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.accuracy_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.coherence_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.conciseness_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.handoff_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.relevancy_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.safety_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.task_completion_judge. Check the SDK engine on CPython.",
+        "agent.py:40: unsupported portable import livekit.agents.evals.tool_use_judge. Check the SDK engine on CPython.",
+        "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
+        "run_artifacts.py:34: unrecorded operation open",
+        "run_artifacts.py:45: unrecorded operation open",
+        "suggested_replies.py:126: finally spanning await may run on suspension",
+        "suggested_replies.py:106: unrecorded operation asyncio.create_task",
+        "agent.py:105: finally spanning await may run on suspension"
+      ],
+      "warnings": [
+        "policies/__init__.py:31: runtime tool registration",
+        "policies/__init__.py:27: review dynamic code or resource path.read_text",
+        "run_artifacts.py:34: review dynamic code or resource open",
+        "run_artifacts.py:45: review dynamic code or resource open",
+        "book_restaurant.py:70: runtime tool registration",
+        "book_restaurant.py:107: runtime tool registration",
+        "book_restaurant.py:125: runtime tool registration",
+        "book_restaurant.py:137: runtime tool registration",
+        "book_restaurant.py:146: runtime tool registration",
+        "book_restaurant.py:171: runtime tool registration",
+        "get_card.py:92: runtime tool registration",
+        "get_card.py:112: runtime tool registration",
+        "get_card.py:129: runtime tool registration",
+        "get_card.py:144: runtime tool registration",
+        "get_card.py:159: runtime tool registration",
+        "get_card.py:181: runtime tool registration",
+        "book_room.py:273: runtime tool registration",
+        "book_room.py:336: runtime tool registration",
+        "book_room.py:398: runtime tool registration",
+        "book_room.py:438: runtime tool registration",
+        "book_room.py:452: runtime tool registration",
+        "book_room.py:463: runtime tool registration",
+        "book_room.py:474: runtime tool registration",
+        "book_room.py:483: runtime tool registration",
+        "book_room.py:533: runtime tool registration",
+        "modify_booking.py:112: runtime tool registration",
+        "modify_booking.py:170: runtime tool registration",
+        "modify_booking.py:237: runtime tool registration",
+        "modify_booking.py:268: runtime tool registration",
+        "verify_booking.py:54: runtime tool registration",
+        "verify_booking.py:67: runtime tool registration",
+        "verify_booking.py:82: runtime tool registration"
+      ],
+      "sdk_errors": [
+        "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
+        "run_artifacts.py:34: unrecorded operation open",
+        "run_artifacts.py:45: unrecorded operation open",
+        "suggested_replies.py:126: finally spanning await may run on suspension",
+        "suggested_replies.py:106: unrecorded operation asyncio.create_task",
+        "agent.py:105: finally spanning await may run on suspension"
+      ],
+      "sdk_warnings": [
+        "benchmark.py:20: install external dependency apsw on server",
+        "hotel_db.py:12: install external dependency apsw on server",
+        "policies/__init__.py:31: runtime tool registration",
+        "policies/__init__.py:27: review dynamic code or resource path.read_text",
+        "run_artifacts.py:34: review dynamic code or resource open",
+        "run_artifacts.py:45: review dynamic code or resource open",
+        "book_restaurant.py:9: install external dependency pydantic on server",
+        "book_restaurant.py:70: runtime tool registration",
+        "book_restaurant.py:107: runtime tool registration",
+        "book_restaurant.py:125: runtime tool registration",
+        "book_restaurant.py:137: runtime tool registration",
+        "book_restaurant.py:146: runtime tool registration",
+        "book_restaurant.py:171: runtime tool registration",
+        "tools_restaurant.py:20: install external dependency pydantic on server",
+        "get_card.py:92: runtime tool registration",
+        "get_card.py:112: runtime tool registration",
+        "get_card.py:129: runtime tool registration",
+        "get_card.py:144: runtime tool registration",
+        "get_card.py:159: runtime tool registration",
+        "get_card.py:181: runtime tool registration",
+        "book_room.py:23: install external dependency pydantic on server",
+        "book_room.py:273: runtime tool registration",
+        "book_room.py:336: runtime tool registration",
+        "book_room.py:398: runtime tool registration",
+        "book_room.py:438: runtime tool registration",
+        "book_room.py:452: runtime tool registration",
+        "book_room.py:463: runtime tool registration",
+        "book_room.py:474: runtime tool registration",
+        "book_room.py:483: runtime tool registration",
+        "book_room.py:533: runtime tool registration",
+        "modify_booking.py:18: install external dependency pydantic on server",
+        "modify_booking.py:112: runtime tool registration",
+        "modify_booking.py:170: runtime tool registration",
+        "modify_booking.py:237: runtime tool registration",
+        "modify_booking.py:268: runtime tool registration",
+        "tools_rooms.py:29: install external dependency pydantic on server",
+        "verify_booking.py:54: runtime tool registration",
+        "verify_booking.py:67: runtime tool registration",
+        "verify_booking.py:82: runtime tool registration",
+        "tools_services.py:20: install external dependency pydantic on server",
+        "ui_view.py:8: install external dependency apsw on server"
+      ]
+    },
+    "inference/agent.py": {
+      "errors": [
+        "agent.py:16: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+        "agent.py:17: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython."
+      ],
+      "warnings": [
+        "agent.py:103: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_errors": [
+        "agent.py:103: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "agent.py:103: unrecorded operation asyncio.create_task"
+      ]
+    },
+    "other/transcription/multi-user-transcriber.py": {
+      "errors": [
+        "multi-user-transcriber.py:7: unsupported portable import livekit.agents.utils. Check the SDK engine on CPython."
+      ],
+      "warnings": [
+        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
+      ],
+      "sdk_errors": [
+        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
+      ],
+      "sdk_warnings": [
+        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
+      ]
+    },
+    "other/translation/multi-user-translator.py": {
+      "errors": [
+        "multi-user-translator.py:28: unsupported portable import livekit.agents.JobRequest. Check the SDK engine on CPython.",
+        "multi-user-translator.py:28: unsupported portable import livekit.agents.stt. Check the SDK engine on CPython.",
+        "multi-user-translator.py:28: unsupported portable import livekit.agents.tokenize. Check the SDK engine on CPython.",
+        "multi-user-translator.py:28: unsupported portable import livekit.agents.utils. Check the SDK engine on CPython.",
+        "multi-user-translator.py:40: unsupported portable import livekit.agents.types.ATTRIBUTE_TRANSCRIPTION_FINAL. Check the SDK engine on CPython.",
+        "multi-user-translator.py:40: unsupported portable import livekit.agents.types.ATTRIBUTE_TRANSCRIPTION_SEGMENT_ID. Check the SDK engine on CPython.",
+        "multi-user-translator.py:40: unsupported portable import livekit.agents.types.ATTRIBUTE_TRANSCRIPTION_TRACK_ID. Check the SDK engine on CPython.",
+        "multi-user-translator.py:40: unsupported portable import livekit.agents.types.TOPIC_TRANSCRIPTION. Check the SDK engine on CPython.",
+        "multi-user-translator.py:46: unsupported portable import livekit.plugins.google. Check the SDK engine on CPython.",
+        "multi-user-translator.py:108: unsupported text operation rtc.AudioResampler",
+        "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track"
+      ],
+      "warnings": [
+        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
+        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_errors": [
+        "multi-user-translator.py:108: unsupported text operation rtc.AudioResampler",
+        "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track",
+        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
+        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
+        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
+        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+      ]
+    },
+    "primitives/echo-agent.py": {
+      "errors": [
+        "echo-agent.py:14: unsupported portable import livekit.agents.vad.VADEventType. Check the SDK engine on CPython.",
+        "echo-agent.py:34: unsupported text operation rtc.AudioStream.from_participant",
+        "echo-agent.py:45: unsupported text operation rtc.AudioSource",
+        "echo-agent.py:46: unsupported text operation rtc.LocalAudioTrack.create_audio_track"
+      ],
+      "warnings": [
+        "echo-agent.py:101: unrecorded operation asyncio.gather",
+        "echo-agent.py:91: finally spanning await may run on suspension"
+      ],
+      "sdk_errors": [
+        "echo-agent.py:34: unsupported text operation rtc.AudioStream.from_participant",
+        "echo-agent.py:45: unsupported text operation rtc.AudioSource",
+        "echo-agent.py:46: unsupported text operation rtc.LocalAudioTrack.create_audio_track",
+        "echo-agent.py:101: unrecorded operation asyncio.gather",
+        "echo-agent.py:91: finally spanning await may run on suspension"
+      ],
+      "sdk_warnings": [
+        "echo-agent.py:101: unrecorded operation asyncio.gather",
+        "echo-agent.py:91: finally spanning await may run on suspension"
+      ]
+    },
+    "primitives/room_stats.py": {
+      "errors": [
+        "room_stats.py:6: unsupported dependency google.protobuf.json_format"
+      ],
+      "warnings": [
+        "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
+      ],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "room_stats.py:6: install external dependency google on server",
+        "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
+      ]
+    },
+    "survey/agent.py": {
+      "errors": [
+        "agent.py:6: unsupported dependency aiofiles",
+        "agent.py:7: unsupported dependency aiocsv",
+        "agent.py:23: unsupported portable import livekit.agents.beta.workflows.GetEmailTask. Check the SDK engine on CPython.",
+        "agent.py:23: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
+        "agent.py:25: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+        "agent.py:387: unrecorded operation asyncio.create_task"
+      ],
+      "warnings": [
+        "agent.py:113: runtime tool registration",
+        "agent.py:150: runtime tool registration",
+        "agent.py:160: runtime tool registration",
+        "agent.py:170: runtime tool registration",
+        "agent.py:212: runtime tool registration",
+        "agent.py:243: runtime tool registration",
+        "agent.py:275: runtime tool registration",
+        "agent.py:341: runtime tool registration"
+      ],
+      "sdk_errors": [
+        "agent.py:387: unrecorded operation asyncio.create_task"
+      ],
+      "sdk_warnings": [
+        "agent.py:6: install external dependency aiofiles on server",
+        "agent.py:7: install external dependency aiocsv on server",
+        "agent.py:9: install external dependency pydantic on server",
+        "agent.py:113: runtime tool registration",
+        "agent.py:150: runtime tool registration",
+        "agent.py:160: runtime tool registration",
+        "agent.py:170: runtime tool registration",
+        "agent.py:212: runtime tool registration",
+        "agent.py:243: runtime tool registration",
+        "agent.py:275: runtime tool registration",
+        "agent.py:341: runtime tool registration"
+      ]
+    },
+    "telephony/amd.py": {
+      "errors": [
+        "amd.py:8: unsupported portable import livekit.agents.AMD. Check the SDK engine on CPython.",
+        "amd.py:8: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
+        "amd.py:75: unsupported text operation AMD"
+      ],
+      "warnings": [
+        "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
+      ],
+      "sdk_errors": [
+        "amd.py:75: unsupported text operation AMD"
+      ],
+      "sdk_warnings": [
+        "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
+      ]
+    },
+    "telephony/bank-ivr/ivr_navigator_agent.py": {
+      "errors": [
+        "ivr_navigator_agent.py:18: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython."
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": []
+    },
+    "telephony/bank-ivr/ivr_system_agent.py": {
+      "errors": [
+        "ivr_system_agent.py:30: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
+        "ivr_system_agent.py:31: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
+        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
+        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask"
+      ],
+      "sdk_warnings": []
+    },
+    "telephony/basic_dtmf_agent.py": {
+      "errors": [
+        "basic_dtmf_agent.py:15: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
+        "basic_dtmf_agent.py:18: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
+        "basic_dtmf_agent.py:18: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "basic_dtmf_agent.py:19: unsupported portable import livekit.agents.voice.events.RunContext. Check the SDK engine on CPython.",
+        "basic_dtmf_agent.py:20: unsupported portable import livekit.agents.worker.AgentServer. Check the SDK engine on CPython.",
+        "basic_dtmf_agent.py:65: unsupported text operation GetDtmfTask",
+        "basic_dtmf_agent.py:103: unsupported text operation GetDtmfTask"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "basic_dtmf_agent.py:65: unsupported text operation GetDtmfTask",
+        "basic_dtmf_agent.py:103: unsupported text operation GetDtmfTask"
+      ],
+      "sdk_warnings": []
+    },
+    "voice_agents/basic_agent.py": {
+      "errors": [],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": []
+    },
+    "voice_agents/gpt_live_decisions.py": {
+      "errors": [
+        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DecisionEventEnvelope. Check the SDK engine on CPython.",
+        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython."
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": []
+    },
+    "voice_agents/llamaindex-rag/chat_engine.py": {
+      "errors": [
+        "chat_engine.py:5: unsupported dependency llama_index.core",
+        "chat_engine.py:11: unsupported dependency llama_index.core.chat_engine.types",
+        "chat_engine.py:12: unsupported dependency llama_index.core.llms",
+        "chat_engine.py:24: unsupported portable import livekit.agents.voice.agent.ModelSettings. Check the SDK engine on CPython."
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "chat_engine.py:5: install external dependency llama_index on server",
+        "chat_engine.py:11: install external dependency llama_index on server",
+        "chat_engine.py:12: install external dependency llama_index on server"
+      ]
+    },
+    "voice_agents/llamaindex-rag/query_engine.py": {
+      "errors": [
+        "query_engine.py:4: unsupported dependency llama_index.core"
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "query_engine.py:4: install external dependency llama_index on server"
+      ]
+    },
+    "voice_agents/llamaindex-rag/retrieval.py": {
+      "errors": [
+        "retrieval.py:4: unsupported dependency llama_index.core",
+        "retrieval.py:10: unsupported dependency llama_index.core.schema",
+        "retrieval.py:21: unsupported portable import livekit.agents.voice.agent.ModelSettings. Check the SDK engine on CPython."
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "retrieval.py:4: install external dependency llama_index on server",
+        "retrieval.py:10: install external dependency llama_index on server"
+      ]
+    },
+    "voice_agents/mcp/mcp-agent.py": {
+      "errors": [
+        "mcp-agent.py:6: unsupported portable import livekit.agents.mcp. Check the SDK engine on CPython.",
+        "mcp-agent.py:7: unsupported portable import livekit.agents.llm.ToolFlag. Check the SDK engine on CPython."
+      ],
+      "warnings": [],
+      "sdk_errors": [],
+      "sdk_warnings": []
+    },
+    "voice_agents/otel_trace.py": {
+      "errors": [
+        "otel_trace.py:4: unsupported dependency opentelemetry.context",
+        "otel_trace.py:5: unsupported dependency opentelemetry.sdk.trace",
+        "otel_trace.py:6: unsupported dependency opentelemetry.util.types",
+        "otel_trace.py:19: unsupported portable import livekit.agents.llm.FallbackAdapter. Check the SDK engine on CPython.",
+        "otel_trace.py:20: unsupported portable import livekit.agents.stt.FallbackAdapter. Check the SDK engine on CPython.",
+        "otel_trace.py:21: unsupported portable import livekit.agents.telemetry.set_tracer_provider. Check the SDK engine on CPython.",
+        "otel_trace.py:22: unsupported portable import livekit.agents.tts.FallbackAdapter. Check the SDK engine on CPython.",
+        "otel_trace.py:71: unsupported dependency opentelemetry.exporter.otlp.proto.http.trace_exporter",
+        "otel_trace.py:72: unsupported dependency opentelemetry.sdk.trace.export"
+      ],
+      "warnings": [
+        "otel_trace.py:138: openai.realtime.RealtimeModel cannot execute as a voice operation"
+      ],
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "otel_trace.py:4: install external dependency opentelemetry on server",
+        "otel_trace.py:5: install external dependency opentelemetry on server",
+        "otel_trace.py:6: install external dependency opentelemetry on server",
+        "otel_trace.py:71: install external dependency opentelemetry on server",
+        "otel_trace.py:72: install external dependency opentelemetry on server",
+        "otel_trace.py:138: openai.realtime.RealtimeModel cannot execute as a voice operation"
+      ]
+    },
+    "warm-transfer/twilio_connector_warm_transfer.py": {
+      "errors": [
+        "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
+        "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.TwilioConnectorWarmTransferTask. Check the SDK engine on CPython.",
+        "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
+        "twilio_connector_warm_transfer.py:41: unsupported text operation TwilioConnectorWarmTransferTask"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "twilio_connector_warm_transfer.py:41: unsupported text operation TwilioConnectorWarmTransferTask"
+      ],
+      "sdk_warnings": []
+    },
+    "warm-transfer/warm_transfer.py": {
+      "errors": [
+        "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
+        "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
+        "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
+        "warm_transfer.py:21: unsupported text operation WarmTransferTask"
+      ],
+      "warnings": [],
+      "sdk_errors": [
+        "warm_transfer.py:21: unsupported text operation WarmTransferTask"
+      ],
+      "sdk_warnings": []
+    }
+  }
+}

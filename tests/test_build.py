@@ -1,0 +1,114 @@
+import json
+from pathlib import Path
+import pytest
+from livetxt.cli import build, collect
+
+
+def test_build_is_static(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    worker = Path("voice.py").resolve()
+    worker.write_text("import helper\nraise AssertionError('build executed project')\n")
+    Path("helper.py").write_text("VALUE = 21 * 2\n")
+    Path(".env").write_text("UNUSED=absent")
+    Path("other.py").write_text("UNUSED=absent")
+    assert set(collect(worker)) == {"__main__", "helper"}
+    dev = build(worker, "test", dev=True, simulate=True)
+    release = build(worker, "test")
+    assert dev != release
+    bundle = (release / "main.py").read_text()
+    assert "VALUE = 21 * 2" in bundle and "UNUSED=absent" not in bundle
+    assert "vars" not in json.loads((release / "wrangler.json").read_text())
+    assert (dev / ".dev.vars").read_text().split("=")[1].strip() not in bundle
+    assert not (release / ".dev.vars").exists()
+
+
+def test_known_native_dependency(tmp_path):
+    worker = tmp_path / "voice.py"
+    worker.write_text("import torch\n")
+    with pytest.raises(ValueError, match="voice.py:1: unsupported dependency torch"):
+        collect(worker)
+
+
+def test_upstream_sources():
+    import hashlib
+
+    for line in Path("tests/upstream.sha256").read_text().splitlines():
+        expected, file = line.split()
+        assert hashlib.sha256(Path(file).read_bytes()).hexdigest() == expected
+
+
+def test_check_project():
+    from livetxt.project import Project
+
+    shop = Project("examples/shop/worker.py").validate()
+    assert len(shop.sources) == 6
+    assert len(shop.tools) == 3
+    assert len(shop.agents) == 2
+    echo = Project("examples/upstream/primitives_echo-agent.py")
+    assert any("rtc.AudioStream" in e for e in echo.errors)
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_lambda(tmp_path, monkeypatch, engine):
+    import subprocess, sys, zipfile, os
+
+    source = Path("worker.py").resolve()
+    cli = Path(sys.executable).parent / "livetxt"
+    subprocess.run(
+        [cli, "deploy", source, "--target", "aws", "--engine", engine, "--dry-run"],
+        cwd=tmp_path,
+        check=True,
+    )
+    artifact = tmp_path / ".livetxt/livetxt-worker-python-release/function.zip"
+    with zipfile.ZipFile(artifact) as z:
+        assert z.namelist() == ["main.py"]
+    script = """
+import main,json
+event=dict(rawPath="/v1/run",requestContext={"http":{"method":"POST"}},body=json.dumps(dict(id="1",input="add 3",conversation="alice")))
+assert main.handler(event,None)["statusCode"]==401
+event["headers"]={"authorization":"Bearer test"}
+result=main.handler(event,None)
+assert result["statusCode"]==200,result
+first=json.loads(result["body"])
+assert first["messages"][-1]=="Result 3",first["messages"]
+event["body"]=json.dumps(dict(id="2",input="add 4",conversation="alice",state=first["state"]))
+second=main.handler(event,None)
+assert second["statusCode"]==200,second
+assert json.loads(second["body"])["messages"]==["Result 7"],second
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        check=True,
+        env={
+            **os.environ,
+            "LIVETXT_KEY": "test-key",
+            "LIVETXT_TOKEN": "test",
+            "PYTHONPATH": str(artifact),
+        },
+    )
+
+
+def test_namespace_and_dynamic_import(tmp_path):
+    from livetxt.project import Project
+
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "routes/book.py").write_text('NAME="booking"')
+    entry = tmp_path / "worker.py"
+    entry.write_text('import importlib\nroute=importlib.import_module("routes.book")')
+    project = Project(entry).validate()
+    assert project.packages["routes.book"] == "routes"
+    assert set(project.sources) == {"__main__", "routes", "routes.book"}
+
+
+def test_private_file_not_inlined(tmp_path):
+    from livetxt.project import Project
+
+    entry = tmp_path / "worker.py"
+    (tmp_path / ".env").write_text("sensitive")
+    entry.write_text(
+        'from pathlib import Path\nx=(Path(__file__).parent / ".env").read_text()'
+    )
+    project = Project(entry)
+    assert project.errors and not project.assets
+    assert "sensitive" not in project.sources["__main__"]

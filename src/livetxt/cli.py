@@ -1,0 +1,270 @@
+"""Build an isolated Workers entry point without importing the voice project."""
+
+import argparse
+from .project import Project, collect
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import zipfile
+
+WRANGLER = "4.173.1"
+
+
+def build(path, name, dev=False, simulate=False, target="workers", engine="portable"):
+    project = Project(path, target, engine).validate()
+    if engine == "sdk" and project.replay_risks:
+        raise ValueError("\n".join(project.replay_risks))
+    sources = project.sources
+    runtime = Path(__file__).with_name("runtime.py").read_text()
+    if target != "workers":
+        adapter = Path(__file__).with_name("server.py").read_text()
+        runtime = runtime.replace(
+            "from workers import WorkerEntrypoint, Response, fetch", adapter
+        )
+        if engine == "sdk":
+            runtime += "\n" + Path(__file__).with_name("native.py").read_text()
+        runtime += "\nif __name__ == '__main__': serve()\n"
+    revision = hashlib.sha256(
+        (
+            runtime
+            + repr(sources)
+            + repr(project.files)
+            + target
+            + repr((dev, simulate, engine))
+        ).encode()
+    ).hexdigest()[:16]
+    suffix = (
+        "-" + target + "-" + engine
+        if target in ("docker", "cloudflare", "aws-image")
+        else "-python"
+        if target == "python"
+        else "-deps"
+        if project.dependencies
+        else ""
+    )
+    if not re.fullmatch("[a-z][a-z0-9-]{0,62}", name):
+        raise ValueError("Invalid Worker name")
+    root = Path.cwd() / ".livetxt" / (name + suffix + ("-dev" if dev else "-release"))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root.parent / ".gitignore").write_text("*\n")
+    config = dict(
+        name=name,
+        main="main.py",
+        compatibility_date="2026-06-01",
+        compatibility_flags=["python_workers", "disable_python_external_sdk"],
+    )
+    if dev and target == "workers":
+        bindings = root / ".dev.vars"
+        bindings.touch(mode=0o600, exist_ok=True)
+        if not re.search(r"(?m)^LIVETXT_KEY\s*=", bindings.read_text()):
+            with bindings.open("a") as stream:
+                stream.write(f"\nLIVETXT_KEY={secrets.token_hex(32)}\n")
+        if simulate:
+            config["vars"] = {"SIMULATE": "1"}
+    if project.dependencies:
+        config["compatibility_flags"] = ["python_workers"]
+        config["main"] = "src/main.py"
+        (root / "src").mkdir(exist_ok=True)
+        (root / "wrangler.jsonc").write_text(json.dumps(config))
+        (root / "pyproject.toml").write_text(
+            '[project]\nname="agent-bundle"\nversion="0.1.0"\nrequires-python=">=3.12"\ndependencies='
+            + json.dumps(sorted(project.dependencies))
+            + "\n"
+        )
+        subprocess.run(
+            ["uvx", "--from", "workers-py==1.17.10", "pywrangler", "sync"],
+            cwd=root,
+            check=True,
+        )
+    elif target == "workers":
+        (root / "wrangler.json").write_text(json.dumps(config))
+    header = f"ENGINE = {engine!r}\nTARGET = {target!r}\nSIMULATION = {simulate!r}\nREVISION = {revision!r}\nDEV = {dev!r}\n"
+    header += f"REPLAY_RISKS = {project.replay_risks!r}\nPACKAGES = {project.packages!r}\nFILES = {project.files!r}\n"
+    for mod, source in sources.items():
+        header += (
+            f"PROGRAMS[{mod!r}] = compile({source!r}, {project.files[mod]!r}, 'exec')\n"
+        )
+    (root / config["main"]).write_text("PROGRAMS = {}\n" + header + runtime)
+    print(f"{name} {revision} | {len(sources)} Python source(s) | {root}", flush=True)
+    return root
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "action", choices=["check", "test", "build", "dev", "deploy", "play"]
+    )
+    parser.add_argument("worker", type=Path)
+    parser.add_argument("--name")
+    parser.add_argument(
+        "--image-uri",
+        help="Private ECR image URI including tag for aws-image deployments",
+    )
+    parser.add_argument("--cases", type=Path)
+    parser.add_argument(
+        "--target",
+        choices=["workers", "python", "aws", "docker", "cloudflare", "aws-image"],
+        default="workers",
+    )
+    parser.add_argument("--engine", choices=["portable", "sdk"], default="portable")
+    parser.add_argument(
+        "--requirements",
+        type=Path,
+        help="Additional pip requirements for container targets",
+    )
+    parser.add_argument("--model", help="OpenAI-compatible local model ID for play")
+    parser.add_argument("--model-port", type=int, default=18921)
+    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument(
+        "--simulate", action="store_true", help="dev only: accept model_frames"
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    dev = args.action == "dev"
+    if args.image_uri and (args.target != "aws-image" or args.action != "deploy"):
+        parser.error("--image-uri is only for aws-image deploy")
+    if args.target == "aws-image":
+        if args.action in ("dev", "test"):
+            parser.error(
+                "Use --target docker for HTTP development or tests/lambda_image.py to run the Runtime API test"
+            )
+        if args.image_uri and not re.fullmatch(
+            r"[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}",
+            args.image_uri,
+        ):
+            parser.error("Expected a private ECR repository URI with an explicit tag")
+        if (
+            args.action == "deploy"
+            and not args.dry_run
+            and not (args.name and args.image_uri)
+        ):
+            parser.error("Existing image function --name and --image-uri required")
+    if args.simulate and not dev or args.dry_run and args.action != "deploy":
+        parser.error("--simulate requires dev and --dry-run requires deploy")
+    name = args.name or "livetxt-" + re.sub("[^a-z0-9-]", "-", args.worker.stem.lower())
+    target = "python" if args.target == "aws" else args.target
+    if args.requirements and target not in ("docker", "cloudflare", "aws-image"):
+        parser.error("--requirements requires a container target")
+    if target == "workers" and args.engine == "sdk":
+        parser.error(
+            "Real LiveKit SDK requires CPython. Use python, aws, docker or cloudflare"
+        )
+    try:
+        if args.action == "play":
+            from .playground import play
+
+            play(args, name)
+            return
+        if args.model:
+            parser.error("--model requires play")
+        if args.action == "test":
+            from .testing import run_cases
+
+            if not args.cases:
+                parser.error("test requires --cases path.json")
+            run_cases(
+                args.worker, args.target, args.cases, args.engine, args.requirements
+            )
+            return
+        if args.cases:
+            parser.error("--cases requires test")
+        if args.action == "check":
+            project = Project(args.worker, target, args.engine)
+            if args.engine == "sdk":
+                project.errors.extend(
+                    r for r in project.replay_risks if r not in project.errors
+                )
+            report = project.report()
+            report["engine"] = args.engine
+            if args.engine == "sdk":
+                report["state"] = "bounded SDK replay"
+            print(json.dumps(report, indent=2))
+            raise SystemExit(int(bool(project.errors)))
+        root = build(
+            args.worker.resolve(), name, dev, args.simulate, target, args.engine
+        )
+    except (
+        SyntaxError,
+        ValueError,
+        OSError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as exc:
+        parser.error(str(exc))
+    if target in ("docker", "cloudflare", "aws-image"):
+        from .containers import container
+
+        os.environ["X_LOCAL_EXPLORER"] = "false"
+        binary = Path.cwd() / "node_modules/.bin/wrangler"
+        wrangler = (
+            [str(binary)]
+            if binary.exists()
+            else ["npx", "--yes", f"wrangler@{WRANGLER}"]
+        )
+        try:
+            container(root, args, name, wrangler)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
+        return
+    if target == "python":
+        if dev:
+            os.execv(
+                sys.executable, [sys.executable, str(root / "main.py"), str(args.port)]
+            )
+        archive = root / "function.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
+            out.write(root / "main.py", "main.py")
+        print(
+            f"CPython artifact {archive} (external dependencies supplied by host)",
+            flush=True,
+        )
+        if args.action == "deploy" and not args.dry_run:
+            if args.target != "aws" or not args.name:
+                parser.error(
+                    "Use --target aws --name EXISTING_FUNCTION for Lambda or build for self-hosting"
+                )
+            os.execvp(
+                "aws",
+                [
+                    "aws",
+                    "lambda",
+                    "update-function-code",
+                    "--function-name",
+                    args.name,
+                    "--zip-file",
+                    "fileb://" + str(archive),
+                ],
+            )
+        return
+    if args.action == "build":
+        return
+    binary = Path.cwd() / "node_modules/.bin/wrangler"
+    command = (
+        [str(binary)] if binary.exists() else ["npx", "--yes", f"wrangler@{WRANGLER}"]
+    )
+    if dev:
+        command += [
+            "dev",
+            "--local",
+            "--ip",
+            "127.0.0.1",
+            "--port",
+            str(args.port),
+            "--show-interactive-dev-session=false",
+        ]
+    else:
+        command += ["deploy"]
+        if args.dry_run:
+            command += ["--dry-run", "--outdir", str(root.parent / (name + "-dist"))]
+    os.environ["X_LOCAL_EXPLORER"] = "false"
+    os.chdir(root)
+    os.execvp(command[0], command)
+
+
+if __name__ == "__main__":
+    main()

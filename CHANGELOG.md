@@ -1,9 +1,15 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## 2.0.0a1
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+This alpha replaces the 0.x library with a CLI and a versioned text HTTP API. The previous `execute_job()` and gateway integration are no longer part of the package. Existing voice entrypoints can stay in place. Start with `livetxt check worker.py` and follow the [migration notes](README.md#moving-from-0x).
+
+- Build a direct Python Worker or run CPython locally, in Docker, on Lambda or in Cloudflare Containers.
+- Pass signed state between requests with snapshot restoration, bounded replay and duplicate detection.
+- Exercise agents through an offline transcript, the playground or an OpenAI-compatible model.
+- Use the [new license](LICENSE) for original 2.0 code. Earlier versions retain their original terms.
+
+## Previous releases
 
 ## [0.0.2] - 2025-10-29
 
