@@ -2929,6 +2929,8 @@ class Turn:
             module.__builtins__ = dict(vars(builtins), __import__=imports)
             module.__livetxt_resource__ = TextResource
             if ENGINE == "sdk":
+                if "SDK_ASSETS" in globals():
+                    module.__builtins__["open"] = sdk_asset_reader(self)
                 module.__livetxt_close_wait__ = self.wait_for_close
             module.__package__ = PACKAGES[name]
             module.__file__ = FILES[name]

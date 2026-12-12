@@ -15,8 +15,8 @@ def read_assets(project, paths):
             raise ValueError("Assets must be inside the agent project") from exc
         if any(
             part.startswith(".") for part in relative.parts
-        ) or path.suffix.lower() not in {".txt", ".md", ".json"}:
-            raise ValueError("Expected a visible .txt, .md or .json asset")
+        ) or path.suffix.lower() not in {".txt", ".md", ".json", ".yaml", ".yml"}:
+            raise ValueError("Expected a visible .txt, .md, .json, .yaml or .yml asset")
         current = project.root
         for part in relative.parts:
             current /= part

@@ -126,7 +126,7 @@ The portable build includes adapted LiveKit 1.8.11 workflow sources when importe
 
 The default warm transfer policy returns HTTP 409 without new state. Set the runtime binding `LIVETXT_WARM_TRANSFER=request` to convert supported warm transfer tasks into a `handoff_requested` event. Its stable `id` identifies the request and `connected` is false. The tool reports a recoverable error so a voice-only success branch cannot run. Your server must persist the event with the new state and arrange follow-up. Application-authored hold messages may still appear. No human has joined. Direct voice actions remain unsupported.
 
-The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build.
+The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build. The SDK engine records application calls to `datetime.now()`, `datetime.utcnow()` and `uuid.uuid4()` in the signed journal. Values are readable by the caller. Do not use them as secrets or as the sole protection against duplicate external writes. A retry without the committed state can generate new values.
 
 ### Realtime models
 
@@ -184,7 +184,8 @@ livetxt deploy worker.py --asset data/catalog.json --plan
 livetxt deploy worker.py --append-event results.csv --plan
 ```
 
-- Only visible UTF-8 `.json`, `.txt` and `.md` files within the project are accepted, up to 8 MB total. Symlinks are rejected. The bundle contains their contents. Exclude secrets and private documents you cannot distribute. Changing data changes the revision and invalidates prior state.
+- Only visible UTF-8 `.yaml`, `.yml`, `.json`, `.txt` and `.md` files within the project are accepted, up to 8 MB total. Symlinks are rejected. The bundle contains their contents. Exclude secrets and private documents you cannot distribute. Changing data changes the revision and invalidates prior state.
+- With assets enabled, direct built-in `open()` reads in bundled application modules resolve only declared inputs. Undeclared files fail the turn. Supply parser dependencies such as PyYAML through `--requirements` for containers.
 - Each SDK request gets a fresh temporary working directory when assets are supplied. The original project-relative paths are preserved. Other local files are unavailable by relative path. Writes there do not persist. This mechanism provides isolation between turns, without sandboxing arbitrary Python.
 - With `--append-event results.csv`, an application using `async with aiofiles.open(filename, "a", newline="")` can emit one self-contained UTF-8 text fragment per input. The adapter supports awaited `tell()` and `write(text)`. The buffer starts empty every time, so CSV fragments can each include a header. Other destinations, a second nonempty fragment or more than 100,000 bytes fail the turn. Filename extensions are limited to CSV, TXT and JSONL. Arbitrary filesystem writes remain unsupported.
 - A successful turn returns a `file_append` event containing `id`, `filename` and `text`. The caller must persist the fragment or an outbox entry with the next state, deduplicate on event ID and reject changed content for that ID. Treat the filename as a logical destination. Never join untrusted filenames to a disk path. Replayed turns suppress already recorded events. LiveTxt writes no shared CSV file.

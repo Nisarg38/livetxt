@@ -6,6 +6,39 @@ import os
 import sys
 
 
+def sdk_asset_reader(turn):
+    # Resolve only declared inputs against the child start directory. Serve
+    # immutable bundle bytes even if application code changes the disk copy.
+    import io
+
+    base = os.getcwd()
+
+    def read(
+        file,
+        mode="r",
+        buffering=-1,
+        encoding=None,
+        errors=None,
+        newline=None,
+        closefd=True,
+        opener=None,
+    ):
+        if mode not in ("r", "rt", "rb") or opener is not None or not closefd:
+            turn.fail(Failure("Only read-only SDK assets can be opened", 409))
+        name = os.path.relpath(os.path.abspath(file), base)
+        if name not in SDK_ASSETS:
+            turn.fail(Failure("Undeclared SDK asset. Include it with --asset", 409))
+        data = io.BytesIO(SDK_ASSETS[name].encode("utf-8"))
+        data.name = os.fspath(file)
+        if mode == "rb":
+            return data
+        return io.TextIOWrapper(
+            data, encoding=encoding or "utf-8", errors=errors, newline=newline
+        )
+
+    return read
+
+
 def run_sdk_child(*args, **kwargs):
     if "SDK_ASSETS" not in globals():
         return subprocess.run(*args, **kwargs)
@@ -578,6 +611,44 @@ def sdk_modules(turn):
         job=proxy(agents.job, get_job_context=lambda required=True: turn.ctx),
     )
     turn.modules["livekit"] = proxy(livekit, agents=interface)
+    # Only imports made by bundled application modules use this clock.
+    # The SDK, network timeouts and event loop must keep real time.
+    import datetime
+    import uuid
+
+    def sample(kind, generate, *args):
+        return turn.journal.record(
+            kind, list(args), None if turn.journal.replaying else generate()
+        )
+
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = sample(
+                "datetime.now",
+                lambda: datetime.datetime.now(datetime.timezone.utc).timestamp(),
+                str(tz),
+            )
+            return cls.fromtimestamp(stamp, tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromisoformat(
+                sample(
+                    "datetime.utcnow",
+                    lambda: (
+                        datetime.datetime.now(datetime.timezone.utc)
+                        .replace(tzinfo=None)
+                        .isoformat()
+                    ),
+                )
+            )
+
+    def new_uuid():
+        return uuid.UUID(hex=sample("uuid.uuid4", lambda: uuid.uuid4().hex))
+
+    turn.modules["uuid"] = proxy(uuid, uuid4=new_uuid)
+    turn.modules["datetime"].datetime = Clock
     if offline:
         import secrets
 
@@ -597,7 +668,7 @@ def sdk_modules(turn):
         turn.modules["secrets"] = proxy(
             secrets, choice=recorded("secrets.choice", secrets.choice)
         )
-        import random, datetime
+        import random
 
         class RecordedRandom(random.Random):
             def seed(self, a=None, version=2):
@@ -607,18 +678,6 @@ def sdk_modules(turn):
 
         turn.modules["random"].Random = RecordedRandom
 
-        class Clock(datetime.datetime):
-            @classmethod
-            def now(cls, tz=None):
-                stamp = recorded(
-                    "datetime.now",
-                    lambda zone: datetime.datetime.now(
-                        datetime.timezone.utc
-                    ).timestamp(),
-                )(str(tz))
-                return cls.fromtimestamp(stamp, tz)
-
-        turn.modules["datetime"].datetime = Clock
         if any("apsw" in s.co_names for s in PROGRAMS.values()):
             import apsw
 

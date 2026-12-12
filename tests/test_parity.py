@@ -434,11 +434,9 @@ if __name__ == "__main__":
         fp = Path(td) / "a.py"
         fp.write_text(src_uuid)
         proj = Project(fp, "python", "sdk")
-        assert (
-            proj.errors
-            and proj.tasks
-            and any("uuid.uuid4" in r for r in proj.replay_risks)
-        )
+        assert proj.tasks and any("uuid.uuid4" in r for r in proj.warnings)
+        portable = Project(fp)
+        assert any("uuid.uuid4" in r for r in portable.replay_risks)
 
 
 def test_ephemeral_order():
@@ -1257,3 +1255,31 @@ def f():
     assert any("datetime.datetime.now" in w for w in project.warnings)
     for name in ("os.remove", "random.choice", "time.time"):
         assert any(name in risk for risk in project.replay_risks)
+
+
+def test_sdk_clock_and_uuid_replay():
+    source = """
+from livekit.agents import Agent, AgentSession, AgentServer, cli, function_tool
+from datetime import datetime, timezone
+from uuid import uuid4
+server = AgentServer()
+stamp = (str(uuid4()), datetime.utcnow().isoformat(), datetime.now(timezone.utc).isoformat())
+@function_tool
+async def identity() -> str:
+    return "|".join(stamp)
+@server.rtc_session()
+async def start(ctx):
+    await AgentSession(llm="openai/gpt-4o-mini").start(
+        agent=Agent(instructions="Test", tools=[identity]))
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    turns = [
+        {"input": text, "model_frames": [{"name": "identity", "args": {}}, "done"]}
+        for text in ("first", "again")
+    ]
+    result = run_agent(source, engine="sdk", turns=turns)
+    assert [code for code, _ in result] == [200, 200], result
+    first, second = [_tool_outputs(body)[0] for _, body in result]
+    assert first == second
+    assert first.count("|") == 2

@@ -67,6 +67,7 @@ class Project:
         *,
         append_event=None,
         text_model=None,
+        sdk_assets=False,
     ):
         if text_model is not None and (
             not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+", text_model)
@@ -75,6 +76,7 @@ class Project:
             raise ValueError(
                 "--text-model requires a text provider/model ID such as openai/gpt-4o-mini"
             )
+        self.sdk_assets = sdk_assets and engine == "sdk"
         self.text_model = text_model
         self.replacements = []
         self.append_event = append_event
@@ -161,6 +163,11 @@ class Project:
         if optional and name not in ("urllib.request", "http.client"):
             return
         top = name.split(".")[0]
+        if "." in name and (self.root / top / "__init__.py").is_file():
+            self.errors.append(
+                f"{where}: missing local module {name}. Check the project root and generated source files."
+            )
+            return
         if top in (
             "sqlite3",
             "subprocess",
@@ -655,6 +662,14 @@ class Project:
                         and not literal.value.startswith(".")
                     ):
                         self.include(literal.value, where)
+                if self.engine == "sdk" and resolved in (
+                    "uuid.uuid4",
+                    "datetime.datetime.utcnow",
+                ):
+                    self.warnings.append(
+                        f"{where}: {resolved} is saved in signed replay state"
+                    )
+                    continue
                 if (
                     resolved.startswith(("random.", "secrets."))
                     and resolved
@@ -705,6 +720,25 @@ class Project:
                         f"{where}: append to {self.append_event} emits a file_append event for the caller"
                     )
                     continue
+                if self.sdk_assets and resolved == call == "open":
+                    mode = (
+                        node.args[1]
+                        if len(node.args) > 1
+                        else next(
+                            (k.value for k in node.keywords if k.arg == "mode"),
+                            ast.Constant(value="r"),
+                        )
+                    )
+                    if (
+                        isinstance(mode, ast.Constant)
+                        and mode.value in ("r", "rt", "rb")
+                        and all(k.arg not in (None, "opener") for k in node.keywords)
+                        and len(node.args) < 8
+                    ):
+                        self.warnings.append(
+                            f"{where}: open restricted to bundled SDK assets"
+                        )
+                        continue
                 if resolved in (
                     "os.remove",
                     "os.rename",

@@ -139,3 +139,34 @@ if __name__=="__main__":
             :240
         ]
         assert not list(tmp_path.rglob("*.csv"))
+
+
+def test_sdk_reader_only_allows_declared_inputs(tmp_path, monkeypatch):
+    import runpy
+
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "worker.py"
+    worker.write_text('with open("prompt.yaml", "r") as f: prompt = f.read()')
+    asset = tmp_path / "prompt.yaml"
+    asset.write_text("instructions: hello")
+    with pytest.raises(ValueError, match="unrecorded operation open"):
+        build(worker, "read", target="python", engine="sdk")
+    root = build(worker, "read", target="python", engine="sdk", assets=[asset])
+    bundle = runpy.run_path(str(root / "main.py"))
+
+    class Turn:
+        def fail(self, exc):
+            raise exc
+
+    read = bundle["sdk_asset_reader"](Turn())
+    asset.write_text("updated")
+    with read(asset) as f:
+        assert f.read() == "instructions: hello"
+    with read("prompt.yaml", "rb") as f:
+        assert f.read() == b"instructions: hello"
+    for path in ("../prompt.yaml", worker):
+        with pytest.raises(bundle["Failure"], match="Undeclared"):
+            read(path)
+    worker.write_text('open("prompt.yaml", "w")')
+    with pytest.raises(ValueError, match="unrecorded operation open"):
+        build(worker, "write", target="python", engine="sdk", assets=[asset])

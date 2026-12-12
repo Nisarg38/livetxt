@@ -31,7 +31,12 @@ def build(
     append_event=None,
 ):
     project = Project(
-        path, target, engine, append_event=append_event, text_model=text_model
+        path,
+        target,
+        engine,
+        append_event=append_event,
+        text_model=text_model,
+        sdk_assets=bool(assets),
     )
     for message in project.replacements:
         print(message, file=sys.stderr)
@@ -205,6 +210,7 @@ def select_cloudflare(args):
         "sdk",
         append_event=args.append_event,
         text_model=args.text_model,
+        sdk_assets=bool(args.asset),
     )
     if args.requirements:
         if not args.requirements.is_file():
@@ -292,7 +298,7 @@ def main():
         action="append",
         type=Path,
         default=[],
-        help="Bundle a project .txt, .md or .json file in an SDK build. Repeat per file.",
+        help="Bundle a project .txt, .md, .yaml, .yml or .json file in an SDK build. Repeat per file.",
     )
     parser.add_argument(
         "--fixture",

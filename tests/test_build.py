@@ -113,3 +113,17 @@ def test_private_file_not_inlined(tmp_path):
     project = Project(entry)
     assert project.errors and not project.assets
     assert "sensitive" not in project.sources["__main__"]
+
+
+def test_missing_submodule_of_local_package(tmp_path):
+    from livetxt.project import Project
+
+    pkg = tmp_path / "support"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("version = 1")
+    worker = pkg / "worker.py"
+    worker.write_text("from support import version\nfrom support.reports import save")
+    for engine in ("portable", "sdk"):
+        project = Project(worker, "python", engine)
+        assert any("missing local module support.reports" in e for e in project.errors)
+        assert "support" not in project.external
