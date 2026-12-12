@@ -64,6 +64,8 @@ Run `livetxt deploy worker.py --plan` to see the automatic choice and its reason
 | `aws-image` | Lambda image with the AWS runtime client | `livetxt deploy worker.py --target aws-image --engine sdk --dry-run` |
 | `cloudflare` | Worker routing to Cloudflare Containers | `livetxt deploy worker.py --target cloudflare --engine sdk --dry-run` |
 
+[MCP tools](docs/reference.md#mcp-connections-and-handoffs) can belong to a session, an individual agent or a nested task. For legacy SSE, stdio and session-based MCP, install `uv pip install -e '.[sdk,mcp]'` and run `livetxt dev worker.py --target python --engine sdk`.
+
 For agents that read a prepared index or export CSV, see [bundled files and caller-owned output events](docs/reference.md#sdk-data-files-and-output-events).
 
 For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]'` and add `--engine sdk`. The SDK runner starts a fresh interpreter per turn. A direct Worker uses the portable engine. See [state and deployment details](docs/stateless.md) for requirements and tradeoffs.

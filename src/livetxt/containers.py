@@ -150,6 +150,11 @@ WORKDIR /app
             if args.engine == "sdk"
             else ""
         )
+        if args.engine == "sdk":
+            from .project import Project
+
+            if Project(args.worker, "cloudflare", "sdk").mcp_client:
+                deps += " mcp==2.3.0"
         if args.requirements:
             deps += " -r requirements.txt"
         dockerfile += "RUN mkdir /wheels\n"

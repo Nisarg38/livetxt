@@ -126,9 +126,39 @@ The portable build includes adapted LiveKit 1.8.11 workflow sources when importe
 
 The default warm transfer policy returns HTTP 409 without new state. Set the runtime binding `LIVETXT_WARM_TRANSFER=request` to convert supported warm transfer tasks into a `handoff_requested` event. Its stable `id` identifies the request and `connected` is false. The tool reports a recoverable error so a voice-only success branch cannot run. Your server must persist the event with the new state and arrange follow-up. Application-authored hold messages may still appear. No human has joined. Direct voice actions remain unsupported.
 
-`AgentSession(tools=[mcp.MCPToolset(...)])` supports a single-page, stateless Streamable HTTP MCP catalog with JSON responses, protocol 2025-06-18 and blocking text tools. Both engines use the journaled HTTP adapter. Set `LIVETXT_MCP_URL` to replace a single credential-free endpoint, for example when migrating an agent from legacy SSE. Avoid sending private input to untrusted servers. Sessions, stdio, legacy SSE, long-running progress, per-tool execution options and non-text results are unavailable. A server must honor idempotency keys for safe retries after a lost response. Recorded HTTP data, catalog and model frames may contain sensitive content.
-
 The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build.
+
+### MCP connections and handoffs
+
+Keep the agent's existing MCP definitions. Both engines recognize `livekit.agents.mcp` and `livekit.agents.llm.mcp`. The location of a toolset controls its lifetime.
+
+| Registration | Visibility |
+| --- | --- |
+| `AgentSession(tools=[mcp.MCPToolset(...)])` | Shared across agent switches and nested tasks |
+| `Agent(tools=[...])` or `AgentTask(tools=[...])` | Active only for that agent or task. The parent regains its tools on return. |
+| Legacy `AgentSession(mcp_servers=[...])` | Inherited unless the active agent specifies its own list. An explicit empty list or `None` disables that inheritance. |
+
+A handoff does not transfer the former agent's exclusive tools. Keep tool names and toolset IDs unique within an active scope. LiveTxt rejects ambiguous MCP registrations. An explicit `allowed_tools=[]` exposes no tools, even on SDK versions that treat an empty list as unrestricted. The MCP server must check permissions on every call. Tool filtering alone cannot revoke information already in conversation history.
+
+| Transport | Runtime |
+| --- | --- |
+| Stateless Streamable HTTP with JSON or finite event-stream replies | Direct Workers or SDK |
+| Streamable HTTP requiring a server session | SDK |
+| Legacy SSE or stdio | SDK |
+
+The portable adapter speaks protocol 2025-06-18. Use an explicit SDK target when the endpoint needs a session or its transport is only known at runtime. Automatic Cloudflare selection recognizes literal legacy SSE URLs, explicit SSE transports, stdio constructors and HTTP result resolvers. A direct Worker cannot launch a process. The SDK host must already have each stdio executable, script and dependency available. A Cloudflare build packages the MCP client when detected. It cannot install arbitrary server programs from a command string.
+
+```sh
+uv pip install -e '.[sdk,mcp]'
+livetxt dev worker.py --target python --engine sdk
+livetxt deploy worker.py --plan
+```
+
+The SDK uses the LiveKit transport and MCP client for discovery and fresh calls, including configured authentication headers. Each exchange opens and closes its own connection. A server relying on conversational state held in a connection or process needs external storage. Stdio commands should tolerate repeated startup. The SDK supports the application's synchronous or asynchronous `tool_result_resolver`. Default handling returns text content. Nonblocking progress, long-lived jobs and cross-turn cancellation remain unsupported. The adapter rejects unsupported options during binding.
+
+Discovery follows up to 32 pages and accepts up to 512 tools per server. LiveTxt records completed exchanges for replay, validates the current schema before a new tool call and rejects changed or missing tools. A schema conflict requires reconciliation. A lost acknowledgement before state commit can still repeat a call. Use downstream idempotency for mutations. Keep signed state private because results, catalogs and HTTP responses can contain sensitive data.
+
+For a single credential-free server, `LIVETXT_MCP_URL` can redirect an existing definition to a stateless HTTP endpoint. The override uses the portable protocol on either engine. Do not use it for authenticated servers, multiple destinations or stdio. For an unchanged authenticated setup, configure the application variables referenced by the agent itself.
 
 ### SDK data files and output events
 

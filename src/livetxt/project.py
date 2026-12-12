@@ -62,6 +62,8 @@ class Project:
         self.target = target
         self.media_requirements = set()
         self.workflows = False
+        self.legacy_sse = False
+        self.mcp_client = False
         self.dependencies = set()
         self.external = set()
         self.external_paths = set()
@@ -421,6 +423,52 @@ class Project:
             elif isinstance(node, ast.Call):
                 call = ast.unparse(node.func)
                 resolved = canonical(node.func)
+                if resolved.split(".")[-1] in (
+                    "MCPToolset",
+                    "MCPServerHTTP",
+                    "MCPServerStdio",
+                ):
+                    self.mcp_client = True
+                if self.engine == "portable" and resolved.split(".")[-1] in (
+                    "MCPServerStdio",
+                    "MCPServerHTTP",
+                ):
+                    if resolved.endswith("MCPServerStdio"):
+                        self.errors.append(
+                            f"{where}: MCP stdio requires the SDK engine and an installed server command"
+                        )
+                    else:
+                        params = {k.arg: k.value for k in node.keywords}
+                        if "tool_result_resolver" in params:
+                            self.errors.append(
+                                f"{where}: custom MCP result resolver requires the SDK engine"
+                            )
+                        url = params.get("url", node.args[0] if node.args else None)
+                        transport = params.get(
+                            "transport_type",
+                            node.args[1] if len(node.args) > 1 else None,
+                        )
+                        if (
+                            transport is None
+                            and isinstance(url, ast.Constant)
+                            and isinstance(url.value, str)
+                        ):
+                            from urllib.parse import urlsplit
+
+                            if (
+                                not urlsplit(url.value)
+                                .path.lower()
+                                .rstrip("/")
+                                .endswith("/mcp")
+                            ):
+                                self.legacy_sse = True
+                        if (
+                            isinstance(transport, ast.Constant)
+                            and transport.value == "sse"
+                        ):
+                            self.errors.append(
+                                f"{where}: legacy MCP SSE requires the SDK engine"
+                            )
                 symbol = resolved.split(".")[-1]
                 media = {
                     "GetDtmfTask": "telephone keypad input",
@@ -565,7 +613,6 @@ class Project:
                     "AudioResampler",
                     "DuplexSession",
                     "DuplexModel",
-                    "MCPServerStdio",
                     "publish_dtmf",
                     "create_sip_participant",
                     "get_session_stats",

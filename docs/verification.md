@@ -41,6 +41,12 @@ python tests/text_desk.py
 
 The gate fails on a regression in a covered scenario. Unverified examples stay in the denominator. Use `--only healthcare/agent.py` on `tests/text_score.py` for a focused run. The static scan alone cannot award credit.
 
+### MCP handoff checks
+
+Run `python -m pytest -q tests/test_mcp_handoff.py` with the test dependencies. The protocol tests use real loopback MCP servers and scripted tool selections. An independent roomless LiveKit 1.8.11 session verifies the active tool names and actual results before and after a handoff. The converted worker exercises authenticated stateless Streamable HTTP on local workerd and both session-based Streamable HTTP and legacy SSE on the SDK engine. The tests check that a shared tool survives, a previous agent's private tool is denied and duplicate inputs produce no additional tool calls.
+
+Further cases cover a nested task disabling inherited servers and returning to its parent, runtime tool replacement, an empty allowlist, duplicate names, a real local stdio subprocess and a custom result resolver. A separate JSON-RPC double serves multiple catalog pages, changes a tool schema and repeats a pagination cursor. These checks do not prove live provider authorization, hosted stdio availability or exactly-once execution after an ambiguous write. They add behavioral coverage without counting synthetic agents in the upstream score.
+
 ### Hosted inference on a local Worker
 
 The [synthetic service desk](../examples/text_desk/worker.py) ran with OpenAI gpt-4o-mini on a release build of the local Worker (revision `82d09ce796a88992`). The first SMS-shaped request resolved the store and invoked `issue_reference`. After restarting Wrangler, a second request invoked `request_transfer` and repeated the original reference. The caller observed one follow-up request and no extra outputs on retries. Neither turn sent an SMS or placed a call. This is a separate provider check on that revision, outside the scripted score.

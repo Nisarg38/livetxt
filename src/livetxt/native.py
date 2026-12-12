@@ -320,6 +320,30 @@ def sdk_modules(turn):
         return kw
 
     class TextHistory:
+        def __init__(self, **kw):
+            self._text_servers = kw.pop("mcp_servers", agents.NOT_GIVEN)
+            tools = list(kw.get("tools") or [])
+            self._text_toolsets = [t for t in tools if isinstance(t, MCPToolset)]
+            if tools:
+                kw["tools"] = [t for t in tools if not isinstance(t, MCPToolset)]
+            super().__init__(**kw)
+
+        async def update_tools(self, tools):
+            if self._activity is None:
+                self._text_toolsets = [t for t in tools if isinstance(t, MCPToolset)]
+                self._text_bound = False
+                return await super().update_tools(
+                    [t for t in tools if not isinstance(t, MCPToolset)]
+                )
+            expanded = await session_tools(
+                turn,
+                tools,
+                llm.function_tool,
+                llm.ToolError,
+                existing=self.session.tools,
+            )
+            await super().update_tools(expanded)
+
         @property
         def chat_ctx(self):
             # Resuming after a task appends a configuration record to the SDK
@@ -343,6 +367,7 @@ def sdk_modules(turn):
 
     class Session(agents.AgentSession[UserData]):
         def __init__(self, **kw):
+            self._text_servers = kw.pop("mcp_servers", None)
             super().__init__(**options(kw, True))
             self._text_handles = []
             self._ephemeral = []
@@ -418,6 +443,23 @@ def sdk_modules(turn):
             self._closing_text = True
             await super().aclose()
 
+        async def _update_activity(self, agent, **kwargs):
+            if not getattr(agent, "_text_bound", False):
+                servers = getattr(agent, "_text_servers", agents.NOT_GIVEN)
+                if servers is agents.NOT_GIVEN:
+                    servers = self._text_servers
+                extra = [*getattr(agent, "_text_toolsets", ()), *legacy_tools(servers)]
+                if extra or any(getattr(t, "_livetxt_mcp", False) for t in self.tools):
+                    agent._tools = await session_tools(
+                        turn,
+                        [*agent.tools, *extra],
+                        llm.function_tool,
+                        llm.ToolError,
+                        existing=self.tools,
+                    )
+                    agent._text_bound = True
+            return await super()._update_activity(agent, **kwargs)
+
         async def start(self, agent, **kwargs):
             if hasattr(turn, "session"):
                 raise Failure("Multiple sessions per turn unsupported")
@@ -470,7 +512,18 @@ def sdk_modules(turn):
         def __await__(self):
             return turn.transfer().__await__()
 
-    text_mcp = NS(MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP)
+    class MCPNamespace(NS):
+        def __getattr__(self, key):
+            if key == "MCPToolResultContext":
+                return agents.mcp.MCPToolResultContext
+            raise AttributeError(key)
+
+    text_mcp = MCPNamespace(
+        MCPToolOptions=dict,
+        MCPToolset=MCPToolset,
+        MCPServerHTTP=MCPServerHTTP,
+        MCPServerStdio=MCPServerStdio,
+    )
     interface = proxy(
         agents,
         mcp=text_mcp,
@@ -701,3 +754,140 @@ def append_adapter(turn, filename):
 
     emitted = set()
     return NS(open=capture)
+
+
+class MCPServerStdio:
+    """Trusted local launch configuration. Never copied to the turn journal."""
+
+    allowed = None
+
+    def __init__(
+        self,
+        command,
+        args,
+        env=None,
+        cwd=None,
+        client_session_timeout_seconds=5,
+        *,
+        tool_result_resolver=None,
+    ):
+        self.resolver = tool_result_resolver
+        self.command = command
+        self.args = list(args)
+        self.env = env
+        self.cwd = str(cwd) if cwd is not None else None
+        self.timeout = client_session_timeout_seconds
+
+
+async def native_mcp(turn, toolset):
+    """Recreate a transport for live work only. No session IDs survive a turn."""
+    server = toolset.server
+    if not isinstance(server, (MCPServerHTTP, MCPServerStdio)):
+        raise Failure("Unsupported MCP server type")
+    metadata = {k: v for k, v in vars(server).items() if k != "resolver"}
+    identity = digest([toolset.id, type(server).__name__, metadata])
+    journal = turn.journal
+
+    async def exchange(spec=None, args=None):
+        key = [identity, spec, args]
+        kind = "mcp.invoke" if spec else "mcp.list"
+        if journal.replaying:
+            try:
+                return journal.record(kind, key)
+            except Failure as exc:
+                turn.fail(exc)
+        try:
+            from mcp import ClientSession, types as protocol
+            from livekit.agents import mcp as sdk
+        except ImportError:
+            turn.fail(Failure("Install the MCP SDK extra for this connection", 503))
+        try:
+            if isinstance(server, MCPServerStdio):
+                remote = sdk.MCPServerStdio(
+                    server.command, server.args, server.env, server.cwd
+                )
+            else:
+
+                class Remote(sdk.MCPServerHTTP):
+                    def _create_http_client(self, *args, **kwargs):
+                        client = super()._create_http_client(*args, **kwargs)
+
+                        async def attach(request):
+                            if (
+                                spec is not None
+                                and request.method == "POST"
+                                and "idempotency-key" not in request.headers
+                                and json.loads(request.content).get("method")
+                                == "tools/call"
+                            ):
+                                request.headers["Idempotency-Key"] = digest(
+                                    [
+                                        turn.identity,
+                                        journal.request["id"],
+                                        journal.cursor,
+                                        key,
+                                    ]
+                                )
+
+                        client.event_hooks["request"].append(attach)
+                        return client
+
+                remote = Remote(
+                    server.url,
+                    transport_type=server.transport,
+                    headers=dict(server.headers),
+                    timeout=server.connect_timeout,
+                    sse_read_timeout=server.read_timeout,
+                )
+            changed = False
+            async with remote.client_streams() as streams:
+                async with ClientSession(
+                    *streams[:2], read_timeout_seconds=server.timeout
+                ) as client:
+                    await client.initialize()
+
+                    async def page(cursor):
+                        params = (
+                            protocol.PaginatedRequestParams(cursor=cursor)
+                            if cursor
+                            else None
+                        )
+                        result = await client.list_tools(params=params)
+                        return result.model_dump(
+                            mode="json", by_alias=True, exclude_none=True
+                        )
+
+                    catalog = await mcp_catalog(page)
+                    visible = [
+                        t
+                        for t in catalog
+                        if server.allowed is None or t["name"] in server.allowed
+                    ]
+                    if spec is None:
+                        value = visible
+                    elif [t for t in visible if t["name"] == spec["name"]] != [spec]:
+                        changed = True
+                    else:
+                        result = await client.call_tool(spec["name"], args)
+                        value = result.model_dump(
+                            mode="json", by_alias=True, exclude_none=True
+                        )
+        except Exception:
+            turn.fail(Failure("MCP connection or request failed", 502))
+        if changed:
+            turn.fail(Failure("MCP tool unavailable or schema changed", 409))
+        if len(encode(value)) > 100000:
+            turn.fail(Failure("MCP result exceeds replay budget", 413))
+        return journal.record(kind, key, value)
+
+    return await exchange(), exchange
+
+
+async def resolve_mcp_result(resolver, name, args, result):
+    from livekit.agents import mcp
+    from mcp.types import CallToolResult
+
+    context = mcp.MCPToolResultContext(
+        tool_name=name, arguments=args, result=CallToolResult.model_validate(result)
+    )
+    return await resolve(resolver(context))

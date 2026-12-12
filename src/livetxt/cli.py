@@ -141,6 +141,7 @@ def select_cloudflare(args):
     portable = Project(args.worker)
     if (
         not portable.errors
+        and not portable.legacy_sse
         and not args.requirements
         and not args.append_event
         and not args.asset
@@ -161,6 +162,8 @@ def select_cloudflare(args):
         reason = "explicit SDK assets"
     elif args.env:
         reason = "container environment"
+    elif portable.legacy_sse:
+        reason = "legacy MCP SSE endpoint"
     else:
         reason = portable.errors[0]
     if args.asset:

@@ -214,7 +214,16 @@ class Agent(Options):
         self.instructions = instructions
 
     async def update_tools(self, tools):
-        self.tools = list(tools or ())
+        if not getattr(self, "session", None):
+            self.tools = list(tools or ())
+            return
+        self.tools = await session_tools(
+            self.session.turn,
+            tools or (),
+            function_tool,
+            ToolError,
+            existing=getattr(self.session, "tools", ()) or (),
+        )
 
     async def update_chat_ctx(self, chat_ctx, **kw):
         self.chat_ctx = chat_ctx.copy(tools=self.tools)
@@ -422,7 +431,11 @@ class History:
         exclude_config_update=False,
         tools=None,
     ):
-        names = {t if isinstance(t, str) else t.tool_name for t in tools or []}
+        names = {
+            t if isinstance(t, str) else t.tool_name
+            for t in tools or []
+            if not isinstance(t, MCPToolset)
+        }
 
         def include(i):
             if i.type in ("function_call", "function_call_output"):
@@ -558,6 +571,7 @@ class SessionBase(EventEmitter):
         if previous and hasattr(previous, "on_exit"):
             await previous.on_exit()
             await self.drain()
+        await bind_agent_tools(self.turn, self, agent)
         self.current_agent = agent
         agent.session, agent.chat_ctx = (
             self,
@@ -1820,6 +1834,7 @@ class TextTask(Agent):
         turn = self._turn
         session = turn.session
         parent = session.current_agent
+        await bind_agent_tools(turn, session, self)
         session.current_agent = self
         self.session, self.chat_ctx = (
             session,
@@ -1865,18 +1880,83 @@ class MCPServerHTTP:
     def __init__(
         self,
         url,
-        *,
-        headers=None,
         transport_type=None,
         allowed_tools=None,
-        client_session_timeout_seconds=5,
+        headers=None,
         timeout=5,
+        sse_read_timeout=300,
+        client_session_timeout_seconds=5,
+        *,
+        tool_result_resolver=None,
     ):
+        if tool_result_resolver is not None and ENGINE != "sdk":
+            raise Failure("Custom MCP result resolvers require the SDK engine")
+        self.resolver = tool_result_resolver
+        if transport_type not in (None, "sse", "streamable_http"):
+            raise Failure("Unknown MCP transport")
         self.url = url
-        self.transport = transport_type
+        self.transport = transport_type or (
+            "streamable_http"
+            if urlsplit(url).path.lower().rstrip("/").endswith("/mcp")
+            else "sse"
+        )
         self.headers = headers or {}
-        self.allowed = allowed_tools
+        if allowed_tools is not None and (
+            not isinstance(allowed_tools, (tuple, list))
+            or not all(isinstance(n, str) for n in allowed_tools)
+        ):
+            raise Failure("MCP allowed_tools must be a list of tool names")
+        self.allowed = list(allowed_tools) if allowed_tools is not None else None
         self.timeout = client_session_timeout_seconds or timeout
+        self.connect_timeout = timeout
+        self.read_timeout = sse_read_timeout
+
+
+async def mcp_catalog(page):
+    tools = []
+    seen = set()
+    cursor = None
+    for _ in range(32):
+        result = await page(cursor)
+        batch = result.get("tools")
+        if not isinstance(batch, list) or len(tools) + len(batch) > 512:
+            raise Failure("Invalid or oversized MCP tool catalog", 502)
+        for spec in batch:
+            if (
+                not isinstance(spec, dict)
+                or not isinstance(spec.get("name"), str)
+                or not spec["name"]
+                or not isinstance(spec.get("inputSchema"), dict)
+            ):
+                raise Failure("Invalid MCP tool schema", 502)
+        tools.extend(batch)
+        cursor = result.get("nextCursor")
+        if cursor is None:
+            return tools
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            raise Failure("Invalid MCP pagination cursor", 502)
+        seen.add(cursor)
+    raise Failure("MCP pagination limit exceeded", 502)
+
+
+def mcp_payload(resp, number):
+    if "text/event-stream" not in resp.headers.get("content-type", "").lower():
+        return resp.json()
+    # A Streamable HTTP POST may return a finite SSE response with notifications.
+    matches = []
+    for block in resp.text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        lines = [
+            line[5:].lstrip(" ")
+            for line in block.splitlines()
+            if line.startswith("data:")
+        ]
+        if lines:
+            value = json.loads("\n".join(lines))
+            if isinstance(value, dict) and value.get("id") == number:
+                matches.append(value)
+    if len(matches) != 1:
+        raise ValueError()
+    return matches[0]
 
 
 class MCPToolset:
@@ -1890,14 +1970,28 @@ class MCPToolset:
         # Explicit, credential-free migration from a legacy URL. Never forward
         # authorization headers to a different server.
         override = getattr(turn.env, "LIVETXT_MCP_URL", None)
+        if override:
+            if (
+                not isinstance(server, MCPServerHTTP)
+                or server.headers
+                or urlsplit(server.url).username
+                or urlsplit(server.url).query
+            ):
+                raise Failure("Cannot redirect authenticated or local MCP servers")
+            if getattr(turn, "overridden_mcp", server) is not server:
+                raise Failure("An MCP URL override requires a single server")
+            turn.overridden_mcp = server
+        if not isinstance(server, MCPServerHTTP) and ENGINE != "sdk":
+            raise Failure("This MCP transport needs the SDK engine")
+        if not override and ENGINE == "sdk":
+            catalog, call = await native_mcp(turn, self)
+            return self.bind(turn, catalog, call, decorate, error)
         url = override or server.url
-        if override and server.headers:
-            raise Failure("Cannot redirect authenticated MCP servers")
-        if not override and (
-            server.transport == "sse"
-            or (not server.transport and not url.rstrip("/").endswith("/mcp"))
-        ):
-            raise Failure("MCP requires stateless Streamable HTTP with JSON responses")
+        # Scope changes must diverge even when endpoint and tool names match.
+        if not turn.in_setup():
+            turn.journal.record("mcp.scope", [self.id, url, server.allowed])
+        if not override and server.transport == "sse":
+            raise Failure("Legacy MCP SSE requires the SDK engine")
         headers = {**server.headers, "accept": "application/json, text/event-stream"}
         client = http_adapter(turn).AsyncClient(timeout=server.timeout)
 
@@ -1907,20 +2001,21 @@ class MCPToolset:
                 body["id"] = number
             resp = await client.post(url, headers=headers, json=body)
             if not resp.is_success or "mcp-session-id" in resp.headers:
-                turn.fail(Failure("Expected a stateless MCP HTTP endpoint", 502))
+                turn.mcp_fail(Failure("Expected a stateless MCP HTTP endpoint", 502))
             if number is None:
                 return
             try:
-                payload = resp.json()
+                payload = mcp_payload(resp, number)
                 if (
                     payload["jsonrpc"] != "2.0"
+                    or type(payload["id"]) is not int
                     or payload["id"] != number
                     or not isinstance(payload["result"], dict)
                 ):
                     raise ValueError()
                 return payload["result"]
             except (ValueError, TypeError, KeyError):
-                turn.fail(Failure("Invalid MCP JSON-RPC response", 502))
+                turn.mcp_fail(Failure("Invalid MCP JSON-RPC response", 502))
 
         init = await rpc(
             "initialize",
@@ -1935,27 +2030,68 @@ class MCPToolset:
             raise Failure("Unsupported MCP protocol version")
         headers["mcp-protocol-version"] = init["protocolVersion"]
         await rpc("notifications/initialized", {}, None)
-        catalog = await rpc("tools/list", {}, 2)
-        if catalog.get("nextCursor") or not isinstance(catalog.get("tools"), list):
-            raise Failure("Expected a single MCP tool catalog")
-        next_id = 2
+        next_id = 1
+
+        async def page(cursor):
+            nonlocal next_id
+            next_id += 1
+            return await rpc(
+                "tools/list", {"cursor": cursor} if cursor else {}, next_id
+            )
+
+        async def call(spec, args):
+            nonlocal next_id
+            # A replayed catalog may have been revoked. Every call validates
+            # the current tool before dispatch, including its complete schema.
+            catalog = await mcp_catalog(page)
+            if [t for t in catalog if t["name"] == spec["name"]] != [spec]:
+                turn.mcp_fail(Failure("MCP tool unavailable or schema changed", 409))
+            next_id += 1
+            return await rpc(
+                "tools/call", dict(name=spec["name"], arguments=args), next_id
+            )
+
+        return self.bind(turn, await mcp_catalog(page), call, decorate, error)
+
+    def bind(self, turn, catalog, call, decorate, error):
+        server = self.server
 
         def make_tool(spec):
             name = spec["name"]
-            if self.options.get(name):
-                raise Failure(f"MCP tool {name} requires unsupported execution options")
+            options = dict(self.options.get(name) or {})
+            if options.pop("report_progress", False):
+                raise Failure(f"MCP tool {name} requires nonblocking progress")
+            if ENGINE != "sdk":
+                if options.pop("on_duplicate", "allow") != "allow":
+                    raise Failure("MCP duplicate policies require the SDK engine")
+                options.pop("duplicate_scope", None)
+                if options.get("flags", ToolFlag.NONE) & ToolFlag.CANCELLABLE:
+                    raise Failure("Cancellable MCP tools require the SDK engine")
+            if options.keys() - {"flags", "on_duplicate", "duplicate_scope"}:
+                raise Failure("Unsupported MCP tool options")
 
             async def invoke(raw_arguments: dict):
-                nonlocal next_id
-                next_id += 1
-                result = await rpc(
-                    "tools/call", dict(name=name, arguments=raw_arguments), next_id
-                )
+                if server.allowed is not None and name not in server.allowed:
+                    turn.mcp_fail(Failure("MCP tool no longer allowed", 409))
+                try:
+                    result = await call(spec, raw_arguments)
+                except Failure as exc:
+                    turn.mcp_fail(exc)
+                if server.resolver is not None and not result.get("isError"):
+                    return await resolve_mcp_result(
+                        server.resolver, name, raw_arguments, result
+                    )
                 content = result.get("content")
                 if (
                     result.get("isError")
                     or not content
-                    or any(c.get("type") != "text" for c in content)
+                    or not isinstance(content, list)
+                    or any(
+                        not isinstance(c, dict)
+                        or c.get("type") != "text"
+                        or not isinstance(c.get("text"), str)
+                        for c in content
+                    )
                 ):
                     raise error("MCP invocation failed or returned non-text data")
                 if len(content) == 1:
@@ -1971,6 +2107,7 @@ class MCPToolset:
 
             return decorate(
                 invoke,
+                **options,
                 raw_schema=dict(
                     name=name,
                     description=spec.get("description", ""),
@@ -1980,24 +2117,74 @@ class MCPToolset:
 
         return [
             make_tool(spec)
-            for spec in catalog["tools"]
+            for spec in catalog
             if server.allowed is None or spec["name"] in server.allowed
         ]
 
 
-async def session_tools(turn, tools, decorate, error):
+async def session_tools(turn, tools, decorate, error, *, existing=()):
     result = []
+    tools = list(tools)
+    ids = {t._livetxt_mcp_id for t in existing if hasattr(t, "_livetxt_mcp_id")}
+    for tool in tools:
+        if isinstance(tool, MCPToolset):
+            if not isinstance(tool.id, str) or not tool.id or tool.id in ids:
+                turn.mcp_fail(Failure("Ambiguous or missing MCP toolset ID", 409))
+            ids.add(tool.id)
     if (
         getattr(turn.env, "LIVETXT_MCP_URL", None)
         and sum(isinstance(t, MCPToolset) for t in tools) > 1
     ):
-        raise Failure("An MCP URL override requires a single toolset")
+        turn.mcp_fail(Failure("An MCP URL override requires a single toolset"))
     for tool in tools:
         if isinstance(tool, MCPToolset):
-            result.extend(await tool.resolve(turn, decorate, error))
+            try:
+                resolved = await tool.resolve(turn, decorate, error)
+            except Failure as exc:
+                turn.mcp_fail(exc)
+            for item in resolved:
+                item._livetxt_mcp = True
+                item._livetxt_mcp_id = tool.id
+            result.extend(resolved)
         else:
             result.append(tool)
+    seen = {}
+    for item in [*existing, *result]:
+        name = getattr(item, "tool_name", None) or getattr(
+            getattr(item, "info", None), "name", None
+        )
+        remote = getattr(item, "_livetxt_mcp", False)
+        if name and name in seen and (seen[name] or remote):
+            turn.mcp_fail(Failure(f"Ambiguous MCP tool name: {name}", 409))
+        seen[name] = remote
     return result
+
+
+async def bind_agent_tools(turn, session, agent):
+    if getattr(agent, "_mcp_bound", False):
+        return
+    servers = getattr(agent, "mcp_servers", getattr(session, "mcp_servers", None)) or []
+    if servers or any(isinstance(t, MCPToolset) for t in agent.tools):
+        turn.agent_mcp = True
+    elif not any(
+        getattr(t, "_livetxt_mcp", False) for t in getattr(session, "tools", None) or ()
+    ):
+        return
+    agent.tools = await session_tools(
+        turn,
+        [*agent.tools, *legacy_tools(servers)],
+        function_tool,
+        ToolError,
+        existing=getattr(session, "tools", None) or (),
+    )
+    agent._mcp_bound = True
+
+
+def legacy_tools(servers):
+    return [
+        MCPToolset(id="mcp_" + str(i), mcp_server=s)
+        for i, s in enumerate(servers or ())
+    ]
 
 
 class TextResource:
@@ -2046,6 +2233,12 @@ class Turn:
             and not self.journal.consumed
             and not self.scheduled_depth
         )
+
+    def mcp_fail(self, exc):
+        # An application catching an adapter error cannot turn an ambiguous
+        # external write or a denied tool binding into a successful turn.
+        self.fault = getattr(self, "fault", None) or exc
+        raise self.fault
 
     def fail(self, exc):
         # LiveKit converts tool exceptions into recoverable model outputs.
@@ -2263,6 +2456,9 @@ class Turn:
 
         turn.text_model = TextModel
         llm = NS(
+            mcp=NS(
+                MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP, MCPToolOptions=dict
+            ),
             ToolFlag=ToolFlag,
             function_tool=function_tool,
             ToolError=ToolError,
@@ -2338,7 +2534,9 @@ class Turn:
             FunctionToolsExecutedEvent=Options,
             UserStateChangedEvent=Options,
             TurnHandlingOptions=Options,
-            mcp=NS(MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP),
+            mcp=NS(
+                MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP, MCPToolOptions=dict
+            ),
             MetricsCollectedEvent=Options,
             cli=NS(run_app=lambda server: setattr(turn, "server", server)),
             inference=NS(LLM=TextModel, STT=Options, TTS=Options, TurnDetector=Options),
@@ -2802,6 +3000,8 @@ class Turn:
             await s.drain()
             self.event("closed")
         try:
+            if getattr(self, "agent_mcp", False):
+                raise NeedsReplay("Rebind scoped MCP tools through replay")
             graph = Snapshot(self, s).save()
         except NeedsReplay:
             if REPLAY_RISKS:
