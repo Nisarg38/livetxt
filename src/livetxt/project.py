@@ -97,7 +97,7 @@ class Project:
             self.packages[name] = name
             self.files[name] = name.replace(".", "/") + "/__init__.py"
             return
-        if optional:
+        if optional and name != "urllib.request":
             return
         top = name.split(".")[0]
         if (
@@ -217,6 +217,18 @@ class Project:
         self.sources[name], self.packages[name] = source, package
         tree = ast.parse(source, filename=str(file))
         self.sources[name] = self.bundle_text(file, source, tree)
+        if source != self.sources[name]:
+            tree = ast.parse(self.sources[name], filename=str(file))
+        local_open = {
+            c.name
+            for c in tree.body
+            if isinstance(c, ast.ClassDef)
+            and any(
+                isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and m.name == "open"
+                for m in c.body
+            )
+        }
         if name == "__main__" and package:
             self.include(package, str(file))
         aliases = {}
@@ -314,7 +326,10 @@ class Project:
                         "random.uniform",
                     )
                 ) or resolved in (
+                    "uuid.uuid1",
                     "uuid.uuid4",
+                    "time.monotonic",
+                    "os.urandom",
                     "time.time",
                     "datetime.datetime.now",
                     "datetime.datetime.utcnow",
@@ -335,6 +350,13 @@ class Project:
                     self.warnings.append(
                         f"{where}: review dynamic code or resource {call}"
                     )
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "open"
+                    and isinstance(node.func.value, ast.Call)
+                    and ast.unparse(node.func.value.func) in local_open
+                ):
+                    continue
                 if resolved in (
                     "os.remove",
                     "os.rename",

@@ -33,14 +33,6 @@
       3
     ],
     [
-      "unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
-      2
-    ],
-    [
-      "unsupported dependency aiohttp",
-      2
-    ],
-    [
       "unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
       2
     ],
@@ -49,11 +41,19 @@
       2
     ],
     [
+      "unsupported text operation ctx.room.local_participant.register_rpc_method",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
+      2
+    ],
+    [
       "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
       2
     ],
     [
-      "unsupported text operation ctx.room.local_participant.register_rpc_method",
+      "unsupported dependency aiohttp",
       2
     ]
   ],
@@ -75,7 +75,9 @@
         "agent.py:106: unsupported text operation tavus.AvatarSession"
       ],
       "warnings": [
-        "actions.py:11: unrecorded I/O dependency aiohttp"
+        "actions.py:11: unrecorded I/O dependency aiohttp",
+        "actions.py:91: unrecorded nondeterminism time.monotonic",
+        "actions.py:127: unrecorded nondeterminism time.monotonic"
       ],
       "sdk_errors": [
         "hold_music.py:102: unsupported text operation rtc.AudioFrame",
@@ -83,12 +85,16 @@
         "agent.py:165: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession",
-        "actions.py:11: unrecorded I/O dependency aiohttp"
+        "actions.py:11: unrecorded I/O dependency aiohttp",
+        "actions.py:91: unrecorded nondeterminism time.monotonic",
+        "actions.py:127: unrecorded nondeterminism time.monotonic"
       ],
       "sdk_warnings": [
         "actions.py:11: install external dependency aiohttp on server",
         "hold_music.py:5: install external dependency numpy on server",
-        "actions.py:11: unrecorded I/O dependency aiohttp"
+        "actions.py:11: unrecorded I/O dependency aiohttp",
+        "actions.py:91: unrecorded nondeterminism time.monotonic",
+        "actions.py:127: unrecorded nondeterminism time.monotonic"
       ]
     },
     "avatar/inference_agent.py": {
@@ -162,13 +168,10 @@
     },
     "expressive_agent/agent.py": {
       "errors": [],
-      "warnings": [
-        "agent.py:22: review dynamic code or resource (Path(__file__).parent / 'prompt.md').read_text"
-      ],
+      "warnings": [],
       "sdk_errors": [],
       "sdk_warnings": [
-        "protocol.py:27: install external dependency pydantic on server",
-        "agent.py:22: review dynamic code or resource (Path(__file__).parent / 'prompt.md').read_text"
+        "protocol.py:27: install external dependency pydantic on server"
       ]
     },
     "frontdesk/agent.py": {
@@ -222,7 +225,6 @@
     "healthcare/agent.py": {
       "errors": [
         "agent.py:25: unsupported portable import livekit.agents.beta.Instructions. Check the SDK engine on CPython.",
-        "agent.py:26: unsupported portable import livekit.agents.beta.tools.EndCallTool. Check the SDK engine on CPython.",
         "agent.py:27: unsupported SDK symbol TaskGroup",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetCreditCardTask. Check the SDK engine on CPython.",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetDOBTask. Check the SDK engine on CPython.",

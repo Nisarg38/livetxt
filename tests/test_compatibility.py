@@ -30,6 +30,15 @@ class Data(BaseModel):
     user: UUID
     category: Kind
     values: set[int]
+    setup_count: int = 0
+
+class Tracker(Agent):
+    async def on_user_turn_completed(self, turn_ctx, new_message):
+        data = self.session.userdata
+        assert data.setup_count == 1
+        assert data.category is Kind.FIRST and data.user.int == 42
+        assert data.timestamp == datetime(2026,1,1,tzinfo=timezone.utc)
+        data.values.add(len(data.values) + 1)
 
 app=AgentServer()
 def setup(proc):
@@ -40,11 +49,11 @@ app.setup_fnc=setup
 async def entry(ctx):
     data=Data(timestamp=datetime(2026,1,1,tzinfo=timezone.utc), user=UUID(int=42),category=ctx.proc.userdata["stage"], values={1})
     session=AgentSession(userdata=data)
-    await session.start(agent=Agent(instructions="Test"))
+    await session.start(agent=Tracker(instructions="Test"))
     assert session.userdata.category is Kind.FIRST
     assert session.userdata.user.int==42
     assert session.userdata.timestamp==data.timestamp
-    session.userdata.values.add(len(session.userdata.values)+1)
+    session.userdata.setup_count += 1
 
 cli.run_app(app)
 """,

@@ -105,6 +105,17 @@ class RawFunctionTool(FunctionTool):
     raw = True
 
 
+def parse_call(name, arguments):
+    if not isinstance(name, str) or not name:
+        raise Failure("Invalid provider tool name", 502)
+    try:
+        args = json.loads(arguments or "{}")
+        encode(args)
+    except (TypeError, ValueError):
+        args = None
+    return dict(name=name, args=args)
+
+
 class DefaultModel:
     def __init__(self, agent, chat_ctx, tools, tool_choice=None):
         self.tool_choice = tool_choice
@@ -131,10 +142,11 @@ class DefaultModel:
         else:
             delta.tool_calls = [
                 Options(
-                    name=frame["name"],
-                    arguments=encode(frame["args"]),
-                    call_id=turn.call_id(),
+                    name=call["name"],
+                    arguments=encode(call["args"]),
+                    call_id=turn.call_id() + str(index),
                 )
+                for index, call in enumerate(frame.get("calls", [frame]))
             ]
         yield Options(id=turn.call_id(), delta=delta)
 
@@ -188,7 +200,16 @@ class EndCallTool:
     tool_name = "end_call"
     description = "Request end of conversation"
 
-    def __init__(self, *, extra_description="", delete_room=False):
+    def __init__(
+        self,
+        *,
+        extra_description="",
+        delete_room=True,
+        end_instructions=None,
+        ignore_on_enter=False,
+        on_tool_called=None,
+        on_tool_completed=None,
+    ):
         self.extra_description = extra_description
         self.delete_room = delete_room
         if extra_description:
@@ -213,6 +234,10 @@ class Failure(Exception):
     def __init__(self, message, status=422):
         self.status = status
         super().__init__(message)
+
+
+class HTTPToolFailure(Failure):
+    """A tool may handle an upstream status without losing the current turn."""
 
 
 class StopResponse(Exception):
@@ -250,14 +275,40 @@ class Message(Options):
 
     @property
     def text_content(self):
-        return "".join(self.content)
+        return "\n".join(x for x in self.content if isinstance(x, str))
 
 
 class History:
     def __init__(self, items=None):
         self.items = items or []
 
+    def get_by_id(self, item_id):
+        return next(
+            (item for item in self.items if getattr(item, "id", None) == item_id), None
+        )
+
+    def truncate(self, *, max_items):
+        if max_items < 0:
+            raise ValueError("max_items must be non-negative")
+        if len(self.items) <= max_items:
+            return self
+        lead = []
+        for item in self.items[:2]:
+            if getattr(item, "role", None) not in ("system", "developer"):
+                break
+            lead.append(item)
+        tail = self.items[len(lead) :][-max_items:] if max_items else []
+        while tail and tail[0].type in ("function_call", "function_call_output"):
+            tail.pop(0)
+        self.items[:] = lead + tail
+        return self
+
     def add_message(self, **kw):
+        if "id" not in kw:
+            index = len(self.items)
+            while self.get_by_id(f"msg_{index}") is not None:
+                index += 1
+            kw["id"] = f"msg_{index}"
         item = Message(**kw)
         self.items.append(item)
         return item
@@ -376,21 +427,30 @@ class SessionBase(EventEmitter):
         turn.session = self
         self.participant = await turn.ctx.wait_for_participant()
         if turn.previous:
-            old = turn.previous
-            turn.ctx.room.local_participant.attributes.update(
-                old["snapshot"]["attributes"]
-            )
-            self.history = History.from_dict(old["history"])
-            agent, self.userdata = Snapshot(turn, self).restore(old["snapshot"], agent)
-            agent.chat_ctx = History.from_dict(
-                old.get("active_history", old["history"])
-            )
-            await self.activate(agent, resume=True)
+            # Finish setup on disposable data. Apply the committed graph only
+            # after the entrypoint returns, including its post-start assignments.
+            self.entry_agent = self.current_agent = agent
+            agent.session = self
+            if getattr(agent, "chat_ctx", None) is None:
+                agent.chat_ctx = History()
         else:
             if getattr(agent, "chat_ctx", None) is not None:
                 self.history = agent.chat_ctx.copy()
             await self.activate(agent)
         turn.post_start = True
+
+    async def restore_entry(self):
+        turn = self.turn
+        agent = self.entry_agent
+        del self.entry_agent
+        old = turn.previous
+        turn.ctx.room.local_participant.attributes.clear()
+        turn.ctx.room.local_participant.attributes.update(old["snapshot"]["attributes"])
+        self.history = History.from_dict(old["history"])
+        agent, self.userdata = Snapshot(turn, self).restore(old["snapshot"], agent)
+        agent.chat_ctx = History.from_dict(old.get("active_history", old["history"]))
+        self.current_agent = None
+        await self.activate(agent, resume=True)
 
     async def activate(self, agent, resume=False):
         previous = getattr(self, "current_agent", None)
@@ -412,6 +472,9 @@ class SessionBase(EventEmitter):
             await self.drain()
 
     def update_agent(self, agent):
+        if getattr(self, "in_tool", False):
+            self.next_agent = agent
+            return Handle(lambda: resolve(None))
         return self.schedule(lambda: self.activate(agent))
 
     def schedule(self, work):
@@ -438,26 +501,55 @@ class SessionBase(EventEmitter):
             self.current_agent.chat_ctx.items.append(item)
         await self.emit("conversation_item_added", item=item)
 
-    async def send(self, text, add=True):
+    async def send(self, text, add=True, *, mixed=False):
+        if hasattr(text, "__aiter__"):
+            text = "".join([part async for part in text])
         if not isinstance(text, str):
             raise Failure("Only text output supported")
         if add:
-            await self.append(Message("assistant", text))
+            msg = Message("assistant", text)
+            if mixed:
+                msg.mixed = True
+            await self.append(msg)
         self.turn.event("message", text=text)
 
     def say(self, text, *, add_to_chat_ctx=True, **kw):
         return self.schedule(lambda: self.send(text, add_to_chat_ctx))
 
     def generate_reply(self, *, instructions=None, user_input=None, **kw):
-        return self.schedule(lambda: self.reply(user_input, instructions))
+        return self.schedule(
+            lambda: self.reply(
+                user_input,
+                instructions,
+                tool_choice=kw.get("tool_choice"),
+                chat_ctx=kw.get("chat_ctx"),
+            )
+        )
 
-    async def reply(self, text=None, instructions=None, *, budget=None):
-        transient = None
+    async def reply(self, *args, **kwargs):
+        await self._reply(*args, **kwargs)
+        if hasattr(self, "next_agent") and not getattr(self, "in_tool", False):
+            target = self.next_agent
+            del self.next_agent
+            await self.activate(target)
+
+    async def _reply(
+        self,
+        text=None,
+        instructions=None,
+        *,
+        budget=None,
+        incoming=False,
+        chat_ctx=None,
+        tool_choice=None,
+    ):
+        transient = chat_ctx.copy() if chat_ctx is not None else None
+        cursor = len(self.history.items)
         if budget is None:
             budget = self.max_tool_steps
         if text is not None:
-            msg = Message("user", text)
-            if hasattr(self.current_agent, "on_user_turn_completed"):
+            msg = text if isinstance(text, Message) else Message("user", text)
+            if incoming and hasattr(self.current_agent, "on_user_turn_completed"):
                 try:
                     ctx = self.current_agent.chat_ctx.copy()
                     await self.current_agent.on_user_turn_completed(ctx, msg)
@@ -477,7 +569,11 @@ class SessionBase(EventEmitter):
                 transient.items.extend(self.history.items[cursor:])
                 cursor = len(self.history.items)
             tools = {t.tool_name: t for t in agent.tools}
-            choice = "none" if step == budget else "auto"
+            choice = (
+                "none"
+                if step == budget
+                else ((tool_choice or "auto") if step == 0 else "auto")
+            )
             resp = None
             if hasattr(agent, "llm_node"):
                 context = (transient or agent.chat_ctx).copy()
@@ -511,11 +607,20 @@ class SessionBase(EventEmitter):
                     self.turn.event("delta", text=frame)
                 await self.send(frame)
                 return
-            if step == budget:
+            if choice == "none":
                 raise Failure("Model ignored tool_choice=none", 502)
-            if await self.invoke(frame, tools) or (
-                isinstance(agent, TextTask) and agent.done()
-            ):
+            calls = frame.get("calls", [frame])
+            if not isinstance(calls, list) or not calls or len(calls) > 16:
+                raise Failure("Invalid tool batch", 502)
+            stop = True
+            for call in calls:
+                if not await self.invoke(call, tools):
+                    stop = False
+                if agent is not self.current_agent or getattr(
+                    self, "abort_generation", False
+                ):
+                    return
+            if stop:
                 return
             await self.drain()
         raise Failure("No reply")
@@ -526,7 +631,7 @@ class SessionBase(EventEmitter):
         tool = tools[name]
         params = inspect.signature(tool, eval_str=True).parameters
         injected = {k for k, p in params.items() if is_context(p)}
-        if injected.intersection(args):
+        if not getattr(tool, "raw_schema", None) and injected.intersection(args):
             raise Failure("Cannot inject RunContext")
         if getattr(tool, "raw_schema", None):
             supplied = {"raw_arguments": args}
@@ -574,7 +679,12 @@ class SessionBase(EventEmitter):
         try:
             if problem:
                 raise ToolError(problem)
-            result = await resolve(tool(**bound))
+            previous = getattr(self, "in_tool", False)
+            self.in_tool = True
+            try:
+                result = await resolve(tool(**bound))
+            finally:
+                self.in_tool = previous
             if (
                 isinstance(result, tuple)
                 and len(result) == 2
@@ -593,6 +703,8 @@ class SessionBase(EventEmitter):
         except StopResponse:
             result = None
         except ToolError as exc:
+            result, error = str(exc), True
+        except HTTPToolFailure as exc:
             result, error = str(exc), True
         except Failure:
             raise
@@ -663,7 +775,7 @@ def arg_schema(t):
             "additionalProperties": arg_schema(args[1]) if args else {},
         }
     if origin is list:
-        return {"type": "array", "items": arg_schema(args[0])}
+        return {"type": "array", "items": arg_schema(args[0]) if args else {}}
     if is_dataclass(t):
         hints = typing.get_type_hints(t, include_extras=True)
         params = inspect.signature(t).parameters
@@ -720,7 +832,7 @@ def coerce(t, value):
             else value
         )
     elif origin is list and isinstance(value, list):
-        return [coerce(args[0], a) for a in value]
+        return [coerce(args[0], a) for a in value] if args else value
     elif is_dataclass(t) and isinstance(value, dict):
         hints = typing.get_type_hints(t, include_extras=True)
         try:
@@ -931,9 +1043,13 @@ class Snapshot:
                         and any(
                             word in k.lower()
                             and not (
-                                word == "authorization"
-                                and k.lower()
-                                in ("authorization_status", "prior_authorization")
+                                (
+                                    word in ("password", "authorization")
+                                    and k.lower().endswith(
+                                        ("_status", "_requested", "_enabled")
+                                    )
+                                )
+                                or k.lower() == "prior_authorization"
                             )
                             for word in (
                                 "api_key",
@@ -1061,7 +1177,7 @@ async def unsupported_room_delete(*args, **kwargs):
 def http_adapter(turn):
     """A request-scoped HTTPX subset. Replayed responses never call fetch."""
 
-    class HTTPStatusError(Failure):
+    class HTTPStatusError(HTTPToolFailure):
         def __init__(self, response):
             super().__init__(f"HTTP tool returned {response.status_code}", 502)
             self.response = response
@@ -1096,6 +1212,10 @@ def http_adapter(turn):
                 raise HTTPStatusError(self)
             return self
 
+    class Timeout:
+        def __init__(self, timeout=30, *, read=..., connect=..., write=..., pool=...):
+            self.limit = timeout if read is ... else read
+
     class AsyncClient:
         def __init__(
             self, *, base_url="", headers=None, timeout=30, follow_redirects=False
@@ -1120,6 +1240,7 @@ def http_adapter(turn):
             url,
             *,
             json=None,
+            data=None,
             headers=None,
             params=None,
             content=None,
@@ -1138,6 +1259,11 @@ def http_adapter(turn):
                 raise Failure("Expected HTTP(S) tool URL")
             h = {k.lower(): v for k, v in {**self.headers, **(headers or {})}.items()}
             body = content
+            if data is not None:
+                if body is not None or json is not None:
+                    raise Failure("Ambiguous HTTP body")
+                body = urlencode(data, doseq=True)
+                h.setdefault("content-type", "application/x-www-form-urlencoded")
             if json is not None:
                 if content is not None:
                     raise Failure("Ambiguous HTTP body")
@@ -1185,6 +1311,8 @@ def http_adapter(turn):
             import asyncio
 
             limit = self.timeout if timeout is ... else timeout
+            if isinstance(limit, Timeout):
+                limit = limit.limit
             if limit is not None and (type(limit) not in (int, float) or limit <= 0):
                 raise Failure("Expected positive HTTP timeout or None")
             try:
@@ -1245,7 +1373,12 @@ def http_adapter(turn):
         async def delete(self, url, **kwargs):
             return await self.request("DELETE", url, **kwargs)
 
-    return NS(AsyncClient=AsyncClient, Response=Reply, HTTPStatusError=HTTPStatusError)
+    return NS(
+        Timeout=Timeout,
+        AsyncClient=AsyncClient,
+        Response=Reply,
+        HTTPStatusError=HTTPStatusError,
+    )
 
 
 class Waiting(BaseException):
@@ -1420,7 +1553,7 @@ class Turn:
                 yield resp
 
         content = ""
-        call = None
+        calls = []
         async for part in chunks():
             if isinstance(part, str):
                 text = part
@@ -1430,15 +1563,13 @@ class Turn:
                     continue
                 text = getattr(delta, "content", None) or ""
                 for tool in getattr(delta, "tool_calls", []):
-                    if call:
-                        raise Failure("Parallel tool calls unsupported")
-                    call = dict(name=tool.name, args=json.loads(tool.arguments))
+                    calls.append(parse_call(tool.name, tool.arguments))
             if text:
                 self.event("delta", text=text)
                 content += text
-        if call and content:
-            await self.session.send(content)
-        return call or content
+        if calls and content:
+            await self.session.send(content, mixed=True)
+        return {"calls": calls} if calls else content
 
     async def infer(self, agent, tools, instructions, context=None, tool_choice=None):
         signature = [
@@ -1455,7 +1586,7 @@ class Turn:
         )
         frame = self.journal.record("model", signature, frame)
         if isinstance(frame, dict) and frame.get("content"):
-            await self.session.send(frame["content"])
+            await self.session.send(frame["content"], mixed=True)
         return frame
 
     async def _infer(self, agent, tools, instructions, context=None, tool_choice=None):
@@ -1467,6 +1598,8 @@ class Turn:
         key = getattr(self.env, "OPENAI_API_KEY", None)
         model = getattr(self.env, "LIVETXT_MODEL", None)
         configured = getattr(agent, "llm", self.session.llm)
+        if isinstance(configured, str):
+            configured = self.text_model(model=configured)
         if isinstance(configured, Realtime):
             raise Failure("Realtime model requires a text adapter", 422)
         if not model and isinstance(configured, OpenAI):
@@ -1501,17 +1634,21 @@ class Turn:
         messages = (
             [] if context else [{"role": "system", "content": agent.instructions}]
         )
-        if instructions:
-            messages.append({"role": "system", "content": instructions})
+
         items = (context or agent.chat_ctx).items
         outputs = {i.call_id: i for i in items if i.type == "function_call_output"}
+        mixed = False
         for item in items:
             if item.type == "message":
                 messages.append(dict(role=item.role, content=item.text_content))
+                mixed = getattr(item, "mixed", False)
             elif item.type == "function_call" and item.call_id in outputs:
+                content = messages.pop()["content"] if mixed else None
+                mixed = False
                 messages.append(
                     dict(
                         role="assistant",
+                        **({"content": content} if content else {}),
                         tool_calls=[
                             dict(
                                 type="function",
@@ -1525,6 +1662,8 @@ class Turn:
                 messages.append(
                     dict(role="tool", tool_call_id=item.call_id, content=item.output)
                 )
+        if instructions:
+            messages.append({"role": "system", "content": instructions})
         payload = dict(model=model, messages=messages)
         if custom and urlsplit(base).hostname in ("127.0.0.1", "localhost", "::1"):
             payload["temperature"] = 0
@@ -1532,8 +1671,8 @@ class Turn:
             payload.update(
                 tools=[schema(t) for t in tools.values()], parallel_tool_calls=False
             )
-            if tool_choice == "none":
-                payload["tool_choice"] = "none"
+            if tool_choice and tool_choice != "auto":
+                payload["tool_choice"] = tool_choice
         response = await fetch(
             url,
             method="POST",
@@ -1551,15 +1690,11 @@ class Turn:
                 raise Failure("Incomplete provider response", 502)
             message = choice["message"]
             if message.get("tool_calls"):
-                if len(message["tool_calls"]) != 1:
-                    raise Failure("Parallel tool calls unsupported")
-                call = message["tool_calls"][0]["function"]
-                args = json.loads(call["arguments"])
-                if not isinstance(args, dict) or not isinstance(call["name"], str):
-                    raise ValueError()
-                return dict(
-                    name=call["name"], args=args, content=message.get("content")
-                )
+                calls = [
+                    parse_call(item["function"]["name"], item["function"]["arguments"])
+                    for item in message["tool_calls"]
+                ]
+                return dict(calls=calls, content=message.get("content"))
             if (
                 not isinstance(message["content"], str)
                 or not message["content"].strip()
@@ -1603,6 +1738,9 @@ class Turn:
             ToolError=ToolError,
             ChatContext=History,
             ChatMessage=Message,
+            FunctionCall=Options,
+            FunctionCallOutput=Options,
+            ChatRole=typing.Literal["system", "developer", "user", "assistant"],
             ChatChunk=Options,
             ChoiceDelta=Options,
             FunctionToolCall=Options,
@@ -1638,6 +1776,7 @@ class Turn:
             RoomInputOptions=Options,
             RoomOutputOptions=Options,
             voice=NS(
+                ModelSettings=Options,
                 RunContext=RunContext,
                 UserStateChangedEvent=Options,
                 MetricsCollectedEvent=Options,
@@ -1664,7 +1803,10 @@ class Turn:
             text_transforms=NS(replace=Options),
             metrics=NS(UsageCollector=UsageCollector),
             llm=llm,
-            beta=NS(EndCallTool=EndCallTool),
+            beta=NS(EndCallTool=EndCallTool, tools=NS(EndCallTool=EndCallTool)),
+            SpeechCreatedEvent=Options,
+            CloseEvent=Options,
+            ErrorEvent=Options,
             function_tool=function_tool,
             get_job_context=lambda: turn.ctx,
             AutoSubscribe=NS(AUDIO_ONLY="audio"),
@@ -1845,6 +1987,15 @@ class Turn:
             return obj
 
         def execute(name):
+            # A package initializer can import the entrypoint as pkg.worker.
+            # Both import paths must share its classes and registration.
+            if name != "__main__" and FILES[name] == FILES["__main__"]:
+                module = execute("__main__")
+                self.modules[name] = module
+                parent, _, attr = name.rpartition(".")
+                if parent:
+                    setattr(self.modules[parent], attr, module)
+                return module
             if name in self.modules:
                 return self.modules[name]
             parent, _, attr = name.rpartition(".")
@@ -1901,7 +2052,7 @@ class Turn:
         if journal.consumed or not journal.request["input"]:
             return False
         journal.consumed = True
-        await self.session.reply(journal.request["input"])
+        await self.session.reply(journal.request["input"], incoming=True)
         await self.session.drain()
         return True
 
@@ -1946,6 +2097,8 @@ class Turn:
 
         async def set_attributes(attributes):
             room.local_participant.attributes.update(attributes)
+            if self.previous and self.booting:
+                return
             self.event(
                 "participant_attributes", attributes=dict(attributes), virtual=True
             )
@@ -1985,6 +2138,8 @@ class Turn:
         if ENGINE == "sdk":
             return await sdk_finish(self)
         s = self.session
+        if self.previous:
+            await s.restore_entry()
         await s.drain()
         while True:
             await self.consume()
@@ -2039,7 +2194,7 @@ def normalize(data, route):
                 data[key] = data.pop(alias)
         if not isinstance(data.get("from"), str) or not data["from"].strip():
             raise Failure("Sender required")
-        if not data.get("to"):
+        if not isinstance(data.get("to"), str) or not data["to"].strip():
             raise Failure("Recipient required")
         data.setdefault("conversation", digest([data.get("from"), data["to"]]))
     else:
@@ -2054,7 +2209,11 @@ def normalize(data, route):
     data.setdefault("to", "")
     data.setdefault("from", data.get("conversation"))
     for key in ("conversation", "from", "id"):
-        if not isinstance(data.get(key), str) or not 0 < len(data[key]) <= 256:
+        if (
+            not isinstance(data.get(key), str)
+            or not data[key].strip()
+            or len(data[key]) > 256
+        ):
             raise Failure("Missing or invalid " + key)
     if not isinstance(data.get("input"), str) or len(data["input"]) > 16384:
         raise Failure("Expected input string up to 16384 characters")
@@ -2062,7 +2221,20 @@ def normalize(data, route):
         raise Failure("Conflicting cancel and end")
     if data.get("transfer"):
         raise Failure("Voice transfers unavailable. Route externally.", 409)
-    return data
+    fields = {
+        "conversation",
+        "channel",
+        "from",
+        "to",
+        "input",
+        "id",
+        "metadata",
+        "state",
+        "cancel",
+        "end",
+        "model_frames",
+    }
+    return {k: v for k, v in data.items() if k in fields}
 
 
 def sign(key, payload):

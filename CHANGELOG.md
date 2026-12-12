@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Restore committed userdata after entrypoint setup. Delay tool-requested agent changes until the current reply finishes and keep task follow-up replies.
+- Honor explicit generation context and tool choice, handle multiple tool calls in order and recover from malformed arguments or tool HTTP status errors.
+- Support streamed text in speech handles, package entrypoint re-exports, form requests, additional chat context operations and SDK import paths.
+- Reject blank channel addresses and identifiers, omit unrelated webhook fields from replay and block end-call attempts through both SDK import paths.
+
 - Deliver unawaited SDK greetings and moderation speech within the originating turn. Keep retrieval edits scoped to one generation and return nested task dialogue to its parent.
 - Resolve forward-referenced dataclasses in the application module, including imported schemas.
 - Recover from tool exceptions, report SDK provider failures as upstream errors and stop generating after immediate shutdown.

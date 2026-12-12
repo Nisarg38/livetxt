@@ -26,13 +26,17 @@ Use `on_user_turn_completed(turn_ctx, new_message)` to inject retrieval results 
 
 The SDK adapter waits for unawaited greeting and moderation speech before sending the response. Calling `shutdown(drain=False)` interrupts queued speech and prevents further model output. Constructing an `EndCallTool` with voice options is supported. Invoking it returns a conflict because no call exists.
 
+An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx` and a first-generation `tool_choice`. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
+
 ### Tool recovery
 
 On the portable engine an unknown tool or invalid arguments produce an error result for the model. A Python tool exception or an unsupported result also produces an error event with a generic message. Intentional `ToolError` messages are visible to the model. The model can correct the call. Runtime failures such as a replay conflict or denied voice operation still fail the request. After a handoff or when the tool budget runs out, LiveTxt requests a text reply with `tool_choice="none"`. Simulations need a final text frame for that reply. If the model asks for another tool at that point, the portable engine returns HTTP 502 without executing that extra tool. Previously completed external writes still require idempotency.
 
+The portable engine asks the provider to disable parallel calls. If the model nevertheless returns several calls, LiveTxt accepts up to 16 in one batch and invokes them sequentially. A handoff or immediate shutdown stops the remaining calls. Each tool can have external effects. A batch has no transaction or rollback. Empty argument strings are interpreted as `{}`. Malformed argument JSON produces a recoverable error without invoking the target.
+
 ### State restoration
 
-The portable engine first tries to sign a snapshot of the reachable application objects. It stores module-qualified agent classes, tool bindings by module and symbol or agent method, loaded modules, instance attributes, dataclasses and shared references. It reconstructs stored agents without calling their constructors. The entrypoint itself still runs on every request, including any constructors it calls. Keep setup repeatable.
+The portable engine first tries to sign a snapshot of the reachable application objects. It stores module-qualified agent classes, tool bindings by module and symbol or agent method, loaded modules, instance attributes, dataclasses and shared references. It reconstructs stored agents without calling their constructors. The entrypoint itself still runs on every request, including any constructors it calls. On snapshot resume, the portable engine applies the committed graph after the entrypoint returns. Setup defaults written after `start()` cannot replace the saved userdata. Keep setup repeatable because external effects outside the recorded adapters can still run again.
 
 When an AgentTask needs input or the graph cannot encode a value, the portable engine can switch to bounded replay and later return to snapshots. The SDK engine always replays. Both paths can re-execute application code. Review [effect boundaries](stateless.md#effect-boundaries-and-failure-modes) before using real integrations. The public `state.userdata` view is included when JSON-compatible. Keep the full signed state private on your server. It may include instructions, private fields, HTTP responses and tool results. Old alpha states are incompatible with this revision.
 
@@ -90,7 +94,7 @@ POST JSON to these paths. In release send `Authorization: Bearer <LIVETXT_TOKEN>
 | `/v1/webhook` | Generic trusted JSON event with the run fields, separate identity. |
 | `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Both sender and recipient are required. Conversation defaults to a hash of the address pair. A form value of `transfer=false` skips transfer. Encode form state and metadata as JSON and use lowercase true or false for flags. |
 
-Channel endpoints adapt inbound data. The upstream server must verify provider signatures, authenticate users, normalize addresses, persist state and dispatch replies. No provider-specific webhook challenge, TwiML, outbound SMS, WhatsApp send or voice transfer is implemented. Phone attributes are virtual. No call SID is fabricated.
+Channel endpoints adapt inbound data. Whitespace-only sender, recipient, conversation and request identifiers are rejected on messaging routes. Only normalized protocol fields enter the replay journal. Pass application-specific information through `metadata`. The upstream server must verify provider signatures, authenticate users, normalize addresses, persist state and dispatch replies. No provider-specific webhook challenge, TwiML, outbound SMS, WhatsApp send or voice transfer is implemented. Phone attributes are virtual. No call SID is fabricated.
 
 Successful responses contain `events`, ordered `messages`, `duplicate` and signed `state`. HTTP 409 indicates conflicting identity, request ID, versioned source, closed conversation or blocked voice operation. Invalid requests can return 400, 413 or 422. Provider errors can return 502 or 503. A failed turn returns no new state. Dev errors can expose application text. Treat state, logs and tool events as sensitive.
 

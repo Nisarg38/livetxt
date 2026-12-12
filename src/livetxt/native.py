@@ -306,13 +306,26 @@ def sdk_modules(turn):
                 raise turn.fault
 
         def say(self, text, **kwargs):
+            pieces = []
+            if isinstance(text, str):
+                pieces.append(text)
+            elif hasattr(text, "__aiter__") and not kwargs.get("add_to_chat_ctx", True):
+
+                async def capture(source):
+                    async for part in source:
+                        pieces.append(part)
+                        yield part
+
+                text = capture(text)
             handle = super().say(text, **kwargs)
             self._text_handles.append(handle)
-            if not kwargs.get("add_to_chat_ctx", True) and isinstance(text, str):
+            if not kwargs.get("add_to_chat_ctx", True):
 
                 def delivered(done):
                     if not done.interrupted:
-                        self._ephemeral.append((len(self.history.items), text))
+                        self._ephemeral.append(
+                            (len(self.history.items), "".join(pieces))
+                        )
 
                 handle.add_done_callback(delivered)
             return handle
@@ -383,7 +396,15 @@ def sdk_modules(turn):
 
     interface = proxy(
         agents,
-        beta=proxy(beta, EndCallTool=text_end_call),
+        beta=proxy(
+            beta,
+            EndCallTool=text_end_call,
+            tools=proxy(
+                beta.tools,
+                EndCallTool=text_end_call,
+                end_call=proxy(beta.tools.end_call, EndCallTool=text_end_call),
+            ),
+        ),
         Agent=Agent,
         AgentSession=Session,
         AgentTask=Task,
