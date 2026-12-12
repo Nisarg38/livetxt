@@ -139,7 +139,12 @@ class Project:
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "read_text"
                 and not node.args
-                and not node.keywords
+                and all(
+                    k.arg == "encoding"
+                    and isinstance(k.value, ast.Constant)
+                    and k.value.value in ("utf-8", "utf8", "UTF-8")
+                    for k in node.keywords
+                )
             ):
                 continue
             path = node.func.value
@@ -213,7 +218,7 @@ class Project:
                 except ImportError as e:
                     self.errors.append(f"{where}: {e}")
                     continue
-                if module == "livekit.agents":
+                if module in ("livekit.agents", "livekit.agents.beta.workflows"):
                     for a in node.names:
                         if a.name in (
                             "TaskGroup",
@@ -222,6 +227,10 @@ class Project:
                             self.errors.append(
                                 f"{where}: unsupported SDK symbol {a.name}"
                             )
+                if module == "asyncio" and any(
+                    a.name in ("create_task", "gather") for a in node.names
+                ):
+                    self.replay_risks.append(f"{where}: unrecorded asyncio task")
                 self.include(module, where)
                 for a in node.names:
                     self.check_import(where, module + "." + a.name)
@@ -258,6 +267,19 @@ class Project:
                         and not literal.value.startswith(".")
                     ):
                         self.include(literal.value, where)
+                if (
+                    call.startswith(("random.", "secrets."))
+                    and call
+                    not in (
+                        "random.randint",
+                        "random.random",
+                        "random.randrange",
+                        "random.uniform",
+                    )
+                ) or call in ("uuid.uuid4", "time.time"):
+                    self.replay_risks.append(
+                        f"{where}: unrecorded nondeterminism {call}"
+                    )
                 if call.split(".")[-1] == "function_tool":
                     self.warnings.append(f"{where}: runtime tool registration")
                 if call in (
@@ -279,6 +301,7 @@ class Project:
                     "asyncio.gather",
                 ) or call.endswith(
                     (
+                        ".open",
                         ".write_text",
                         ".write_bytes",
                         ".unlink",
@@ -287,6 +310,13 @@ class Project:
                     )
                 ):
                     self.replay_risks.append(f"{where}: unrecorded operation {call}")
+                if any(
+                    k.arg == "ivr_detection"
+                    and isinstance(k.value, ast.Constant)
+                    and k.value.value is True
+                    for k in node.keywords
+                ):
+                    self.errors.append(f"{where}: IVR and DTMF require a live call")
                 if call.endswith(("RealtimeModel", "delete_room")):
                     self.warnings.append(
                         f"{where}: {call} cannot execute as a voice operation"
@@ -299,6 +329,14 @@ class Project:
                     "BrowserSession",
                     "AudioResampler",
                     "DuplexSession",
+                    "DuplexModel",
+                    "MCPServerHTTP",
+                    "MCPServerStdio",
+                    "publish_dtmf",
+                    "create_sip_participant",
+                    "get_session_stats",
+                    "register_rpc_method",
+                    "LiveKitAPI",
                     "AMD",
                 }:
                     self.errors.append(f"{where}: unsupported text operation {call}")

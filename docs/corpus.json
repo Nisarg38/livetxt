@@ -4,7 +4,7 @@
   "counts": {
     "python_files": 83,
     "entrypoints": 29,
-    "sdk_compiled": 11,
+    "sdk_compiled": 7,
     "compiled": 2
   },
   "frequent_errors": [
@@ -49,11 +49,11 @@
       2
     ],
     [
-      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+      "unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
       2
     ],
     [
-      "unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
+      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
       2
     ]
   ],
@@ -71,6 +71,7 @@
         "agent.py:28: unsupported portable import livekit.plugins.tavus. Check the SDK engine on CPython.",
         "agent.py:29: unsupported portable import livekit.rtc.RpcError. Check the SDK engine on CPython.",
         "agent.py:29: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+        "agent.py:165: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession"
       ],
@@ -80,6 +81,7 @@
       "sdk_errors": [
         "hold_music.py:102: unsupported text operation rtc.AudioFrame",
         "agent.py:13: unsupported SDK symbol BackgroundAudioPlayer",
+        "agent.py:165: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession",
         "actions.py:11: unrecorded I/O dependency aiohttp"
@@ -137,12 +139,14 @@
         "agent.py:38: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython."
       ],
       "warnings": [
+        "order.py:17: unrecorded nondeterminism secrets.choice",
         "agent.py:551: unrecorded operation asyncio.create_task",
         "agent.py:537: unrecorded operation asyncio.gather",
         "agent.py:575: unrecorded operation asyncio.create_task"
       ],
       "sdk_errors": [
         "agent.py:24: unsupported SDK symbol BackgroundAudioPlayer",
+        "order.py:17: unrecorded nondeterminism secrets.choice",
         "agent.py:551: unrecorded operation asyncio.create_task",
         "agent.py:537: unrecorded operation asyncio.gather",
         "agent.py:575: unrecorded operation asyncio.create_task"
@@ -152,6 +156,7 @@
         "simulation.py:7: install external dependency pydantic on server",
         "database.py:6: install external dependency pydantic on server",
         "agent.py:22: install external dependency pydantic on server",
+        "order.py:17: unrecorded nondeterminism secrets.choice",
         "agent.py:551: unrecorded operation asyncio.create_task",
         "agent.py:537: unrecorded operation asyncio.gather",
         "agent.py:575: unrecorded operation asyncio.create_task"
@@ -190,17 +195,20 @@
       ],
       "warnings": [
         "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "calendar_api.py:84: unrecorded nondeterminism random.Random",
         "ui_view.py:90: unrecorded operation asyncio.create_task",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
       "sdk_errors": [
         "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "calendar_api.py:84: unrecorded nondeterminism random.Random",
         "ui_view.py:90: unrecorded operation asyncio.create_task",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
       "sdk_warnings": [
         "calendar_api.py:13: install external dependency aiohttp on server",
         "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "calendar_api.py:84: unrecorded nondeterminism random.Random",
         "ui_view.py:90: unrecorded operation asyncio.create_task",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ]
@@ -209,6 +217,7 @@
       "errors": [
         "agent.py:25: unsupported portable import livekit.agents.beta.Instructions. Check the SDK engine on CPython.",
         "agent.py:26: unsupported portable import livekit.agents.beta.tools.EndCallTool. Check the SDK engine on CPython.",
+        "agent.py:27: unsupported SDK symbol TaskGroup",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetCreditCardTask. Check the SDK engine on CPython.",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetDOBTask. Check the SDK engine on CPython.",
         "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetNameTask. Check the SDK engine on CPython.",
@@ -235,6 +244,7 @@
         "agent.py:718: runtime tool registration"
       ],
       "sdk_errors": [
+        "agent.py:27: unsupported SDK symbol TaskGroup",
         "agent.py:108: unsupported text operation WarmTransferTask",
         "agent.py:789: unrecorded operation asyncio.create_task"
       ],
@@ -318,6 +328,8 @@
         "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
         "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
         "ui_view.py:8: unsupported dependency apsw",
+        "ui_view.py:39: unsupported text operation lp.register_rpc_method",
+        "ui_view.py:40: unsupported text operation lp.register_rpc_method",
         "agent.py:31: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.accuracy_judge. Check the SDK engine on CPython.",
@@ -370,6 +382,8 @@
         "verify_booking.py:82: runtime tool registration"
       ],
       "sdk_errors": [
+        "ui_view.py:39: unsupported text operation lp.register_rpc_method",
+        "ui_view.py:40: unsupported text operation lp.register_rpc_method",
         "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
         "run_artifacts.py:34: unrecorded operation open",
         "run_artifacts.py:45: unrecorded operation open",
@@ -424,12 +438,22 @@
     "inference/agent.py": {
       "errors": [
         "agent.py:16: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
-        "agent.py:17: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython."
+        "agent.py:17: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+        "agent.py:118: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:130: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:140: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:152: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:167: unsupported text operation ctx.room.local_participant.register_rpc_method"
       ],
       "warnings": [
         "agent.py:103: unrecorded operation asyncio.create_task"
       ],
       "sdk_errors": [
+        "agent.py:118: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:130: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:140: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:152: unsupported text operation ctx.room.local_participant.register_rpc_method",
+        "agent.py:167: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:103: unrecorded operation asyncio.create_task"
       ],
       "sdk_warnings": [
@@ -531,12 +555,15 @@
     },
     "primitives/room_stats.py": {
       "errors": [
-        "room_stats.py:6: unsupported dependency google.protobuf.json_format"
+        "room_stats.py:6: unsupported dependency google.protobuf.json_format",
+        "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
       ],
       "warnings": [
         "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
       ],
-      "sdk_errors": [],
+      "sdk_errors": [
+        "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
+      ],
       "sdk_warnings": [
         "room_stats.py:6: install external dependency google on server",
         "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
@@ -546,9 +573,11 @@
       "errors": [
         "agent.py:6: unsupported dependency aiofiles",
         "agent.py:7: unsupported dependency aiocsv",
+        "agent.py:23: unsupported SDK symbol TaskGroup",
         "agent.py:23: unsupported portable import livekit.agents.beta.workflows.GetEmailTask. Check the SDK engine on CPython.",
         "agent.py:23: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
         "agent.py:25: unsupported portable import livekit.agents.voice.UserStateChangedEvent. Check the SDK engine on CPython.",
+        "agent.py:80: unrecorded operation aiofiles.open",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
       "warnings": [
@@ -562,6 +591,8 @@
         "agent.py:341: runtime tool registration"
       ],
       "sdk_errors": [
+        "agent.py:23: unsupported SDK symbol TaskGroup",
+        "agent.py:80: unrecorded operation aiofiles.open",
         "agent.py:387: unrecorded operation asyncio.create_task"
       ],
       "sdk_warnings": [
@@ -582,13 +613,15 @@
       "errors": [
         "amd.py:8: unsupported portable import livekit.agents.AMD. Check the SDK engine on CPython.",
         "amd.py:8: unsupported portable import livekit.agents.NOT_GIVEN. Check the SDK engine on CPython.",
-        "amd.py:75: unsupported text operation AMD"
+        "amd.py:75: unsupported text operation AMD",
+        "amd.py:84: unsupported text operation ctx.api.sip.create_sip_participant"
       ],
       "warnings": [
         "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
       ],
       "sdk_errors": [
-        "amd.py:75: unsupported text operation AMD"
+        "amd.py:75: unsupported text operation AMD",
+        "amd.py:84: unsupported text operation ctx.api.sip.create_sip_participant"
       ],
       "sdk_warnings": [
         "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
@@ -596,10 +629,13 @@
     },
     "telephony/bank-ivr/ivr_navigator_agent.py": {
       "errors": [
-        "ivr_navigator_agent.py:18: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython."
+        "ivr_navigator_agent.py:18: unsupported portable import livekit.agents.llm.tool_context.function_tool. Check the SDK engine on CPython.",
+        "ivr_navigator_agent.py:84: IVR and DTMF require a live call"
       ],
       "warnings": [],
-      "sdk_errors": [],
+      "sdk_errors": [
+        "ivr_navigator_agent.py:84: IVR and DTMF require a live call"
+      ],
       "sdk_warnings": []
     },
     "telephony/bank-ivr/ivr_system_agent.py": {
@@ -607,12 +643,14 @@
         "ivr_system_agent.py:30: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
         "ivr_system_agent.py:31: unsupported portable import livekit.agents.llm.tool_context.ToolError. Check the SDK engine on CPython.",
         "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
-        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask"
+        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask",
+        "mock_bank_service.py:82: unrecorded operation data_path.open"
       ],
       "warnings": [],
       "sdk_errors": [
         "ivr_system_agent.py:75: unsupported text operation GetDtmfTask",
-        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask"
+        "ivr_system_agent.py:118: unsupported text operation GetDtmfTask",
+        "mock_bank_service.py:82: unrecorded operation data_path.open"
       ],
       "sdk_warnings": []
     },
@@ -642,10 +680,13 @@
     "voice_agents/gpt_live_decisions.py": {
       "errors": [
         "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DecisionEventEnvelope. Check the SDK engine on CPython.",
-        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython."
+        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython.",
+        "gpt_live_decisions.py:40: unsupported text operation inference.DuplexModel"
       ],
       "warnings": [],
-      "sdk_errors": [],
+      "sdk_errors": [
+        "gpt_live_decisions.py:40: unsupported text operation inference.DuplexModel"
+      ],
       "sdk_warnings": []
     },
     "voice_agents/llamaindex-rag/chat_engine.py": {
@@ -689,10 +730,13 @@
     "voice_agents/mcp/mcp-agent.py": {
       "errors": [
         "mcp-agent.py:6: unsupported portable import livekit.agents.mcp. Check the SDK engine on CPython.",
-        "mcp-agent.py:7: unsupported portable import livekit.agents.llm.ToolFlag. Check the SDK engine on CPython."
+        "mcp-agent.py:7: unsupported portable import livekit.agents.llm.ToolFlag. Check the SDK engine on CPython.",
+        "mcp-agent.py:47: unsupported text operation mcp.MCPServerHTTP"
       ],
       "warnings": [],
-      "sdk_errors": [],
+      "sdk_errors": [
+        "mcp-agent.py:47: unsupported text operation mcp.MCPServerHTTP"
+      ],
       "sdk_warnings": []
     },
     "voice_agents/otel_trace.py": {

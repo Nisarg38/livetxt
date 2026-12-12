@@ -70,10 +70,10 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 
 - The HTTP API accepts chat, webhook, SMS and WhatsApp inputs. Your application verifies channel signatures and delivers the replies. Direct Workers also support event streaming.
 - The portable runtime switches between snapshots and bounded replay. The SDK engine replays. Tools and setup code can run more than once. Use downstream idempotency keys, serialize updates per conversation and atomically commit state with outbound messages.
-- State is signed and readable. Keep it on a trusted server. Replay is limited to 32 requests per window. Source changes can invalidate saved state.
+- State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
 
-The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Two passed the portable static checks and eleven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
+The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Two passed the portable static checks and seven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
 
 ## Verify and contribute
 

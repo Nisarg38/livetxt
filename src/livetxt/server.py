@@ -24,7 +24,7 @@ class Response:
         return self.body
 
 
-async def fetch(url, method, headers, body):
+async def fetch(url, method, headers, body, timeout=30, redirect="follow"):
     def perform():
         req = Request(
             url,
@@ -33,7 +33,16 @@ async def fetch(url, method, headers, body):
             method=method,
         )
         try:
-            with urlopen(req, timeout=30) as response:
+            from urllib.request import build_opener, HTTPRedirectHandler
+
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, *args):
+                    return None
+
+            opener = (
+                build_opener(NoRedirect()) if redirect == "manual" else build_opener()
+            )
+            with opener.open(req, timeout=timeout) as response:
                 return Response(response.read().decode(), response.status)
         except HTTPError as e:
             return Response(e.read().decode(errors="replace"), e.code)
@@ -92,19 +101,57 @@ def handler(event, context):
 
 
 class LocalHandler(BaseHTTPRequestHandler):
+    def read_body(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        encodings = self.headers.get_all("Transfer-Encoding", [])
+        if len(lengths) > 1 or len(encodings) > 1 or (lengths and encodings):
+            raise ValueError()
+        if not encodings:
+            size = lengths[0] if lengths else "0"
+            if not size.isdecimal():
+                raise ValueError()
+            n = int(size)
+            if n > 600000:
+                raise OverflowError()
+            data = self.rfile.read(n)
+            if len(data) != n:
+                raise ValueError()
+            return data
+        if encodings[0].lower() != "chunked":
+            raise ValueError()
+        data = bytearray()
+        while True:
+            line = self.rfile.readline(1024)
+            if not line.endswith(b"\r\n"):
+                raise ValueError()
+            size = line[:-2].split(b";", 1)[0]
+            if not size or any(c not in b"0123456789abcdefABCDEF" for c in size):
+                raise ValueError()
+            n = int(size, 16)
+            if n + len(data) > 600000:
+                raise OverflowError()
+            chunk = self.rfile.read(n)
+            if len(chunk) != n or self.rfile.read(2) != b"\r\n":
+                raise ValueError()
+            if not n:
+                return data
+            data.extend(chunk)
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if not 0 <= length <= 600000:
-            return self.send_error(413)
-        response = dispatch(
-            self.path, self.command, self.headers, self.rfile.read(length).decode()
-        )
+        try:
+            raw = self.read_body().decode()
+        except OverflowError:
+            response = Response.json({"error": "Body too large"}, status=413)
+        except ValueError:
+            response = Response.json({"error": "Malformed request body"}, status=400)
+        else:
+            response = dispatch(self.path, self.command, self.headers, raw)
         self.send_response(response.status)
         self.send_header("Content-Type", response.content_type)
         self.end_headers()
         self.wfile.write(response.body.encode())
 
-    do_GET = do_POST
+    do_GET = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
 
 
 def serve():

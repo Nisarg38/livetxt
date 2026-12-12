@@ -30,7 +30,7 @@ export class LiveTxt extends DurableObject {
       } catch {}
       if (ready) {
         const url = new URL(request.url);
-        return port.fetch(new Request("http://container"+url.pathname,request));
+        return port.fetch(new Request("http://container"+url.pathname+url.search,request));
       }
       if (!container.running) break;
       await scheduler.wait(backoff);
@@ -123,9 +123,9 @@ def container(root, args, name, wrangler):
     dockerfile = """FROM python:3.12-slim-trixie
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11
 """
     if args.engine == "sdk":
+        dockerfile += "RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11\n"
         dockerfile += "RUN pip install --no-cache-dir livekit-plugins-openai==1.8.11 && pip check\n"
     if args.requirements:
         # Only an explicitly supplied container dependency list goes into the context.
@@ -142,33 +142,26 @@ WORKDIR /app
 """
         if args.requirements:
             dockerfile += "COPY requirements.txt ./\n"
-        dockerfile += (
-            "RUN pip install --no-compile --no-cache-dir --disable-pip-version-check --only-binary=:all: --target /wheels "
-            + wheels
-            + " livekit-agents==1.8.11"
-            + (" -r requirements.txt" if args.requirements else "")
-            + "\n"
+        deps = (
+            " livekit-agents==1.8.11 livekit-plugins-openai==1.8.11"
+            if args.engine == "sdk"
+            else ""
         )
+        if args.requirements:
+            deps += " -r requirements.txt"
+        dockerfile += "RUN mkdir /wheels\n"
+        if deps:
+            dockerfile += (
+                "RUN pip install --no-compile --no-cache-dir --disable-pip-version-check --only-binary=:all: --target /wheels "
+                + wheels
+                + deps
+                + "\n"
+            )
         dockerfile += """FROM python:3.12-slim-trixie
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 COPY --from=builder /wheels /usr/local/lib/python3.12/site-packages/
 """
-        if args.engine == "sdk":
-            # Keep the same SDK layer as portable images. Add the plugin into a
-            # separate directory and merge its namespace package in the final stage.
-            step = (
-                "RUN pip install --target /plugin --no-compile --no-cache-dir --only-binary=:all: --no-deps "
-                + wheels
-                + " livekit-plugins-openai==1.8.11 pillow==13.0.0\n"
-            )
-            dockerfile = dockerfile.replace(
-                "\nFROM python:3.12-slim-trixie",
-                "\n" + step + "FROM python:3.12-slim-trixie",
-            )
-            dockerfile += (
-                "COPY --from=builder /plugin /usr/local/lib/python3.12/site-packages/\n"
-            )
     dockerfile += """COPY main.py ./
 USER 65534:65534
 EXPOSE 8080

@@ -44,6 +44,8 @@ def exercise(target, engine, port, model):
             / (
                 "real-shop-release"
                 if target == "workers"
+                else "real-shop-python-sdk-release"
+                if engine == "sdk"
                 else "real-shop-python-release"
             )
         )

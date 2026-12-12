@@ -71,6 +71,19 @@ def sdk_modules(turn):
         )
     )
 
+    if (
+        not SIMULATION
+        and not custom
+        and os.getenv("OPENAI_API_KEY")
+        and os.getenv("LIVETXT_MODEL")
+    ):
+        custom = (
+            "https://api.openai.com/v1",
+            os.environ["LIVETXT_MODEL"],
+            os.environ["OPENAI_API_KEY"],
+        )
+    turn.override_provider = bool(custom)
+
     # This process executes exactly one trusted project request. The audit
     # hook lives only until _exit and does not modify the HTTP server.
     def replay_guard(event, args):
@@ -128,7 +141,13 @@ def sdk_modules(turn):
                     ]
                     for item in self._chat_ctx.items
                 ]
-                key = [context, [getattr(t, "name", None) for t in self._tools]]
+                key = [
+                    context,
+                    [
+                        getattr(getattr(t, "info", t), "name", type(t).__qualname__)
+                        for t in self._tools
+                    ],
+                ]
                 if turn.journal.replaying:
                     chunks = turn.journal.record("sdk.model", key)
                 elif DEV and SIMULATION:
@@ -248,6 +267,27 @@ def sdk_modules(turn):
         def __init__(self, **kw):
             super().__init__(**options(kw, True))
 
+        def say(self, text, **kwargs):
+            handle = super().say(text, **kwargs)
+            if not kwargs.get("add_to_chat_ctx", True) and isinstance(text, str):
+                turn.event("message", text=text)
+            return handle
+
+        async def drain(self):
+            # A tool cannot await its own completion. sdk_finish drains the run.
+            if getattr(self, "_closing_text", False):
+                await super().drain()
+
+        def shutdown(self, *, drain=True):
+            turn.journal.request["end"] = True
+
+        async def aclose(self):
+            self.shutdown()
+
+        async def finish_text(self):
+            self._closing_text = True
+            await super().aclose()
+
         async def start(self, agent, **kwargs):
             if hasattr(turn, "session"):
                 raise Failure("Multiple sessions per turn unsupported")
@@ -258,11 +298,6 @@ def sdk_modules(turn):
             @self.on("error")
             def failed(ev):
                 fault(Failure("SDK provider failed", 502))
-
-            @self.on("function_tools_executed")
-            def executed(ev):
-                if any(o and o.is_error for o in ev.function_call_outputs):
-                    fault(Failure("SDK tool execution failed", 422))
 
             turn.start_result = await super().start(
                 agent=agent, capture_run=True, record=False
@@ -334,13 +369,31 @@ async def sdk_finish(turn):
     while True:
         req = turn.journal.request
         if req["input"]:
-            await settle(session.run(user_input=req["input"]))
+            from livekit.agents import StopResponse, llm
+
+            active = session.current_agent
+            message = llm.ChatMessage(role="user", content=[req["input"]])
+            context = active.chat_ctx.copy()
+            before = context.to_dict()
+            try:
+                await active.on_user_turn_completed(context, message)
+            except StopResponse:
+                pass
+            else:
+                if before != context.to_dict():
+                    await active.update_chat_ctx(context)
+                await settle(session.run(user_input=message.text_content or ""))
         from livekit.agents import AgentTask
 
         waiting = (
             isinstance(session.current_agent, AgentTask)
             and not session.current_agent.done()
         )
+        agent = type(session.current_agent).__name__
+        if req.get("end"):
+            if waiting:
+                raise Failure("Task still pending", 409)
+            await session.finish_text()
         items = session.history.items
         for item in items:
             if item.id in emitted:
@@ -352,16 +405,12 @@ async def sdk_finish(turn):
                 turn.event(
                     "tool", name=item.name, output=item.output, is_error=item.is_error
                 )
-        agent = type(session.current_agent).__name__
         userdata = public_data(getattr(session, "_userdata", None))
         turn.journal.record("sdk.boundary", [agent, userdata, waiting])
         if not turn.journal.advance():
             break
     history = session.history.to_dict()
     if req.get("end"):
-        if waiting:
-            raise Failure("Task still pending", 409)
-        await session.aclose()
         for cb in turn.callbacks:
             await resolve(cb("end") if inspect.signature(cb).parameters else cb())
         turn.event("closed")

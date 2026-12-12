@@ -102,7 +102,7 @@ def test_errors():
     assert first["messages"] == ["Welcome to the shop"]
     cancel = post(dict(data, id="2", state=first["state"], cancel=True))
     assert cancel["events"][-1]["type"] == "interrupted"
-    assert cancel["state"] == first["state"]
+    assert cancel["state"]["version"] == first["state"]["version"] + 1
 
 
 @pytest.mark.parametrize("channel", ["sms", "whatsapp"])

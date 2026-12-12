@@ -30,6 +30,7 @@ if __name__ == "__main__":
     approval = "examples/approval/worker.py"
     sdk_cases = "examples/approval/sdk.json"
     run(sys.executable, "tests/verify.py")
+    run(sys.executable, "tests/workerd_conformance.py")
     run(sys.executable, "tests/concurrent_tasks.py")
     run(sys.executable, "tests/edge.py")
     for target, engine in [

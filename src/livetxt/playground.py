@@ -49,7 +49,6 @@ def turn(database, endpoint, req):
         payload = dict(
             conversation=thread,
             id=request_id,
-            metadata={"store": "Corner Shop"},
             state=json.loads(prior[1]) if prior else None,
         )
         if route in ("sms", "whatsapp"):

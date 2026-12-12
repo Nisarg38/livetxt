@@ -76,9 +76,9 @@ POST JSON to these paths. In release send `Authorization: Bearer <LIVETXT_TOKEN>
 | Path | Behavior |
 | --- | --- |
 | `/v1/run` | Required string fields `conversation`, `id`, `input`. Optional `from`, `to`, object `metadata`, prior `state`, boolean `end` or `cancel`. Empty input permits greeting-only or shutdown. |
-| `/v1/stream` | Direct Workers only. Same identity as run. SSE JSON events including custom node deltas. Commit only the terminal `result`. An `error` event invalidates provisional output. |
+| `/v1/stream` | Direct Workers only. Same identity as run. Invalid signed state fails before the SSE headers. Custom nodes can yield incremental deltas. The built-in provider sends one delta after receiving the complete reply. Commit only the terminal `result`. An `error` event invalidates provisional output. |
 | `/v1/webhook` | Generic trusted JSON event with the run fields, separate identity. |
-| `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Conversation defaults to a hash of the address pair. Encode form state as JSON. |
+| `/v1/sms`, `/v1/whatsapp` | Accept JSON or form-encoded `From`, `To`, `Body`, `MessageSid` (or lowercase `from`, `to`, `input`, `id`). Conversation defaults to a hash of the address pair. Encode form state and metadata as JSON and use lowercase true or false for flags. |
 
 Channel endpoints adapt inbound data. The upstream server must verify provider signatures, authenticate users, normalize addresses, persist state and dispatch replies. No provider-specific webhook challenge, TwiML, outbound SMS, WhatsApp send or voice transfer is implemented. Phone attributes are virtual. No call SID is fabricated.
 
@@ -86,10 +86,11 @@ Successful responses contain `events`, ordered `messages`, `duplicate` and signe
 
 ## State and retries
 
+- Metadata is fixed at conversation creation. Omit it on later turns to reuse the original value. Changing it returns 409 because setup and captured variables may depend on the original value.
 - Store the latest state on your server. Bind each conversation to the authenticated tenant and sender. Preserve JSON values exactly. HMAC provides integrity only. State is readable and an old signed version can be replayed.
 - With returned state, an identical ID and body deliver no additional messages. Conflicting reuse fails. Boundaries are 256 committed turns, 500,000 encoded state characters, 16,384 input characters, 512 events and five tool steps by default. Archive or start a new conversation before the limit.
 - Serialize turns per conversation, or atomically claim the inbound ID and compare the prior version before committing state and an outbox. [Example caller](../examples/caller.py) holds a SQLite write transaction across HTTP for simplicity. Use finer-grained locks in production. Never commit partial SSE output.
 - Concurrent stale snapshots, crashes before commit and external writes require downstream idempotency. Each portable tool gets a stable `context.idempotency_key` derived from identity, turn ID and journal position. Also validate operation and arguments at the write boundary. An arbitrary existing side effect cannot be made exactly-once by a stateless Worker.
-- `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn. It cannot revoke an already running request or roll back a tool.
+- `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn and commits the ID and a new state version. It cannot revoke an already running request or roll back a tool.
 
 See [reproduction and compatibility](verification.md) and [optional hosted product](hosting.md).

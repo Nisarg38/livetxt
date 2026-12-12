@@ -24,7 +24,23 @@ The verifier starts real local Workers on temporary loopback ports. It waits for
 
 Verified on Linux arm64, CPython 3.12.3, LiveKit Agents 1.8.11, Node 22.23.5, Wrangler 4.173.1 and workerd 2026-12-08. Worker compatibility date 2026-06-01 with `python_workers` and `disable_python_external_sdk`. The latter selects workerd's bundled Python SDK for dependency-free builds. Pydantic builds use pywrangler 1.17.10, its external SDK, and a separate module root so the build virtual environment stays out of uploads. The initial attempt without it failed loading `workers`. Revalidate that choice when upgrading. See [Cloudflare Python internals](https://developers.cloudflare.com/workers/languages/python/how-python-workers-work/), [package support](https://developers.cloudflare.com/workers/languages/python/packages/) and [platform limits](https://developers.cloudflare.com/workers/platform/limits/).
 
-The December 12 run passed 35 pytest cases in addition to the standalone SDK, transport, upstream and release checks. The measured 50-turn local sequence had a median of 18.8 ms and a maximum of 25.2 ms, including HTTP and serialization with deterministic inference. These numbers exclude cold startup and provider latency. The Lambda tests execute generated ZIPs locally against Function URL v2 events with both engines, including a denied request and two authorized tool calls.
+The December 12 run passed 47 pytest cases in addition to the standalone SDK, transport, upstream and release checks. The measured 50-turn local sequence had a median of 35.9 ms and a maximum of 1513.5 ms during a concurrent image build, including HTTP and serialization with deterministic inference. These numbers exclude cold startup and provider latency. The Lambda tests execute generated ZIPs locally against Function URL v2 events with both engines, including a denied request and two authorized tool calls.
+
+## Additional compatibility checks
+
+Run the following commands from the project root. The last command uses an unmodified local checkout of the public examples. The test verifies each source digest before and after execution. All model decisions in these examples use deterministic frames.
+
+```sh
+python -m pytest -q tests/test_conformance.py
+python tests/workerd_conformance.py
+git clone https://github.com/livekit-examples/python-agents-examples.git ../python-agents-examples
+git -C ../python-agents-examples checkout --detach 2d0b212b2dfefd46f32eabfd49b03938f4872048
+python tests/upstream_conformance.py ../python-agents-examples
+```
+
+The SDK examples exercise a tool with random output across a cold restart and shutdown from inside a tool. Four portable examples exercise content moderation, model output rewriting and participant-based instructions. These checks execute seven turns in total. The separate local workerd tests cover UTF-8 asset inclusion, invalid state before streaming, a default model delta and the reply before an agent handoff.
+
+The [conformance tests](../tests/test_conformance.py) inspect the actual messages received by a loopback model server. They check that a new agent sees its explicit summary and that a task with no supplied context cannot see the parent prompt. The complete session transcript remains in caller-owned state. The signed state must stay private even when a model sees only part of the conversation.
 
 ## Multi-agent and repository verification
 
@@ -76,7 +92,7 @@ Cloudflare documents a 128 MB isolate budget shared across concurrent requests a
 | Isolation | Each request gets a new entrypoint and sibling namespace, import function and session. Twenty parallel identities each ran two turns. | This assumes trusted code. Standard library modules and compatibility classes are shared. Mutating shared libraries or logging configuration can leak across requests. |
 | Lifecycle | Virtual connect, participant, metadata, prewarm, greeting once, callbacks, explicit end, exit and restored specialist | No long-lived processes. Resume restores supported fields and references using module-qualified classes. Arbitrary closures, background work, clients and dynamically defined classes may fail. Startup speech is suppressed on resume. |
 | Models | Async generator llm_node, text chunks, function calls, simulation, loopback Chat Completions HTTP, real local Qwen inference | Live provider credentials, original LiveKit Inference routing, other providers, advanced model settings, multimodal input and provider token streaming remain unverified or unsupported. |
-| Tools | Decorated sync/async call path, RunContext injection, basic schemas, sequential steps, ToolError, mutation callback, agent-only handoff, sequential nested AgentTask approval and rejection | Some Pydantic, enum and nested model cases work. Parallel calls, mixed text and tool chunks and TaskGroup are unsupported. Some SDK options are accepted without effect. |
+| Tools | Decorated sync/async call path, RunContext injection, basic schemas, sequential steps, ToolError, mutation callback, agent-only and tuple handoffs, sequential nested AgentTask approval and rejection | Some Pydantic, enum and nested model cases work. Mixed text and one tool call are supported. Parallel calls and TaskGroup are unsupported. Some SDK options are accepted without effect. |
 | State | Signed history, nested dataclass userdata, agent graph and shared references, bounded replay, divergence rejection, SDK history parsing, tamper and cross-channel denial, same-ID replay, concurrent SQLite inbox | No automatic stale-state detection without caller storage, no migration across source revisions, no external exactly-once guarantee. |
 | Channels | JSON, generic webhook, SMS and WhatsApp form input, virtual phone attributes, SSE deltas and terminal result | No live transport, provider verification, delivery confirmation, media, RTC, SIP or real call control. Voice termination and explicit transfer requests fail closed. |
 | Cancellation | Discard an incoming turn against prior state, interrupt queued speech | No cross-request interruption, in-flight provider cancellation or rollback. |

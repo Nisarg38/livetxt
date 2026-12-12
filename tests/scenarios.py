@@ -66,9 +66,12 @@ def scenario(url, name):
         assert send("again")["messages"] == ["again"]
     elif name == "multi_agent":
         first = send(
-            "intro", call("information_gathered", name="Sam", location="Rome"), "story"
+            "intro",
+            call("information_gathered", name="Sam", location="Rome"),
+            "handoff",
+            "story",
         )
-        assert first["messages"] == ["intro", "story"]
+        assert first["messages"] == ["intro", "handoff", "story"]
         assert state["agent"] == "StoryAgent"
         assert state["userdata"] == {"name": "Sam", "location": "Rome"}
         assert send("second")["messages"] == ["second"]

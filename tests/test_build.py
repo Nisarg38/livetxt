@@ -59,7 +59,8 @@ def test_lambda(tmp_path, monkeypatch, engine):
         cwd=tmp_path,
         check=True,
     )
-    artifact = tmp_path / ".livetxt/livetxt-worker-python-release/function.zip"
+    suffix = "-sdk" if engine == "sdk" else ""
+    artifact = tmp_path / f".livetxt/livetxt-worker-python{suffix}-release/function.zip"
     with zipfile.ZipFile(artifact) as z:
         assert z.namelist() == ["main.py"]
     script = """

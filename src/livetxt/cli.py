@@ -41,6 +41,8 @@ def build(path, name, dev=False, simulate=False, target="workers", engine="porta
     suffix = (
         "-" + target + "-" + engine
         if target in ("docker", "cloudflare", "aws-image")
+        else "-python-sdk"
+        if target == "python" and engine == "sdk"
         else "-python"
         if target == "python"
         else "-deps"

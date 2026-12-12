@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Respect SDK turn hooks, recoverable tool errors, ephemeral speech and tool-initiated shutdown.
+- Isolate active model contexts, keep handoff replies and preserve retrieval edits.
+- Restore additional application state, journal supported random draws and verify SDK tool names during replay.
+- Commit cancellation IDs, preserve setup metadata and validate signed state before opening a Worker stream.
+- Separate Python engine artifacts and remove the SDK dependency from portable container images.
+- Existing alpha states require a new conversation after upgrading.
+
 ## 2.0.0a1
 
 This alpha replaces the 0.x library with a CLI and a versioned text HTTP API. The previous `execute_job()` and gateway integration are no longer part of the package. Existing voice entrypoints can stay in place. Start with `livetxt check worker.py` and follow the [migration notes](README.md#moving-from-0x).
