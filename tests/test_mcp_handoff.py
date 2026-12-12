@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import MCPServer, Context
 
 from livetxt.testing import serve
 
@@ -25,8 +25,9 @@ def endpoint(transport, key):
     calls = []
 
     @service.tool()
-    def catalog(query: str) -> str:
+    async def catalog(query: str, ctx: Context) -> str:
         """Find a product."""
+        await ctx.report_progress(1, 2, "Looking up")
         calls.append(("catalog", query))
         return query.upper()
 
@@ -205,7 +206,7 @@ def test_stdio(tmp_path, monkeypatch):
     log = tmp_path / "calls"
     service.write_text("""
 import os
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import MCPServer, Context
 server=MCPServer("local")
 @server.tool()
 def uppercase(query:str)->str:
@@ -566,3 +567,44 @@ def test_live_update_and_empty_filter(tmp_path, monkeypatch, target):
         (item,) = [e for e in denied.json()["events"] if e["type"] == "tool"]
         assert item["is_error"]
         assert calls == [("invoice", "abc")]
+
+
+@pytest.mark.parametrize(
+    "target,transport", [("workers", "stream"), ("python", "stateful")]
+)
+def test_bounded_progress(tmp_path, monkeypatch, target, transport):
+    key = secrets.token_hex(32)
+    source = "TRANSPORT='streamable_http'\n" + SOURCE.replace(
+        "mcp_server=remote(name)",
+        'mcp_server=remote(name),tool_options={"catalog":mcp.MCPToolOptions(report_progress=True)}',
+    )
+    with (
+        endpoint(transport, key) as (remote, calls),
+        runner(
+            tmp_path,
+            monkeypatch,
+            source,
+            target,
+            {"APP_URL": remote, "APP_AUTH": key, "LIVETXT_MCP_PROGRESS": "events"},
+        ) as url,
+    ):
+        result = post(url, None, 0, "catalog", query="abc")
+        assert result.status_code == 200, result.text[:300]
+        data = result.json()
+        assert [e for e in data["events"] if e["type"] == "mcp_progress"] == [
+            dict(
+                type="mcp_progress",
+                name="catalog",
+                toolset="catalog",
+                progress=1,
+                total=2,
+                message="Looking up",
+            )
+        ], data["events"]
+        duplicate = post(url, data["state"], 0, "catalog", query="abc").json()
+        assert duplicate["duplicate"] and not duplicate["events"]
+        second = post(url, data["state"], 1, "shared", query="xyz").json()
+        assert second["messages"] == ["done"] and not any(
+            e["type"] == "mcp_progress" for e in second["events"]
+        )
+        assert calls == [("catalog", "abc"), ("shared", "xyz")]

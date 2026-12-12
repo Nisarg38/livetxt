@@ -108,11 +108,13 @@ def exercise(entry, scenarios, target, engine):
     return run_turns(entry, scenarios, target, engine, {})
 
 
-def run_turns(entry, scenarios, target, engine, bindings):
+def run_turns(entry, scenarios, target, engine, bindings, *, text_model=None):
     with tempfile.TemporaryDirectory() as run:
         folder = Path(run)
         (folder / "node_modules").symlink_to(ROOT / "node_modules")
         cmd = [CLI, "dev", entry, "--simulate", "--target", target, "--engine", engine]
+        if text_model:
+            cmd += ["--text-model", text_model]
         if entry.parent.name == "warm-transfer":
             bindings = dict(
                 LIVETXT_WARM_TRANSFER="request",

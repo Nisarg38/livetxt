@@ -6,7 +6,7 @@ See [real inference and the full corpus audit](live.md) for the separate real-mo
 
 ## Text compatibility score
 
-The [pinned results](corpus.json) cover **14 of 18 text-capable entrypoints** across local runtimes. Nine matched on both the local Worker and SDK. Five additional agents ran on the SDK alone. Four remain unverified. Eleven of the original 29 depend on live media and fail both builds with a reason. The classification applies to each example's main behavior. An escalation request can make sense in text, while measuring a live audio track cannot.
+The [pinned results](corpus.json) cover **17 of 18 text-capable entrypoints** across local runtimes. Nine matched on both the local Worker and SDK. Five additional agents ran on the SDK alone. Three more required the offline SDK policy and remain blocked for deployment. One requires duplex decision events. Eleven of the original 29 depend on live media and fail both builds with a reason. The classification applies to each example's main behavior. An escalation request can make sense in text, while measuring a live audio track cannot.
 
 Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.11](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). The harness checks the extracted source hashes, sends HTTP turns through Wrangler's local Python Worker and the roomless SDK adapter, checks expected replies and compares active agents, public userdata, messages and tool arguments, outputs and error flags. The SDK-only runs are described below. Each accepted turn is retried with the returned state. A retry must preserve it and emit nothing. Model frames are scripted. A match covers the exercised path only. Both engines use LiveTxt's virtual room and channel semantics.
 
@@ -16,15 +16,23 @@ Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.
 | Data capture | Separate name and email workflows across three turns each |
 | Healthcare | Billing route, nested TaskGroup, name and birth date collection, return to the parent for an existing synthetic patient |
 | SIP and Twilio warm transfers | Two turns each with one follow-up event, no connected call and a retry. A separate check verifies default denial for SIP. |
-| MCP travel agent | Two turns with a real loopback MCP server and one airport lookup per engine. The SDK's own MCP client independently checks the result. A binding points the example at a stateless endpoint. Long-running flight booking is untested. |
+| MCP travel agent | Two turns with a real loopback MCP server and one airport lookup per engine. The SDK's own MCP client independently checks the result. A binding points the example at a stateless endpoint. A separate SDK check exercises the upstream demo booking server below. |
 
-The additional OpenTelemetry example selected the SDK container in the automatic plan. It ran two HTTP turns on CPython with the real roomless SDK, including its own weather tool and duplicate suppression. Trace export was pointed at loopback. Telemetry delivery, provider failover and realtime voice were outside this check. Wrangler dry runs built the basic agent as a direct Worker and the OpenTelemetry agent as a container-backed Worker. No cloud runtime was started.
+The additional OpenTelemetry example selected the SDK container in the automatic plan. It ran two HTTP turns on CPython with the real roomless SDK, including its own weather tool and duplicate suppression. A second run with `--text-model openai/gpt-4o-mini` transferred from Kelly to Alloy, used Alloy's weather tool and transferred back. The original Alloy uses a realtime model. This checks the generated text path using scripted inference. Trace export was pointed at loopback. Telemetry delivery, provider failover and realtime voice were outside this check. Wrangler dry runs built the basic agent as a direct Worker and the OpenTelemetry agent as a container-backed Worker. No cloud runtime was started.
 
 Three LlamaIndex applications ran with `llama-index-core==0.12.52.post1` and their upstream text. The harness prepares a real vector index with test embeddings and bundles its JSON components. It moves the originals out of reach before either user turn. In retrieval mode a loopback provider inspects the final model context. In query mode the tool output includes the retrieved document. In chat mode the offline model streams the contextualized prompt. Each case checks a document marker and the current question on both turns, plus duplicate suppression. These are retrieval plumbing checks with test inference. They do not measure ranking quality or hosted model accuracy.
 
 The survey ran all five tasks over eight user turns, then closed. The harness checks the SDK tool outputs, the evaluated CSV row from `aiocsv==1.4.0`, delivery once through `--append-event results.csv`, and no file on disk. The static `sdk_compiled` count uses default policy, which still rejects the survey's append. Its extra execution credit requires the explicit caller-owned output policy.
 
-Four text applications remain unverified. Drive-through uses nondeterministic order IDs and background RPC fan-out. Front desk includes an unrecorded calendar client and random scheduling. Hotel reception uses database and filesystem writes outside the journal. Live decisions depends on a duplex model. All four remain in the denominator.
+The three [offline SDK](reference.md#offline-sdk-exercise) applications use unchanged source, scripted model decisions and fresh processes with duplicate checks. These tests exercise the upstream tools and local state. They do not demonstrate deployment or external service access.
+
+| Application | Verified behavior |
+| --- | --- |
+| Drive-through | Add medium fries, list the same generated order ID, remove that item |
+| Front desk | Read the time, choose a slot from the example's fake calendar, suspend for email, resume the booking and check the appointment tag |
+| Hotel reception | Load the policy markdown files, look up cancellation terms, record a follow-up in APSW memory, replay and retrieve spa hours |
+
+GPT-Live Decisions stays in the denominator. The CLI refuses its duplex model because a turn-based replacement would lose the transcript decision callback.
 
 From the project root, install the optional corpus dependencies in the development environment and the locked npm dependencies. The gate compares observed results with the checked-in scoreboard. Use `--output candidate.json` to produce a report for review.
 
@@ -40,6 +48,16 @@ python tests/text_desk.py
 ```
 
 The gate fails on a regression in a covered scenario. Unverified examples stay in the denominator. Use `--only healthcare/agent.py` on `tests/text_score.py` for a focused run. The static scan alone cannot award credit.
+
+### Upstream flight progress
+
+The unchanged travel agent runs with the SDK and the example's own FastMCP server on loopback port 8000. The server simulates a booking with a 70-second delay. The harness checks two progress messages, a generated confirmation, a weather lookup on a new request and duplicate suppression. No airline is contacted. The server uses MCP 1.x while LiveTxt uses MCP 2.x, so keep them in separate environments.
+
+```sh
+uv venv /tmp/livetxt-mcp1 --python 3.12
+uv pip install --python /tmp/livetxt-mcp1/bin/python mcp==1.30.0
+python tests/travel_progress.py "$archive" /tmp/livetxt-mcp1/bin/python
+```
 
 ### MCP handoff checks
 

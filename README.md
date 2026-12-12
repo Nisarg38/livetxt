@@ -43,6 +43,20 @@ livetxt test examples/shop/worker.py --cases examples/shop/turns.json
 
 `check` flags known import and runtime gaps without running your code. `test` starts a local runtime and plays a [conversation transcript](examples/shop/turns.json). The transcript supplies model decisions. Your Python tools actually run, so use test services and data.
 
+### If your agent uses a realtime model
+
+Run `livetxt deploy worker.py --plan` first. The CLI reports the file and line for recognized realtime models. If the agent only needs text generation, try a text model in the generated bundle. Your voice source stays unchanged.
+
+```sh
+livetxt check worker.py --text-model openai/gpt-4o-mini
+livetxt dev worker.py --text-model openai/gpt-4o-mini
+livetxt deploy worker.py --text-model openai/gpt-4o-mini --dry-run
+```
+
+Choose a model your provider supports and configure its credentials separately. The option covers [simple inline model settings](docs/reference.md#realtime-models). A live transcript, duplex decision callback or audio stream needs a different implementation. An SDK container cannot supply these inputs.
+
+### Local playground
+
 For a browser conversation with real inference, follow the [local model setup](docs/live.md). With a tool-capable model named `qwen3` listening on port 18921, run the following after stopping the offline demo.
 
 ```sh
@@ -79,7 +93,7 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 - State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
 
-**14 of 18 text-capable upstream agents** ran unmodified in [scripted conversations](docs/verification.md#text-compatibility-score). Nine matched across local Cloudflare Workers and the roomless SDK. Five additional agents ran on the SDK with explicit dependencies or output policies. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
+**17 of 18 text-capable upstream agents** ran unmodified in [scripted local conversations](docs/verification.md#text-compatibility-score). Nine matched across local Workers and the roomless SDK. Five more ran on the SDK with dependencies or output policies. Three required offline simulation and remain blocked for deployment. GPT-Live Decisions requires live transcript events. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
 
 ## Verify and contribute
 

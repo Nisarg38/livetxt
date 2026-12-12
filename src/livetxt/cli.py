@@ -2,7 +2,7 @@
 
 import argparse
 from .assets import read_assets
-from .project import Project, collect
+from .project import Project, collect, REALTIME_ID
 import hashlib
 import json
 import os
@@ -25,10 +25,47 @@ def build(
     engine="portable",
     *,
     fixture=None,
+    offline_sdk=False,
+    text_model=None,
     assets=(),
     append_event=None,
 ):
-    project = Project(path, target, engine, append_event=append_event)
+    project = Project(
+        path, target, engine, append_event=append_event, text_model=text_model
+    )
+    for message in project.replacements:
+        print(message, file=sys.stderr)
+    if offline_sdk:
+        if not (
+            dev
+            and simulate
+            and target == "python"
+            and engine == "sdk"
+            and fixture is None
+        ):
+            raise ValueError(
+                "--offline-sdk requires dev --simulate --target python --engine sdk without fixtures"
+            )
+        allowed = {
+            "unrecorded operation asyncio.gather",
+            "unrecorded nondeterminism secrets.choice",
+            "unrecorded nondeterminism random.Random",
+            "unrecorded I/O dependency aiohttp",
+            "unrecorded operation open",
+            "finally spanning await may run on suspension",
+        }
+        accepted = {
+            r
+            for r in project.replay_risks
+            if r.split(": ", 1)[-1] in allowed or r.endswith(".write_bytes")
+        }
+        for r in sorted(accepted):
+            print("Offline SDK only:", r, flush=True)
+        project.errors = [r for r in project.errors if r not in accepted]
+        project.replay_risks = [r for r in project.replay_risks if r not in accepted]
+    for warning in project.realtime:
+        if warning in project.warnings:
+            print("Warning:", warning, file=sys.stderr)
     fixture_source = ""
     if fixture is not None:
         if not (dev and simulate and target == "python" and engine == "sdk"):
@@ -47,6 +84,8 @@ def build(
     runtime = (
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
+    if offline_sdk:
+        runtime = "OFFLINE_SDK=True\n" + runtime
     if append_event:
         runtime = f"APPEND_EVENT={append_event!r}\n" + runtime
     if fixture_source:
@@ -126,6 +165,7 @@ def build(
     elif target == "workers":
         (root / "wrangler.json").write_text(json.dumps(config))
     header = f"ENGINE = {engine!r}\nTARGET = {target!r}\nSIMULATION = {simulate!r}\nREVISION = {revision!r}\nDEV = {dev!r}\n"
+    header += f"REALTIME_ID = {REALTIME_ID!r}\n"
     header += f"APP_ENV = {sorted(project.environment)!r}\n"
     header += f"REPLAY_RISKS = {project.replay_risks!r}\nPACKAGES = {project.packages!r}\nFILES = {project.files!r}\n"
     for mod, source in sources.items():
@@ -138,7 +178,15 @@ def build(
 
 
 def select_cloudflare(args):
-    portable = Project(args.worker)
+    portable = Project(args.worker, text_model=args.text_model)
+    if portable.errors and portable.errors[0] in portable.realtime:
+        raise ValueError(portable.errors[0])
+    if args.plan:
+        for message in portable.replacements:
+            print(message, file=sys.stderr)
+        for warning in portable.realtime:
+            if warning in portable.warnings:
+                print("Warning:", warning, file=sys.stderr)
     if (
         not portable.errors
         and not portable.legacy_sse
@@ -151,7 +199,13 @@ def select_cloudflare(args):
         return "portable Workers compatibility checks passed"
     if portable.media_requirements:
         raise ValueError(portable.errors[0])
-    sdk = Project(args.worker, "cloudflare", "sdk", append_event=args.append_event)
+    sdk = Project(
+        args.worker,
+        "cloudflare",
+        "sdk",
+        append_event=args.append_event,
+        text_model=args.text_model,
+    )
     if args.requirements:
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
@@ -221,6 +275,15 @@ def main():
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
     parser.add_argument(
+        "--text-model",
+        help="Replace simple inline LiveKit realtime LLMs in the generated bundle with a provider/model ID",
+    )
+    parser.add_argument(
+        "--offline-sdk",
+        action="store_true",
+        help="Simulated local SDK only. Block socket connections and disk writes and journal IDs and clocks.",
+    )
+    parser.add_argument(
         "--append-event",
         help="Return appends to this filename as caller-owned events in SDK mode.",
     )
@@ -271,6 +334,8 @@ def main():
         help="Explain automatic Cloudflare selection without building or deploying",
     )
     args = parser.parse_args()
+    if args.text_model and (args.action == "play" or args.fixture):
+        parser.error("--text-model is unavailable with play or fixtures")
     automatic = args.action == "deploy" and args.target is None and args.engine is None
     if args.plan and not automatic:
         parser.error("--plan requires deploy without --target or --engine")
@@ -283,6 +348,8 @@ def main():
     args.target = args.target or "workers"
     args.engine = args.engine or "portable"
     dev = args.action == "dev"
+    if args.offline_sdk and not dev:
+        parser.error("--offline-sdk requires dev")
     if (
         args.append_event == ""
         or args.append_event
@@ -369,14 +436,23 @@ def main():
             if not args.cases:
                 parser.error("test requires --cases path.json")
             run_cases(
-                args.worker, args.target, args.cases, args.engine, args.requirements
+                args.worker,
+                args.target,
+                args.cases,
+                args.engine,
+                args.requirements,
+                text_model=args.text_model,
             )
             return
         if args.cases:
             parser.error("--cases requires test")
         if args.action == "check":
             project = Project(
-                args.worker, target, args.engine, append_event=args.append_event
+                args.worker,
+                target,
+                args.engine,
+                append_event=args.append_event,
+                text_model=args.text_model,
             )
             if args.engine == "sdk":
                 from .fixture import review_id
@@ -403,6 +479,8 @@ def main():
             target,
             args.engine,
             fixture=args.fixture,
+            offline_sdk=args.offline_sdk,
+            text_model=args.text_model,
             assets=args.asset,
             append_event=args.append_event,
         )

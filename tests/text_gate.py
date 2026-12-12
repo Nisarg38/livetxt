@@ -26,6 +26,7 @@ def main():
             ("cloudflare_selection", "--record"),
             ("rag_score", "--record"),
             ("survey_score", "--record"),
+            ("offline_score", "--record"),
         ]:
             subprocess.run(
                 [
@@ -41,7 +42,7 @@ def main():
         scored = json.loads(report.read_text())
         counts = scored["counts"]
         print(
-            f"{counts['any_engine']}/{counts['text_meaningful']} text agents. {counts['e2e']} matched both engines. {counts['sdk_only']} SDK only."
+            f"{counts['any_engine']}/{counts['text_meaningful']} text agents. {counts['e2e']} matched both engines. {counts['sdk_only']} SDK only. {counts['offline_sdk']} offline SDK only."
         )
         if args.output:
             args.output.write_bytes(report.read_bytes())

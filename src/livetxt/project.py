@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 
 
+REALTIME_ID = r"(?:^|/)(?:gpt-[^/]*realtime(?:-|$)|gpt-live(?:-|$)|gemini-(?:live-|[^/]*-live(?:-|$))|gemini-[^/]*-native-audio|(?:amazon\.)?nova(-2)?-sonic)"
+
+
 @cache
 def portable_exports():
     """Derive the public import paths from the request-local namespace declarations."""
@@ -43,8 +46,37 @@ def portable_exports():
     return exports
 
 
+def replace_expressions(source, replacements):
+    raw = source.encode()
+    lines = raw.splitlines(keepends=True)
+    for node, value in reversed(
+        sorted(replacements, key=lambda pair: (pair[0].lineno, pair[0].col_offset))
+    ):
+        start = sum(map(len, lines[: node.lineno - 1])) + node.col_offset
+        end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
+        raw = raw[:start] + value + raw[end:]
+    return raw.decode()
+
+
 class Project:
-    def __init__(self, path, target="workers", engine="portable", *, append_event=None):
+    def __init__(
+        self,
+        path,
+        target="workers",
+        engine="portable",
+        *,
+        append_event=None,
+        text_model=None,
+    ):
+        if text_model is not None and (
+            not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+", text_model)
+            or re.search(REALTIME_ID, text_model, re.I)
+        ):
+            raise ValueError(
+                "--text-model requires a text provider/model ID such as openai/gpt-4o-mini"
+            )
+        self.text_model = text_model
+        self.replacements = []
         self.append_event = append_event
         if append_event:
             if engine != "sdk" or not re.fullmatch(
@@ -60,6 +92,7 @@ class Project:
             root = root.parent
         self.root = root
         self.target = target
+        self.realtime = []
         self.media_requirements = set()
         self.workflows = False
         self.legacy_sse = False
@@ -77,6 +110,11 @@ class Project:
             "__main__", self.entry, ".".join(self.entry.parent.relative_to(root).parts)
         )
 
+        self.errors[:0] = [r for r in self.realtime if r not in self.warnings]
+        if text_model and not self.replacements and not self.realtime:
+            self.errors.append(
+                "--text-model found no supported inline realtime model to replace"
+            )
         if self.media_requirements:
             self.errors.insert(
                 0,
@@ -278,15 +316,7 @@ class Project:
             if label not in self.assets:
                 self.assets.append(label)
             replacements.append((node, repr(asset.read_text()).encode()))
-        raw = source.encode()
-        lines = raw.splitlines(keepends=True)
-        for node, value in reversed(
-            sorted(replacements, key=lambda pair: (pair[0].lineno, pair[0].col_offset))
-        ):
-            start = sum(map(len, lines[: node.lineno - 1])) + node.col_offset
-            end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
-            raw = raw[:start] + value + raw[end:]
-        return raw.decode()
+        return replace_expressions(source, replacements)
 
     def check_import(self, where, path):
         if path == "livekit.agents.beta.workflows" or path.startswith(
@@ -302,6 +332,95 @@ class Project:
                 f"{where}: unsupported portable import {path}. Check the SDK engine on CPython."
             )
 
+    def text_model_changes(self, tree, name, canonical):
+        """Substitute only literal model configuration on known LiveKit constructors."""
+        changes = []
+        agent_initializers = {
+            call
+            for cls in ast.walk(tree)
+            if isinstance(cls, ast.ClassDef)
+            and any(
+                canonical(base).split("[")[0]
+                in {
+                    "livekit.agents.Agent",
+                    "livekit.agents.AgentTask",
+                    "livekit.agents.voice.Agent",
+                    "livekit.agents.voice.AgentTask",
+                }
+                for base in cls.bases
+            )
+            for method in cls.body
+            if isinstance(method, ast.FunctionDef) and method.name == "__init__"
+            for call in ast.walk(method)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "super().__init__"
+        }
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            target = canonical(call.func).split("[")[0]
+            if not (
+                call in agent_initializers
+                or (
+                    target.startswith("livekit.")
+                    and target.rsplit(".", 1)[-1]
+                    in {"Agent", "AgentSession", "AgentTask"}
+                )
+            ):
+                continue
+            for kw in call.keywords:
+                model = kw.value
+                if kw.arg != "llm":
+                    continue
+                if isinstance(model, ast.Call):
+                    factory = canonical(model.func)
+                    if not factory.startswith("livekit.") or factory.rsplit(".", 1)[
+                        -1
+                    ] not in {"RealtimeModel", "MultimodalLiveModel"}:
+                        continue
+                    # Never drop calls, variable lookups or tool configuration.
+                    if model.args or any(
+                        k.arg not in {"model", "voice", "temperature", "modalities"}
+                        for k in model.keywords
+                    ):
+                        continue
+                    try:
+                        for config in model.keywords:
+                            ast.literal_eval(config.value)
+                    except (ValueError, TypeError):
+                        continue
+                elif not (
+                    isinstance(model, ast.Constant)
+                    and isinstance(model.value, str)
+                    and re.search(REALTIME_ID, model.value, re.I)
+                    and "gpt-live" not in model.value.lower()
+                ):
+                    continue
+                changes.append(
+                    (
+                        model,
+                        (
+                            "("
+                            + repr(self.text_model)
+                            + "\n" * (model.end_lineno - model.lineno)
+                            + ")"
+                        ).encode(),
+                    )
+                )
+                self.replacements.append(
+                    f"{self.files[name]}:{model.lineno} using text model {self.text_model} in the generated bundle"
+                )
+        if any(
+            isinstance(n, ast.Attribute)
+            and n.attr in {"duplex_session", "realtime_session", "realtime_llm_session"}
+            for n in ast.walk(tree)
+        ):
+            self.errors.append(
+                f"{self.files[name]}: live session callbacks cannot use --text-model"
+            )
+
+        return changes
+
     def visit(self, name, file, package):
         if name in self.sources:
             return
@@ -312,13 +431,6 @@ class Project:
         self.sources[name] = self.bundle_text(file, source, tree)
         if source != self.sources[name]:
             tree = ast.parse(self.sources[name], filename=str(file))
-        adapted = bind_close_waits(tree, self.sources[name])
-        if self.engine == "sdk":
-            self.sources[name] = adapted
-        elif adapted != self.sources[name]:
-            self.errors.append(
-                f"{self.files[name]}: waiting on the session close event requires the SDK engine"
-            )
         local_open = {
             c.name
             for c in tree.body
@@ -348,6 +460,33 @@ class Project:
             root = raw.split(".")[0].split("[")[0]
             return aliases.get(root, root) + raw[len(root) :]
 
+        if self.text_model:
+            changes = self.text_model_changes(tree, name, canonical)
+            if changes:
+                self.sources[name] = replace_expressions(self.sources[name], changes)
+                tree = ast.parse(self.sources[name], filename=str(file))
+        adapted = bind_close_waits(tree, self.sources[name])
+        if self.engine == "sdk":
+            self.sources[name] = adapted
+        elif adapted != self.sources[name]:
+            self.errors.append(
+                f"{self.files[name]}: waiting on the session close event requires the SDK engine"
+            )
+        # A handoff target may have its own model. Keep other paths usable,
+        # but surface the finding even if the constructor is never reached.
+        initial_agents = {
+            ast.unparse(kw.value.func)
+            for call_node in ast.walk(tree)
+            if isinstance(call_node, ast.Call)
+            and ast.unparse(call_node.func).endswith(".start")
+            for kw in call_node.keywords
+            if kw.arg == "agent" and isinstance(kw.value, ast.Call)
+        }
+        parents = {
+            child: parent
+            for parent in ast.walk(tree)
+            for child in ast.iter_child_nodes(parent)
+        }
         for node in ast.walk(tree):
             where = (
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
@@ -602,7 +741,64 @@ class Project:
                 ):
                     self.media_requirements.add("IVR keypad navigation")
                     self.errors.append(f"{where}: IVR and DTMF require a live call")
-                if call.endswith(("RealtimeModel", "delete_room")):
+                factory = (
+                    resolved.split(".")[-2]
+                    if "." in resolved and symbol.startswith("with_")
+                    else symbol
+                )
+                direct = factory in {
+                    "RealtimeModel",
+                    "DuplexModel",
+                    "MultimodalLiveModel",
+                } and (
+                    resolved.startswith("livekit.")
+                    or ".realtime." in resolved
+                    or resolved == symbol
+                )
+                model_args = [
+                    k.value
+                    for k in node.keywords
+                    if k.arg == "llm" or (symbol == "LLM" and k.arg == "model")
+                ]
+                if symbol == "LLM":
+                    model_args.extend(node.args[:1])
+                realtime_id = any(
+                    isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)
+                    and re.search(REALTIME_ID, v.value, re.I)
+                    for v in model_args
+                )
+                if direct or realtime_id:
+                    parent = parents.get(node)
+                    owner = (
+                        parents.get(parent)
+                        if isinstance(parent, ast.keyword) and parent.arg == "llm"
+                        else node
+                    )
+                    enclosing = owner
+                    while enclosing and not isinstance(enclosing, ast.ClassDef):
+                        enclosing = parents.get(enclosing)
+                    optional = (
+                        isinstance(owner, ast.Call)
+                        and ast.unparse(owner.func) == "super().__init__"
+                        and factory != "DuplexModel"
+                        and enclosing
+                        and enclosing.name not in initial_agents
+                    )
+                    msg = f"{where}: Realtime model ({factory}) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio."
+                    if factory == "DuplexModel":
+                        msg += " Duplex decision callbacks also need a text classifier."
+                    elif not self.text_model:
+                        msg += " For simple inline models, try --text-model openai/gpt-4o-mini."
+                    else:
+                        msg += (
+                            " Cannot safely replace this expression with --text-model."
+                        )
+                    if optional and not self.text_model:
+                        msg += " This agent will refuse activation in text mode."
+                        self.warnings.append(msg)
+                    self.realtime.append(msg)
+                if call.endswith("delete_room"):
                     self.warnings.append(
                         f"{where}: {call} cannot execute as a voice operation"
                     )
@@ -612,7 +808,6 @@ class Project:
                     "BrowserSession",
                     "AudioResampler",
                     "DuplexSession",
-                    "DuplexModel",
                     "publish_dtmf",
                     "create_sip_participant",
                     "get_session_stats",
@@ -655,6 +850,8 @@ class Project:
             tasks=self.tasks,
             state="automatic: snapshot or bounded replay",
             tools=self.tools,
+            realtime_models=self.realtime,
+            text_model_replacements=self.replacements,
             warnings=self.warnings,
             replay_risks=self.replay_risks,
             errors=self.errors,

@@ -128,6 +128,20 @@ The default warm transfer policy returns HTTP 409 without new state. Set the run
 
 The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build.
 
+### Realtime models
+
+`check` reports `realtime_models` and `text_model_replacements`. The planner detects LiveKit realtime constructors, imported aliases, common realtime model IDs and duplex models. A known session-level model or directly started realtime agent fails preflight. A model inside a potential handoff target produces a warning so the other text paths remain usable. Activating a recognized realtime model fails with HTTP 422 even in simulation. Static analysis cannot resolve every dynamic factory or import. Test every route.
+
+With `--text-model openai/gpt-4o-mini`, the builder can replace an inline `llm=openai.realtime.RealtimeModel(voice="alloy")` or a recognized realtime model string on LiveKit agent, task and session constructors. Only the bundled copy changes. Literal voice, modalities, temperature and model settings from the old constructor are discarded. A factory call with dynamic configuration, tools or additional arguments needs manual review. Duplex models and access to live session callbacks are unsupported. The switch applies to every eligible constructor in the project. Inspect the listed file locations before deploying. The option is available for check, test, dev, build and deploy. Repeat it on each command.
+
+Use the usual provider configuration. The SDK resolves model strings via LiveKit Inference unless a provider override is configured. The portable OpenAI path uses `OPENAI_API_KEY`. An explicit `LIVETXT_MODEL` or custom endpoint can override the selected model. A new model changes the bundle revision. Start a new test conversation.
+
+### Offline SDK exercise
+
+`livetxt dev worker.py --target python --engine sdk --simulate --offline-sdk` runs trusted applications with scripted inference in a fresh SDK subprocess for each turn. It records random seeds, choice draws, SDK short IDs and clock reads in readable signed state. Use synthetic inputs only. Keep secrets and real services out of this mode. The process audit hook rejects common writes, socket operations and subprocess launches even on the first turn. The APSW adapter permits in-memory databases. Python audit hooks do not sandbox arbitrary native libraries. Only local simulation accepts these relaxed preflight rules. There is no deployment flag for them.
+
+A virtual job has no simulation scenario. `ctx.simulation_context()` returns `None`. Job tags and outcomes are returned as `tag`, `tag_removed` and `outcome` events. A virtual participant cannot perform room RPC. No RTC messages or observability uploads are sent by these adapters.
+
 ### MCP connections and handoffs
 
 Keep the agent's existing MCP definitions. Both engines recognize `livekit.agents.mcp` and `livekit.agents.llm.mcp`. The location of a toolset controls its lifetime.
@@ -154,7 +168,7 @@ livetxt dev worker.py --target python --engine sdk
 livetxt deploy worker.py --plan
 ```
 
-The SDK uses the LiveKit transport and MCP client for discovery and fresh calls, including configured authentication headers. Each exchange opens and closes its own connection. A server relying on conversational state held in a connection or process needs external storage. Stdio commands should tolerate repeated startup. The SDK supports the application's synchronous or asynchronous `tool_result_resolver`. Default handling returns text content. Nonblocking progress, long-lived jobs and cross-turn cancellation remain unsupported. The adapter rejects unsupported options during binding.
+The SDK uses the LiveKit transport and MCP client for discovery and fresh calls, including configured authentication headers. Each exchange opens and closes its own connection. A server relying on conversational state held in a connection or process needs external storage. Stdio commands should tolerate repeated startup. The SDK supports the application's synchronous or asynchronous `tool_result_resolver`. Default handling returns text content. By default a tool requesting nonblocking progress is rejected. To wait within the HTTP turn and collect progress with the result, set `LIVETXT_MCP_PROGRESS=events`. Each `mcp_progress` event contains `toolset`, `name`, `progress`, `total` and `message`. The client receives the updates after the tool finishes. Replay and duplicate inputs suppress prior updates. The limit is 64 updates and 16,000 encoded characters per invocation. Keep progress messages free of sensitive information. A budget failure can happen after a tool has run, so use downstream idempotency. The SDK child has an 80-second turn budget. Tools needing duplicate policies or cancellation flags require the SDK. Background jobs, speech during execution and cancellation from a later request remain unsupported.
 
 Discovery follows up to 32 pages and accepts up to 512 tools per server. LiveTxt records completed exchanges for replay, validates the current schema before a new tool call and rejects changed or missing tools. A schema conflict requires reconciliation. A lost acknowledgement before state commit can still repeat a call. Use downstream idempotency for mutations. Keep signed state private because results, catalogs and HTTP responses can contain sensitive data.
 

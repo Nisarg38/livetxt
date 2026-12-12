@@ -1,6 +1,6 @@
 {
   "revision": "296f28b0198dea71211f9a5e5cb8187292ab896a",
-  "scope": "Scripted HTTP conversations on unchanged upstream sources. e2e counts matching local workerd and roomless SDK traces. sdk_only counts additional roomless CPython runs. No remote deployment.",
+  "scope": "Scripted HTTP conversations on unchanged upstream sources. e2e counts matching local workerd and roomless SDK traces. sdk_only counts additional roomless CPython runs. No remote deployment. offline_sdk counts local simulated SDK runs with guarded I/O only. These apps remain blocked for deployment.",
   "counts": {
     "python_files": 83,
     "entrypoints": 29,
@@ -10,7 +10,8 @@
     "sdk_compiled": 13,
     "e2e": 9,
     "sdk_only": 5,
-    "any_engine": 14
+    "any_engine": 17,
+    "offline_sdk": 3
   },
   "frequent_errors": [
     [
@@ -175,7 +176,10 @@
         "order.py:17: unrecorded nondeterminism secrets.choice",
         "agent.py:537: unrecorded operation asyncio.gather"
       ],
-      "e2e": "unverified"
+      "e2e": "offline-sdk",
+      "policy": "--offline-sdk with simulated inference and local state only",
+      "turns": 3,
+      "trace_sha256": "91fe1fd36c7f81a9adb8bcd7a303f747048a2980302c04ecb645705160942740"
     },
     "expressive_agent/agent.py": {
       "category": "text",
@@ -230,7 +234,10 @@
         "agent.py:79: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
         "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
-      "e2e": "unverified"
+      "e2e": "offline-sdk",
+      "policy": "--offline-sdk with simulated inference and local state only",
+      "turns": 4,
+      "trace_sha256": "1e9b01c45ae8a2def03aadbe4aa4bd81915d34d3d06fa58522c5c5b7050774e9"
     },
     "healthcare/agent.py": {
       "category": "text",
@@ -417,7 +424,10 @@
         "tools_services.py:20: install external dependency pydantic on server",
         "ui_view.py:8: install external dependency apsw on server"
       ],
-      "e2e": "unverified"
+      "e2e": "offline-sdk",
+      "policy": "--offline-sdk with simulated inference and local state only",
+      "turns": 3,
+      "trace_sha256": "afe7bd9578d5e34ac089963c77b29313d208d8b6ddf469c4cc9c82b4190d3320"
     },
     "inference/agent.py": {
       "category": "text",
@@ -541,19 +551,18 @@
       ],
       "errors": [
         "Live media required: RTC session statistics. This entrypoint cannot run as stateless text.",
+        "room_stats.py:21: Realtime model (RealtimeModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. For simple inline models, try --text-model openai/gpt-4o-mini.",
         "room_stats.py:6: unsupported dependency google.protobuf.json_format",
         "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
       ],
-      "warnings": [
-        "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
-      ],
+      "warnings": [],
       "sdk_errors": [
         "Live media required: RTC session statistics. This entrypoint cannot run as stateless text.",
+        "room_stats.py:21: Realtime model (RealtimeModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. For simple inline models, try --text-model openai/gpt-4o-mini.",
         "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
       ],
       "sdk_warnings": [
-        "room_stats.py:6: install external dependency google on server",
-        "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
+        "room_stats.py:6: install external dependency google on server"
       ]
     },
     "survey/agent.py": {
@@ -693,13 +702,13 @@
       "category": "text",
       "requires": [],
       "errors": [
+        "gpt_live_decisions.py:40: Realtime model (DuplexModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. Duplex decision callbacks also need a text classifier.",
         "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DecisionEventEnvelope. Check the SDK engine on CPython.",
-        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython.",
-        "gpt_live_decisions.py:40: unsupported text operation inference.DuplexModel"
+        "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython."
       ],
       "warnings": [],
       "sdk_errors": [
-        "gpt_live_decisions.py:40: unsupported text operation inference.DuplexModel"
+        "gpt_live_decisions.py:40: Realtime model (DuplexModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. Duplex decision callbacks also need a text classifier."
       ],
       "sdk_warnings": [],
       "e2e": "unverified"
@@ -787,7 +796,7 @@
         "otel_trace.py:72: unsupported dependency opentelemetry.sdk.trace.export"
       ],
       "warnings": [
-        "otel_trace.py:138: openai.realtime.RealtimeModel cannot execute as a voice operation"
+        "otel_trace.py:138: Realtime model (RealtimeModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. For simple inline models, try --text-model openai/gpt-4o-mini. This agent will refuse activation in text mode."
       ],
       "sdk_errors": [],
       "sdk_warnings": [
@@ -796,7 +805,7 @@
         "otel_trace.py:6: install external dependency opentelemetry on server",
         "otel_trace.py:71: install external dependency opentelemetry on server",
         "otel_trace.py:72: install external dependency opentelemetry on server",
-        "otel_trace.py:138: openai.realtime.RealtimeModel cannot execute as a voice operation"
+        "otel_trace.py:138: Realtime model (RealtimeModel) requires a live session. Select a text LLM for this path, e.g. llm='openai/gpt-4o-mini'. The SDK container cannot supply live audio. For simple inline models, try --text-model openai/gpt-4o-mini. This agent will refuse activation in text mode."
       ],
       "e2e": "sdk-only",
       "turns": 2,

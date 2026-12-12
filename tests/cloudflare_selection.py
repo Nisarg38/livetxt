@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from corpus import scan
-from text_score import CLI, cases, exercise
+from text_score import CLI, cases, exercise, run_turns
 
 parser = argparse.ArgumentParser()
 parser.add_argument("archive", type=Path)
@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert primary.returncode == 0 and "workers / portable" in primary.stdout
     fallback = "voice_agents/otel_trace.py"
     sdk = plan(fallback)
+    assert "Realtime model" in sdk.stderr
     assert (
         sdk.returncode == 0
         and "cloudflare / sdk" in sdk.stdout
@@ -73,6 +74,58 @@ with tempfile.TemporaryDirectory() as folder:
         OTEL_EXPORTER_OTLP_TRACES_TIMEOUT="1",
     ):
         trace = exercise(entry, [cases("otel")], "python", "sdk")
+        handoff = run_turns(
+            entry,
+            [
+                [
+                    dict(
+                        request=dict(
+                            input="Transfer me",
+                            model_frames=[
+                                "Hello",
+                                dict(name="transfer_to_alloy", args={}),
+                                "Alloy",
+                            ],
+                        ),
+                        expect=dict(
+                            messages=["Hello", "Alloy"], state=dict(agent="Alloy")
+                        ),
+                    ),
+                    dict(
+                        request=dict(
+                            input="Weather in Paris?",
+                            model_frames=[
+                                dict(
+                                    name="lookup_weather", args=dict(location="Paris")
+                                ),
+                                "Sunny",
+                            ],
+                        ),
+                        expect=dict(messages=["Sunny"], state=dict(agent="Alloy")),
+                    ),
+                    dict(
+                        request=dict(
+                            input="Back to Kelly",
+                            model_frames=[
+                                dict(name="transfer_to_kelly", args={}),
+                                "Back",
+                            ],
+                        ),
+                        expect=dict(messages=["Back"], state=dict(agent="Kelly")),
+                    ),
+                ]
+            ],
+            "python",
+            "sdk",
+            {},
+            text_model="openai/gpt-4o-mini",
+        )
+        assert "70 degrees" in handoff[1][3][0][2]
+        assert [row[3][0][0] for row in handoff] == [
+            "transfer_to_alloy",
+            "lookup_weather",
+            "transfer_to_kelly",
+        ]
     assert [t[0] for t in trace[0][3]] == ["lookup_weather"]
     assert hashlib.sha256(entry.read_bytes()).digest() == before
     print(

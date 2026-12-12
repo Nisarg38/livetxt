@@ -19,6 +19,21 @@ local = build_opener(ProxyHandler({}))
 
 @contextlib.contextmanager
 def serve(command, directory):
+    # Wrangler also claims internal sockets after we release the selected port.
+    # Retry only binding failures before handing a URL to the caller.
+    with contextlib.ExitStack() as stack:
+        for attempt in range(3):
+            try:
+                url = stack.enter_context(_serve_once(command, directory))
+                break
+            except RuntimeError as exc:
+                if attempt == 2 or "address already in use" not in str(exc).lower():
+                    raise
+        yield url
+
+
+@contextlib.contextmanager
+def _serve_once(command, directory):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
@@ -83,7 +98,9 @@ def match(actual, expected, path):
         raise ValueError(f"{path} mismatch, expected {expected!r}, got {actual!r}")
 
 
-def run_cases(worker, target, cases, engine="portable", requirements=None):
+def run_cases(
+    worker, target, cases, engine="portable", requirements=None, *, text_model=None
+):
     steps = json.loads(cases.read_text())
     if not isinstance(steps, list) or not steps:
         raise ValueError("Expected a nonempty JSON list of turns")
@@ -104,6 +121,8 @@ def run_cases(worker, target, cases, engine="portable", requirements=None):
             engine,
             "--simulate",
         ]
+        if text_model:
+            command.extend(["--text-model", text_model])
         if requirements:
             command.extend(["--requirements", str(requirements.resolve())])
         states = {}

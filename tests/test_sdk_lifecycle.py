@@ -152,3 +152,86 @@ def test_simulation_rejects_unrecorded_write(tmp_path, monkeypatch):
         response.body
     )
     assert not Path("should-not-exist").exists()
+
+
+def test_offline_sdk_is_local_and_denies_first_turn_write(tmp_path, monkeypatch):
+    from livetxt.testing import serve
+    import httpx
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "worker.py"
+    marker = tmp_path / "blocked.txt"
+    path.write_text(
+        ENTRY.replace("await ctx.connect()", f"open({str(marker)!r}, 'w').close()")
+    )
+    with pytest.raises(ValueError, match="offline-sdk"):
+        build(path, "blocked", False, True, "python", "sdk", offline_sdk=True)
+    with pytest.raises(ValueError, match="unrecorded operation open"):
+        build(path, "blocked", True, True, "python", "sdk")
+    with serve(
+        [
+            Path(sys.executable).parent / "livetxt",
+            "dev",
+            path,
+            "--target",
+            "python",
+            "--engine",
+            "sdk",
+            "--simulate",
+            "--offline-sdk",
+        ],
+        tmp_path,
+    ) as url:
+        r = httpx.post(
+            url + "/v1/run",
+            json=dict(id="a", conversation="local", input="Hi", model_frames=["hello"]),
+            timeout=90,
+        )
+        assert (
+            r.status_code == 409
+            and "offline SDK" in r.json()["error"]
+            and "state" not in r.json()
+        ), r.text[:300]
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_job_tags_survive_cold_turns(engine):
+    source = """
+from livekit.agents import Agent, AgentSession, AgentServer, cli,get_job_context, function_tool
+class Desk(Agent):
+    @function_tool
+    async def mark(self):
+        tags=get_job_context().tagger
+        if "customer" in tags.tags:
+            previous=tags.outcome_reason
+            tags.remove("customer")
+            tags.success("done")
+            return previous
+        tags.add("customer",metadata={"level":1})
+        tags.fail("pending")
+        return tags.outcome
+server=AgentServer()
+@server.rtc_session()
+async def job(ctx):
+    await AgentSession(llm="openai/gpt-4o-mini").start(agent=Desk(instructions="Help"),room=ctx.room)
+if __name__=="__main__":cli.run_app(server)
+"""
+    turns = run_agent(
+        source,
+        engine=engine,
+        turns=[
+            dict(input=str(i), model_frames=[dict(name="mark", args={}), "ok"])
+            for i in range(2)
+        ],
+    )
+    for i, (status, body) in enumerate(turns):
+        assert status == 200, body
+        tags = [
+            e for e in body["events"] if e["type"] in ("tag", "tag_removed", "outcome")
+        ]
+        assert [e["type"] for e in tags] == ["tag_removed" if i else "tag", "outcome"]
+        assert tags[-1]["outcome"] == ("success" if i else "fail")
+        assert next(e["output"] for e in body["events"] if e["type"] == "tool") == (
+            "pending" if i else "fail"
+        )

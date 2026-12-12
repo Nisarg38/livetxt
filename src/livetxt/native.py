@@ -104,6 +104,7 @@ def sdk_modules(turn):
     turn.wait_for_close = wait_for_close
     turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
     turn.env.LIVETXT_ACTION_KEY = os.environ.get("LIVETXT_ACTION_KEY")
+    turn.env.LIVETXT_MCP_PROGRESS = os.environ.get("LIVETXT_MCP_PROGRESS")
     turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
     turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
     custom = (
@@ -131,10 +132,19 @@ def sdk_modules(turn):
     # hook lives only until _exit and does not modify the HTTP server.
     fixture = DEV and SIMULATION and TARGET == "python" and "SDK_FIXTURE" in globals()
 
+    offline = globals().get("OFFLINE_SDK", False)
+
     def replay_guard(event, args):
         replay = turn.journal.replaying
-        if not replay and not fixture:
+        if not replay and not fixture and not offline:
             return
+        if offline and event in {
+            "socket.getaddrinfo",
+            "socket.gethostbyname",
+            "socket.gethostbyaddr",
+            "socket.getnameinfo",
+        }:
+            turn.fail(Failure("DNS is unavailable in offline SDK mode", 409))
         if fixture and event in {"socket.connect", "socket.getaddrinfo"}:
             address = args[1][0] if event == "socket.connect" else args[0]
             if address not in ("127.0.0.1", "::1"):
@@ -163,11 +173,13 @@ def sdk_modules(turn):
             "os.posix_spawn",
         }:
             return
-        scope = "SDK replay" if replay else "local fixture"
+        scope = (
+            "offline SDK" if offline else ("SDK replay" if replay else "local fixture")
+        )
         turn.fault = Failure(f"Unrecorded I/O during {scope}: {event}", 409)
         raise turn.fault
 
-    if turn.journal.replaying or fixture:
+    if turn.journal.replaying or fixture or offline:
         sys.addaudithook(replay_guard)
 
     def fault(exc):
@@ -303,6 +315,11 @@ def sdk_modules(turn):
             return stream
 
     def options(kw, session=False):
+        model = kw.get("llm")
+        if realtime_model(model) or isinstance(model, llm.RealtimeModel):
+            turn.fail(
+                Failure("Realtime model requires a text LLM before activation", 422)
+            )
         for attr in (
             "expressive",
             "stt_context_options",
@@ -492,7 +509,9 @@ def sdk_modules(turn):
         )
 
     sim = DEV and SIMULATION
-    inference = proxy(agents.inference, STT=Options, TTS=Options, TurnDetector=Options)
+    inference = proxy(
+        agents.inference, STT=Options, TTS=Options, VAD=Options, TurnDetector=Options
+    )
 
     def text_end_call(**kwargs):
         @llm.function_tool
@@ -559,10 +578,81 @@ def sdk_modules(turn):
         job=proxy(agents.job, get_job_context=lambda required=True: turn.ctx),
     )
     turn.modules["livekit"] = proxy(livekit, agents=interface)
+    if offline:
+        import secrets
+
+        def recorded(kind, make):
+            def sample(*args, **kw):
+                return turn.journal.record(
+                    kind,
+                    [args, kw],
+                    None if turn.journal.replaying else make(*args, **kw),
+                )
+
+            return sample
+
+        interface.utils = proxy(
+            agents.utils, shortuuid=recorded("sdk.id", agents.utils.shortuuid)
+        )
+        turn.modules["secrets"] = proxy(
+            secrets, choice=recorded("secrets.choice", secrets.choice)
+        )
+        import random, datetime
+
+        class RecordedRandom(random.Random):
+            def seed(self, a=None, version=2):
+                if a is None:
+                    a = recorded("random.seed", secrets.randbits)(128)
+                return super().seed(a, version)
+
+        turn.modules["random"].Random = RecordedRandom
+
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                stamp = recorded(
+                    "datetime.now",
+                    lambda zone: datetime.datetime.now(
+                        datetime.timezone.utc
+                    ).timestamp(),
+                )(str(tz))
+                return cls.fromtimestamp(stamp, tz)
+
+        turn.modules["datetime"].datetime = Clock
+        if any("apsw" in s.co_names for s in PROGRAMS.values()):
+            import apsw
+
+            class MemoryConnection(apsw.Connection):
+                def __init__(self, filename, *args, **kwargs):
+                    if filename != ":memory:":
+                        turn.fail(Failure("Offline SDK requires in-memory SQLite", 409))
+                    super().__init__(filename, *args, **kwargs)
+                    self.set_authorizer(self._authorize)
+
+                def _authorize(self, op, *rest):
+                    return (
+                        apsw.SQLITE_DENY if op == apsw.SQLITE_ATTACH else apsw.SQLITE_OK
+                    )
+
+                def deserialize(self, *args, **kwargs):
+                    # SQLite implements deserialize through an internal ATTACH.
+                    self.set_authorizer(None)
+                    try:
+                        return super().deserialize(*args, **kwargs)
+                    finally:
+                        self.set_authorizer(self._authorize)
+
+            turn.modules["apsw"] = proxy(apsw, Connection=MemoryConnection)
     if sim or custom:
 
         class DirectModel(Model):
             def __init__(self, *args, **kwargs):
+                if realtime_model(kwargs.get("model", args[0] if args else None)):
+                    turn.fail(
+                        Failure(
+                            "Realtime model requires a text LLM before activation", 422
+                        )
+                    )
                 super().__init__(None)
 
             @classmethod
@@ -789,7 +879,10 @@ async def native_mcp(turn, toolset):
     journal = turn.journal
 
     async def exchange(spec=None, args=None):
-        key = [identity, spec, args]
+        progress = bool(
+            spec and (toolset.options.get(spec["name"]) or {}).get("report_progress")
+        )
+        key = [identity, spec, args, progress]
         kind = "mcp.invoke" if spec else "mcp.list"
         if journal.replaying:
             try:
@@ -868,10 +961,23 @@ async def native_mcp(turn, toolset):
                     elif [t for t in visible if t["name"] == spec["name"]] != [spec]:
                         changed = True
                     else:
-                        result = await client.call_tool(spec["name"], args)
-                        value = result.model_dump(
-                            mode="json", by_alias=True, exclude_none=True
+                        updates = []
+
+                        async def collect_update(done, total=None, message=None):
+                            if len(updates) <= 64:
+                                updates.append([done, total, message])
+
+                        result = await client.call_tool(
+                            spec["name"],
+                            args,
+                            progress_callback=collect_update if progress else None,
                         )
+                        value = [
+                            result.model_dump(
+                                mode="json", by_alias=True, exclude_none=True
+                            ),
+                            updates,
+                        ]
         except Exception:
             turn.fail(Failure("MCP connection or request failed", 502))
         if changed:

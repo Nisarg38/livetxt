@@ -558,6 +558,8 @@ class SessionBase(EventEmitter):
         agent = self.entry_agent
         del self.entry_agent
         old = turn.previous
+        turn.ctx.tagger.tags = set(old["snapshot"].get("tags", []))
+        turn.ctx.tagger.outcome_reason = old["snapshot"].get("outcome_reason")
         turn.ctx.room.local_participant.attributes.clear()
         turn.ctx.room.local_participant.attributes.update(old["snapshot"]["attributes"])
         self.history = History.from_dict(old["history"])
@@ -567,6 +569,8 @@ class SessionBase(EventEmitter):
         await self.activate(agent, resume=True)
 
     async def activate(self, agent, resume=False):
+        if realtime_model(agent.llm) or realtime_model(self.llm):
+            raise Failure("Realtime model requires a text LLM before activation", 422)
         previous = getattr(self, "current_agent", None)
         if previous and hasattr(previous, "on_exit"):
             await previous.on_exit()
@@ -1266,6 +1270,14 @@ class Snapshot:
         root = self.pack([self.session.current_agent, self.session.userdata])
         return {
             "format": 2,
+            **(
+                {
+                    "tags": sorted(self.turn.ctx.tagger.tags),
+                    "outcome_reason": self.turn.ctx.tagger.outcome_reason,
+                }
+                if self.turn.ctx.tagger.tags or self.turn.ctx.tagger.outcome_reason
+                else {}
+            ),
             "attributes": dict(self.turn.ctx.room.local_participant.attributes),
             "root": root,
             "nodes": self.nodes,
@@ -1350,7 +1362,19 @@ class Snapshot:
 
 
 class Realtime(Options):
-    pass
+    @classmethod
+    def with_azure(cls, **kwargs):
+        return cls(**kwargs)
+
+
+def realtime_model(model):
+    import re
+
+    if isinstance(model, Realtime):
+        return True
+    if isinstance(model, OpenAI):
+        model = getattr(model, "model", None)
+    return isinstance(model, str) and bool(re.search(REALTIME_ID, model, re.I))
 
 
 class UsageCollector:
@@ -1939,7 +1963,7 @@ async def mcp_catalog(page):
     raise Failure("MCP pagination limit exceeded", 502)
 
 
-def mcp_payload(resp, number):
+def mcp_payload(resp, number, updates=None):
     if "text/event-stream" not in resp.headers.get("content-type", "").lower():
         return resp.json()
     # A Streamable HTTP POST may return a finite SSE response with notifications.
@@ -1952,6 +1976,22 @@ def mcp_payload(resp, number):
         ]
         if lines:
             value = json.loads("\n".join(lines))
+            if (
+                updates is not None
+                and isinstance(value, dict)
+                and value.get("method") == "notifications/progress"
+            ):
+                params = value.get("params") or {}
+                if isinstance(params, dict) and params.get("progressToken") == str(
+                    number
+                ):
+                    updates.append(
+                        [
+                            params.get("progress"),
+                            params.get("total"),
+                            params.get("message"),
+                        ]
+                    )
             if isinstance(value, dict) and value.get("id") == number:
                 matches.append(value)
     if len(matches) != 1:
@@ -1995,7 +2035,7 @@ class MCPToolset:
         headers = {**server.headers, "accept": "application/json, text/event-stream"}
         client = http_adapter(turn).AsyncClient(timeout=server.timeout)
 
-        async def rpc(method, params, number):
+        async def rpc(method, params, number, updates=None):
             body = dict(jsonrpc="2.0", method=method, params=params)
             if number is not None:
                 body["id"] = number
@@ -2005,7 +2045,7 @@ class MCPToolset:
             if number is None:
                 return
             try:
-                payload = mcp_payload(resp, number)
+                payload = mcp_payload(resp, number, updates)
                 if (
                     payload["jsonrpc"] != "2.0"
                     or type(payload["id"]) is not int
@@ -2047,9 +2087,13 @@ class MCPToolset:
             if [t for t in catalog if t["name"] == spec["name"]] != [spec]:
                 turn.mcp_fail(Failure("MCP tool unavailable or schema changed", 409))
             next_id += 1
-            return await rpc(
-                "tools/call", dict(name=spec["name"], arguments=args), next_id
-            )
+            params = dict(name=spec["name"], arguments=args)
+            updates = None
+            if (self.options.get(spec["name"]) or {}).get("report_progress"):
+                params["_meta"] = {"progressToken": str(next_id)}
+                updates = []
+            result = await rpc("tools/call", params, next_id, updates)
+            return result, updates
 
         return self.bind(turn, await mcp_catalog(page), call, decorate, error)
 
@@ -2059,8 +2103,13 @@ class MCPToolset:
         def make_tool(spec):
             name = spec["name"]
             options = dict(self.options.get(name) or {})
-            if options.pop("report_progress", False):
-                raise Failure(f"MCP tool {name} requires nonblocking progress")
+            if (
+                options.pop("report_progress", False)
+                and getattr(turn.env, "LIVETXT_MCP_PROGRESS", None) != "events"
+            ):
+                raise Failure(
+                    f"MCP tool {name} requires nonblocking progress. Set LIVETXT_MCP_PROGRESS=events to wait for completion and return progress events."
+                )
             if ENGINE != "sdk":
                 if options.pop("on_duplicate", "allow") != "allow":
                     raise Failure("MCP duplicate policies require the SDK engine")
@@ -2074,7 +2123,30 @@ class MCPToolset:
                 if server.allowed is not None and name not in server.allowed:
                     turn.mcp_fail(Failure("MCP tool no longer allowed", 409))
                 try:
-                    result = await call(spec, raw_arguments)
+                    result, updates = await call(spec, raw_arguments)
+                    if updates:
+                        if len(updates) > 64 or len(encode(updates)) > 16000:
+                            raise Failure("MCP progress exceeds turn budget", 413)
+                        for progress, total, message in updates:
+                            if (
+                                type(progress) not in (int, float)
+                                or (
+                                    total is not None
+                                    and type(total) not in (int, float)
+                                )
+                                or (
+                                    message is not None and not isinstance(message, str)
+                                )
+                            ):
+                                raise Failure("Invalid MCP progress", 502)
+                            turn.event(
+                                "mcp_progress",
+                                name=name,
+                                toolset=self.id,
+                                progress=progress,
+                                total=total,
+                                message=message,
+                            )
                 except Failure as exc:
                     turn.mcp_fail(exc)
                 if server.resolver is not None and not result.get("isError"):
@@ -2204,6 +2276,47 @@ class TextResource:
         if not self.is_file():
             raise FileNotFoundError(self.name)
         return self.entries[self.name].encode().decode(encoding)
+
+
+class TextTagger:
+    """Expose job tags as caller-owned events. No telemetry service required."""
+
+    def __init__(self, turn):
+        self.turn = turn
+        self.tags = set()
+        self.outcome_reason = None
+
+    def _emit(self, kind, **payload):
+        if not (self.turn.previous and self.turn.booting):
+            self.turn.event(kind, **payload)
+
+    def add(self, tag, *, metadata=None):
+        self.tags.add(tag)
+        self._emit("tag", tag=tag, metadata=metadata)
+
+    def remove(self, tag):
+        if tag in self.tags:
+            self.tags.remove(tag)
+            self._emit("tag_removed", tag=tag)
+
+    @property
+    def outcome(self):
+        if "lk.success" in self.tags:
+            return "success"
+        if "lk.fail" in self.tags:
+            return "fail"
+
+    def success(self, reason=None):
+        self._outcome("success", "fail", reason)
+
+    def fail(self, reason=None):
+        self._outcome("fail", "success", reason)
+
+    def _outcome(self, result, other, reason):
+        self.tags.discard("lk." + other)
+        self.tags.add("lk." + result)
+        self.outcome_reason = reason
+        self._emit("outcome", outcome=result, reason=reason)
 
 
 class Turn:
@@ -2664,22 +2777,6 @@ class Turn:
             dotenv=NS(load_dotenv=lambda *a, **k: False),
         )
 
-        if ENGINE == "sdk":
-            self.voice_plugins = plugins
-            sdk_modules(self)
-        import importlib
-
-        def import_module(name, package=None):
-            resolved = resolve_name(name, package)
-            if resolved in PROGRAMS:
-                return execute(resolved)
-            return importlib.import_module(name, package)
-
-        local_importlib = ModuleType("importlib")
-        vars(local_importlib).update(vars(importlib))
-        local_importlib.import_module = import_module
-        self.modules["importlib"] = local_importlib
-
         # Each request owns its RNG. Replay draws from the signed transcript.
         import random
 
@@ -2735,6 +2832,21 @@ class Turn:
         vars(calendar).update(vars(datetime))
         calendar.date = LocalDate
         self.modules["datetime"] = calendar
+        if ENGINE == "sdk":
+            self.voice_plugins = plugins
+            sdk_modules(self)
+        import importlib.resources
+
+        def import_module(name, package=None):
+            resolved = resolve_name(name, package)
+            if resolved in PROGRAMS:
+                return execute(resolved)
+            return importlib.import_module(name, package)
+
+        local_importlib = ModuleType("importlib")
+        vars(local_importlib).update(vars(importlib))
+        local_importlib.import_module = import_module
+        self.modules["importlib"] = local_importlib
 
         def imports(name, globals=None, locals=None, fromlist=(), level=0):
             if level:
@@ -2942,8 +3054,14 @@ class Turn:
         def skip_rpc(*args, **kw):
             return args[0] if args and callable(args[0]) else lambda fn: fn
 
+        async def no_rpc(**kwargs):
+            raise Failure("No RTC peer in text mode", 409)
+
         room.local_participant = Options(
-            attributes={}, set_attributes=set_attributes, register_rpc_method=skip_rpc
+            perform_rpc=no_rpc,
+            attributes={},
+            set_attributes=set_attributes,
+            register_rpc_method=skip_rpc,
         )
         room.remote_participants = {participant.identity: participant}
 
@@ -2958,6 +3076,8 @@ class Turn:
         self.ctx = Options(
             room=room,
             connect=connect,
+            simulation_context=lambda: None,
+            tagger=TextTagger(self),
             wait_for_participant=wait_for_participant,
             job=Options(metadata=room.metadata, room=room),
             log_context_fields={},
