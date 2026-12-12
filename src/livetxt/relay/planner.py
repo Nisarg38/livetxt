@@ -84,14 +84,23 @@ def propose(facts):
 def rules(rows):
     """Repeat numeric tool turns with a final reply. Avoid repeating confirmations."""
     steps = []
-    for i, row in enumerate(rows, 1):
+    numeric = False
+    for i, row in enumerate(rows[:16], 1):
         frames = row.get("model_frames", [])
         steps.append(i)
-        if (
-            len(frames) > 1
-            and isinstance(frames[0], dict)
-            and isinstance(frames[-1], str)
-            and any(type(v) is int and v > 0 for v in frames[0].get("args", {}).values())
-        ):
+        scalable = any(
+            type(v) is int and v > 0
+            for frame in frames
+            if isinstance(frame, dict)
+            for call in frame.get("calls", [frame])
+            for v in call.get("args", {}).values()
+        )
+        numeric |= scalable
+        if scalable and isinstance(frames[-1], str) and len(steps) + len(rows) - i < 16:
             steps.append(i)
-    return validate({"steps": steps * max(1, 12 // len(steps)), "scale": 5}, len(rows))
+    steps *= max(1, 12 // len(steps))
+    if not numeric and len(steps) == len(rows):
+        # A shorter prefix is still a reachable conversation. Never repeat
+        # an arbitrary terminal action just to make the proposal distinct.
+        steps.pop()
+    return validate({"steps": steps, "scale": 5}, len(rows))

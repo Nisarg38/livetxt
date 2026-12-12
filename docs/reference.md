@@ -26,9 +26,15 @@ Use `on_user_turn_completed(turn_ctx, new_message)` to inject retrieval results 
 
 The SDK adapter waits for unawaited greeting and moderation speech before sending the response. Calling `shutdown(drain=False)` interrupts queued speech and prevents further model output. Constructing an `EndCallTool` with voice options is supported. Invoking it returns a conflict because no call exists.
 
-An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx` and a first-generation `tool_choice`. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
+An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx`, a list of tool names in `tools` and a first-generation `tool_choice`. An empty list offers no tools. The portable runtime honors `ToolFlag.IGNORE_ON_ENTER` for greeting generation. It accepts `ToolFlag.CANCELLABLE` but cannot interrupt an already executing synchronous tool. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
 
 ### Tool recovery
+
+For LiveKit Agents 1.8.11 compatibility, portable tool outputs use Python string formatting. A boolean result becomes `True` or `False`, a dictionary becomes Python dictionary text, and `None` produces empty output. Raw dataclass and Pydantic instances produce an error result. Typed arguments and structured session userdata remain supported. To give a model JSON text, return an explicitly serialized string.
+
+Both simulators accept a model frame such as `{"content":"Checking","calls":[{"name":"lookup","args":{"sku":"A1"}}]}`. The portable stream emits the accompanying text as a delta before the tool result. The SDK can execute independent tools concurrently. Avoid batches with order-dependent side effects.
+
+The portable import surface includes `livekit.plugins.anthropic`, `google` and `groq` for text configuration. These adapters require simulation or a configured OpenAI-compatible endpoint. They do not implement those providers’ native protocols. The shared HTTP adapter supports `AsyncClient.head()` and the `HTTPError`, `HTTPStatusError`, `RequestError`, `TimeoutException` and `ConnectError` hierarchy. Replay limits and SDK transport faults still abort the turn.
 
 On the portable engine an unknown tool or invalid arguments produce an error result for the model. A Python tool exception or an unsupported result also produces an error event with a generic message. Intentional `ToolError` messages are visible to the model. The model can correct the call. Runtime failures such as a replay conflict or denied voice operation still fail the request. After a handoff or when the tool budget runs out, LiveTxt requests a text reply with `tool_choice="none"`. Simulations need a final text frame for that reply. If the model asks for another tool at that point, the portable engine returns HTTP 502 without executing that extra tool. Previously completed external writes still require idempotency.
 
@@ -74,7 +80,7 @@ Only build trusted projects. All bundled code can execute on each turn. Review t
 
 ### Application configuration
 
-If an agent reads `os.getenv("CATALOG_URL")`, `os.environ.get("SHOP_TOKEN")` or `os.environ["SHOP_TOKEN"]`, the portable Worker looks up those literal names in the current request's string bindings. The build records names only. Computed keys and enumerating every binding are unsupported. LiveTxt reserves `LIVETXT_*`. For local Workers, add application bindings to the generated development directory's private `.dev.vars` and restart `livetxt dev`. Configure deployed bindings separately.
+The portable Worker recognizes `os.getenv("CATALOG_URL")`, `os.environ.get("SHOP_TOKEN")`, `os.environ["SHOP_TOKEN"]`, `os.getenv(key="SHOP_TOKEN", default="")` and `"SHOP_TOKEN" in os.environ`. It looks up those literal names in the current request's string bindings. The build records names only. Computed keys and enumerating every binding are unsupported. LiveTxt reserves `LIVETXT_*`. For local Workers, add application bindings to the generated development directory's private `.dev.vars` and restart `livetxt dev`. Configure deployed bindings separately.
 
 For Docker and Cloudflare Containers, list every extra name explicitly. For example, with the two variables already set in the host environment, run
 

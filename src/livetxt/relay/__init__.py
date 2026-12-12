@@ -71,9 +71,10 @@ def expand(steps, plan):
             row = copy.deepcopy(steps[n - 1]["request"])
             for frame in row.get("model_frames", []):
                 if isinstance(frame, dict):
-                    for k, v in frame["args"].items():
-                        if type(v) is int and v > 0:
-                            frame["args"][k] = v * plan["scale"]
+                    for call in frame.get("calls", [frame]):
+                        for k, v in call.get("args", {}).items():
+                            if type(v) is int and v > 0:
+                                call["args"][k] = v * plan["scale"]
             extra.append({"request": row})
         if extra == [{"request": s["request"]} for s in steps]:
             raise ValueError("Proposal repeats baseline")

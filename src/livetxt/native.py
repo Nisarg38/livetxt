@@ -162,14 +162,19 @@ def sdk_modules(turn):
                     if isinstance(frame, str):
                         delta = llm.ChoiceDelta(content=frame)
                     elif isinstance(frame, dict):
+                        batch = frame.get("calls", [frame])
+                        if not isinstance(batch, list) or not 1 <= len(batch) <= 16:
+                            raise Failure("Invalid tool batch")
                         delta = llm.ChoiceDelta(
+                            content=frame.get("content"),
                             tool_calls=[
                                 llm.FunctionToolCall(
-                                    name=frame["name"],
-                                    arguments=encode(frame["args"]),
-                                    call_id=turn.call_id(),
+                                    name=call["name"],
+                                    arguments=encode(call["args"]),
+                                    call_id=turn.call_id() + str(i),
                                 )
-                            ]
+                                for i, call in enumerate(batch)
+                            ],
                         )
                     else:
                         raise Failure("Missing SDK model frame")
@@ -417,6 +422,19 @@ def sdk_modules(turn):
     )
     turn.modules["livekit"] = proxy(livekit, agents=interface)
     if sim or custom:
+
+        class DirectModel(Model):
+            def __init__(self, *args, **kwargs):
+                super().__init__(None)
+
+            @classmethod
+            def with_ollama(cls, **kwargs):
+                return cls(**kwargs)
+
+            with_groq = with_ollama
+
+        for name in ("openai", "anthropic", "google", "groq"):
+            getattr(turn.voice_plugins, name).LLM = DirectModel
         turn.modules["livekit"].plugins = turn.voice_plugins
     interface.voice = proxy(
         agents.voice,
@@ -451,7 +469,9 @@ async def sdk_finish(turn):
             try:
                 await active.on_user_turn_completed(context, message)
             except StopResponse:
-                pass
+                update = session._update_activity_atask
+                if update is not None:
+                    await update
             else:
                 if before != context.to_dict():
                     session._turn_context = context

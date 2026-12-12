@@ -930,6 +930,10 @@ if __name__ == "__main__":
             },
         )
         assert st1 == 200 and st2 == 200
+        assert [e["text"] for e in b1["events"] if e["type"] == "delta"] == [
+            "Checking.",
+            "Pong.",
+        ]
         roles = [m["role"] for m in srv.completion_requests[-1]["json"]["messages"]]
         assert not any(a == b == "assistant" for a, b in itertools.pairwise(roles))
 

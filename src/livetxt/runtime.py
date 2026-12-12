@@ -1,6 +1,6 @@
 from dataclasses import asdict, is_dataclass, fields
 from importlib.util import resolve_name
-from enum import Enum
+from enum import Enum, Flag
 import typing
 import types
 from types import ModuleType
@@ -33,7 +33,15 @@ class Options(NS):
         return cls
 
 
-def function_tool(fn=None, *, name=None, description=None, raw_schema=None):
+class ToolFlag(Flag):
+    NONE = 0
+    IGNORE_ON_ENTER = 1
+    CANCELLABLE = 2
+
+
+def function_tool(
+    fn=None, *, name=None, description=None, raw_schema=None, flags=ToolFlag.NONE
+):
     def decorate(f):
         # A registration owns its metadata, even when the callable is shared.
         if inspect.ismethod(f):
@@ -54,6 +62,7 @@ def function_tool(fn=None, *, name=None, description=None, raw_schema=None):
         if raw_schema:
             f.raw_schema = raw_schema
         f.tool_name = name or (raw_schema or {}).get("name") or f.__name__
+        f.flags = flags
         f.description = description or inspect.getdoc(f) or ""
         return f
 
@@ -185,6 +194,8 @@ class Agent(Options):
                 self.tools.append(getattr(self, key))
         if getattr(self, "chat_ctx", None) is not None:
             self.chat_ctx = self.chat_ctx.copy(tools=self.tools)
+        else:
+            self.chat_ctx = History()
 
     @property
     def llm(self):
@@ -306,6 +317,34 @@ class History:
             (item for item in self.items if getattr(item, "id", None) == item_id), None
         )
 
+    def messages(self):
+        return [item for item in self.items if item.type == "message"]
+
+    def index_by_id(self, item_id):
+        return next(
+            (
+                i
+                for i, item in enumerate(self.items)
+                if getattr(item, "id", None) == item_id
+            ),
+            None,
+        )
+
+    def insert(self, item):
+        for value in item if isinstance(item, (list, tuple)) else [item]:
+            at = getattr(value, "created_at", None)
+            index = len(self.items)
+            if at is not None:
+                while index and getattr(self.items[index - 1], "created_at", at) > at:
+                    index -= 1
+            self.items.insert(index, value)
+
+    def merge(self, other_chat_ctx, **filters):
+        for item in other_chat_ctx.copy(**filters).items:
+            if not getattr(item, "id", None) or self.index_by_id(item.id) is None:
+                self.insert(item)
+        return self
+
     def truncate(self, *, max_items):
         if max_items < 0:
             raise ValueError("max_items must be non-negative")
@@ -329,7 +368,7 @@ class History:
                 index += 1
             kw["id"] = f"msg_{index}"
         item = Message(**kw)
-        self.items.append(item)
+        self.insert(item)
         return item
 
     def to_dict(self, **kw):
@@ -487,7 +526,11 @@ class SessionBase(EventEmitter):
                 "agent_state_changed", old_state="initializing", new_state="listening"
             )
             if hasattr(agent, "on_enter"):
-                await agent.on_enter()
+                self.entering = agent
+                try:
+                    await agent.on_enter()
+                finally:
+                    self.entering = None
             await self.drain()
 
     def update_agent(self, agent):
@@ -522,6 +565,8 @@ class SessionBase(EventEmitter):
             await self.pending.pop(0)
 
     async def append(self, item):
+        if not getattr(item, "id", None):
+            item.id = "item_" + self.turn.call_id() + "_" + str(len(self.history.items))
         self.history.items.append(item)
         if self.current_agent.chat_ctx is not self.history:
             self.current_agent.chat_ctx.items.append(item)
@@ -543,11 +588,14 @@ class SessionBase(EventEmitter):
         return self.schedule(lambda: self.send(text, add_to_chat_ctx))
 
     def generate_reply(self, *, instructions=None, user_input=None, **kw):
+        entering = getattr(self, "entering", None) is self.current_agent
         return self.schedule(
             lambda: self.reply(
                 user_input,
                 instructions,
                 tool_choice=kw.get("tool_choice"),
+                allowed=kw.get("tools", NOT_GIVEN),
+                entering=entering,
                 chat_ctx=kw.get("chat_ctx"),
             )
         )
@@ -566,6 +614,8 @@ class SessionBase(EventEmitter):
         *,
         budget=None,
         incoming=False,
+        allowed=NOT_GIVEN,
+        entering=False,
         chat_ctx=None,
         tool_choice=None,
     ):
@@ -600,10 +650,20 @@ class SessionBase(EventEmitter):
             if transient is not None:
                 transient.items.extend(agent.chat_ctx.items[cursor:])
                 cursor = len(self.current_agent.chat_ctx.items)
-            tools = {
-                t.tool_name: t
-                for t in [*(getattr(self, "tools", None) or ()), *agent.tools]
-            }
+
+            def permitted(candidates):
+                return {
+                    t.tool_name: t
+                    for t in candidates
+                    if (allowed is NOT_GIVEN or t.tool_name in allowed)
+                    and not (
+                        entering
+                        and getattr(t, "flags", ToolFlag.NONE)
+                        & ToolFlag.IGNORE_ON_ENTER
+                    )
+                }
+
+            tools = permitted([*(getattr(self, "tools", None) or ()), *agent.tools])
             choice = (
                 "none"
                 if step == budget
@@ -619,14 +679,22 @@ class SessionBase(EventEmitter):
                 resp = await resolve(
                     agent.llm_node(context, offered, Options(tool_choice=choice))
                 )
+                if resp is None:
+                    return
                 if isinstance(resp, DefaultModel):
-                    tools = {t.tool_name: t for t in resp.tools}
+                    tools = permitted(resp.tools)
+                    if choice != "none":
+                        choice = resp.tool_choice or choice
                     frame = await self.turn.infer(
-                        agent, tools, None, context=resp.chat_ctx, tool_choice=choice
+                        agent,
+                        tools,
+                        None,
+                        context=resp.chat_ctx,
+                        tool_choice=choice,
                     )
                 else:
                     frame = await self.turn.collect(resp)
-                    tools = {t.tool_name: t for t in offered}
+                    tools = permitted(offered)
             else:
                 context = None
                 if transient is not None:
@@ -742,20 +810,18 @@ class SessionBase(EventEmitter):
         except ToolError as exc:
             result, error = str(exc), True
         except HTTPToolFailure as exc:
+            if exc.status == 504 or not hasattr(exc, "response"):
+                raise
             result, error = str(exc), True
         except Failure:
             raise
         except Exception:
             result, error = "An internal error occurred while executing the tool.", True
-        try:
-            if is_dataclass(result) and not inspect.isclass(result):
-                result = asdict(result)
-            elif hasattr(result, "model_dump"):
-                result = result.model_dump(mode="json")
-            output = result if isinstance(result, str) else encode(result)
-        except (ValueError, TypeError):
-            result, error = "Tool returned an unsupported result.", True
-            output = result
+        if isinstance(result, (tuple, set, frozenset)):
+            result = list(result)
+        if not valid_output(result):
+            result, error = "the tool returned an invalid output", True
+        output = "" if result is None else str(result)
         item = Options(
             type="function_call_output",
             name=name,
@@ -779,6 +845,15 @@ class SessionBase(EventEmitter):
             await self.activate(target)
             return True
         return result is None
+
+
+def valid_output(value):
+    scalar = (str, int, float, complex, type(None))
+    if isinstance(value, dict):
+        return all(isinstance(k, scalar) and valid_output(v) for k, v in value.items())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return all(valid_output(v) for v in value)
+    return isinstance(value, scalar)
 
 
 def is_context(p):
@@ -1084,6 +1159,7 @@ class Snapshot:
                     or k.startswith("__")
                     or (
                         data[k] is not None
+                        and not (type(data[k]) is str and not data[k])
                         and type(data[k]) is not bool
                         and any(
                             word in k.lower()
@@ -1095,7 +1171,11 @@ class Snapshot:
                                     )
                                 )
                                 or k.lower()
-                                in ("prior_authorization", "authorization_code")
+                                in (
+                                    "prior_authorization",
+                                    "authorization_code",
+                                    "authorization_number",
+                                )
                             )
                             for word in (
                                 "api_key",
@@ -1223,7 +1303,19 @@ async def unsupported_room_delete(turn, *args, **kwargs):
 def http_adapter(turn):
     """A request-scoped HTTPX subset. Replayed responses never call fetch."""
 
-    class HTTPStatusError(HTTPToolFailure):
+    class HTTPError(HTTPToolFailure):
+        pass
+
+    class RequestError(HTTPError):
+        pass
+
+    class TimeoutException(RequestError):
+        pass
+
+    class ConnectError(RequestError):
+        pass
+
+    class HTTPStatusError(HTTPError):
         def __init__(self, response):
             super().__init__(f"HTTP tool returned {response.status_code}", 502)
             self.response = response
@@ -1376,7 +1468,15 @@ def http_adapter(turn):
                     timeout=limit,
                 )
             except TimeoutError:
-                raise Failure("HTTP tool timed out", 504) from None
+                raise TimeoutException("HTTP tool timed out", 504) from None
+            except Failure as exc:
+                if exc.status == 504:
+                    raise TimeoutException(str(exc), 504) from exc
+                if exc.status == 502:
+                    raise ConnectError(str(exc), 502) from exc
+                raise
+            except Exception as exc:
+                raise ConnectError("Upstream connection failed", 502) from exc
             import base64
 
             headers = {
@@ -1406,6 +1506,9 @@ def http_adapter(turn):
                 tape.record("http", key, value)
             return Reply(*value)
 
+        async def head(self, url, **kwargs):
+            return await self.request("HEAD", url, **kwargs)
+
         async def get(self, url, **kwargs):
             return await self.request("GET", url, **kwargs)
 
@@ -1425,6 +1528,10 @@ def http_adapter(turn):
         Timeout=Timeout,
         AsyncClient=AsyncClient,
         Response=Reply,
+        HTTPError=HTTPError,
+        RequestError=RequestError,
+        ConnectError=ConnectError,
+        TimeoutException=TimeoutException,
         HTTPStatusError=HTTPStatusError,
     )
 
@@ -1528,7 +1635,12 @@ class TextTask(Agent):
         )
         turn.event("task_started", agent=type(self).__name__)
         inherited = {id(item): item for item in self.chat_ctx.items}
-        await self.on_enter()
+        previous = getattr(session, "entering", None)
+        session.entering = self
+        try:
+            await self.on_enter()
+        finally:
+            session.entering = previous
         await session.drain()
         while not self.done():
             if not await turn.consume():
@@ -1650,6 +1762,7 @@ class Turn:
         )
         frame = self.journal.record("model", signature, frame)
         if isinstance(frame, dict) and frame.get("content"):
+            self.event("delta", text=frame["content"])
             await self.session.send(frame["content"], mixed=True)
         return frame
 
@@ -1794,10 +1907,16 @@ class Turn:
                     raise Failure(
                         "Configure a compatible LIVETXT_BASE_URL for this provider", 503
                     )
-                return DefaultModel(turn.session.current_agent, chat_ctx, tools or [])
+                return DefaultModel(
+                    turn.session.current_agent,
+                    chat_ctx,
+                    tools or [],
+                    kw.get("tool_choice"),
+                )
 
         turn.text_model = TextModel
         llm = NS(
+            ToolFlag=ToolFlag,
             function_tool=function_tool,
             ToolError=ToolError,
             ChatContext=History,
@@ -1837,9 +1956,11 @@ class Turn:
             ChatMessage=Message,
             NotGivenOr=NotGivenOr,
             NOT_GIVEN=NOT_GIVEN,
+            types=NS(NOT_GIVEN=NOT_GIVEN, NotGivenOr=NotGivenOr),
             RoomInputOptions=Options,
             RoomOutputOptions=Options,
             voice=NS(
+                room_io=NS(RoomOptions=Options, AudioInputOptions=Options),
                 ModelSettings=Options,
                 RunContext=RunContext,
                 UserStateChangedEvent=Options,
@@ -1867,7 +1988,10 @@ class Turn:
             text_transforms=NS(replace=Options),
             metrics=NS(UsageCollector=UsageCollector),
             llm=llm,
-            beta=NS(EndCallTool=EndCallTool, tools=NS(EndCallTool=EndCallTool)),
+            beta=NS(
+                EndCallTool=EndCallTool,
+                tools=NS(EndCallTool=EndCallTool, end_call=NS(EndCallTool=EndCallTool)),
+            ),
             SpeechCreatedEvent=Options,
             CloseEvent=Options,
             ErrorEvent=Options,
@@ -1883,6 +2007,13 @@ class Turn:
                 STT=Options,
                 TTS=Options,
             ),
+            anthropic=NS(LLM=lambda **kw: TextModel(provider="anthropic", **kw)),
+            google=NS(
+                LLM=lambda **kw: TextModel(provider="google", **kw),
+                STT=Options,
+                TTS=Options,
+            ),
+            groq=NS(LLM=lambda **kw: TextModel(provider="groq", **kw)),
             deepgram=voice,
             cartesia=voice,
             silero=NS(VAD=NS(load=Options)),
@@ -1931,7 +2062,9 @@ class Turn:
                 for name in APP_ENV
                 if isinstance((value := getattr(self.env, name, None)), str)
             }
-            local_os.getenv = local_os.environ.get
+            local_os.getenv = lambda key, default=None: local_os.environ.get(
+                key, default
+            )
             self.modules["os"] = local_os
         self.modules.update(
             httpx=http_adapter(self),

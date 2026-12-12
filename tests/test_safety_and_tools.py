@@ -579,6 +579,9 @@ class EnvBot(Agent):
     async def llm_node(self, chat_ctx, tools, model_settings):
         import hashlib
         assert "LIVETXT_KEY" not in os.environ
+        assert os.getenv(key="REGION", default="none") == "local"
+        assert "CATALOG" in os.environ and "OTHER" not in os.environ
+        assert os.getenv("MISSING", default="fallback") == "fallback"
         assert os.getenv("MY_API_TOKEN")==os.environ["MY_API_TOKEN"]
         yield hashlib.sha256(os.environ.get("MY_API_TOKEN","").encode()).hexdigest()
 
@@ -596,7 +599,7 @@ if __name__ == "__main__":
         target="workers",
         engine="portable",
         simulate=False,
-        env_extra={"MY_API_TOKEN": token},
+        env_extra={"MY_API_TOKEN": token, "REGION": "local", "CATALOG": "book"},
     ) as (url, _):
         st, b, _ = http_post(
             url + "/v1/run", {"conversation": "test", "id": "1", "input": "hi"}
@@ -1060,6 +1063,8 @@ from livekit.agents import Agent, AgentSession, ChatContext
 @dataclass
 class UserState:
     authorization_code: str = "AUTH-42"
+    authorization_number: str = "1234"
+    secret_santa_group: str = ""
 
 class Bot(Agent):
     def __init__(self):

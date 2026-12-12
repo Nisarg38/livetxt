@@ -250,12 +250,23 @@ class Project:
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
             )
             key = None
-            if (
-                isinstance(node, ast.Call)
-                and canonical(node.func) in ("os.getenv", "os.environ.get")
-                and node.args
+            if isinstance(node, ast.Call) and canonical(node.func) in (
+                "os.getenv",
+                "os.environ.get",
             ):
-                key = node.args[0]
+                key = (
+                    node.args[0]
+                    if node.args
+                    else next(
+                        (arg.value for arg in node.keywords if arg.arg == "key"), None
+                    )
+                )
+            elif (
+                isinstance(node, ast.Compare)
+                and isinstance(node.ops[0], (ast.In, ast.NotIn))
+                and canonical(node.comparators[0]) == "os.environ"
+            ):
+                key = node.left
             elif (
                 isinstance(node, ast.Subscript)
                 and canonical(node.value) == "os.environ"

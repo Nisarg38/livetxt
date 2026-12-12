@@ -13,7 +13,7 @@ livetxt relay verify examples/shop/worker.py
 livetxt relay diff examples/shop/worker.py
 ```
 
-The analyzer reads the project without importing it. The optional rules planner repeats turns whose first tool has a positive integer argument and whose last frame emits text. Boolean confirmations do not count as integers. It scales positive integer tool arguments to exercise state changes. The shop script revisits the ordering agent and adds to the cart twice per visit. A rule may generate an invalid transition. Review the plan before verification.
+The analyzer reads the project without importing it. The optional rules planner repeats turns whose first tool has a positive integer argument and whose last frame emits text. Boolean confirmations do not count as integers. Proposals have at most 16 steps. When a long text script would repeat the baseline exactly, the planner chooses a shorter prefix. The entire original baseline still runs. It scales positive integer tool arguments to exercise state changes. The shop script revisits the ordering agent and adds to the cart twice per visit. A rule may generate an invalid transition. Review the plan before verification.
 
 - `worker.relay.json` contains module hashes, discovered agents, fields, tools, risks, the baseline digest and the optional proposal. Field names are hints. The runtime still selects its own state strategy.
 - `worker.relay.lock` pins that manifest, the generated portable release, the simulated build and the Relay implementation. Compiler or runtime updates can require a reviewed lock refresh.
@@ -34,7 +34,7 @@ For a stronger reference, optionally install the SDK extra on a test machine and
 livetxt relay verify examples/shop/worker.py --sdk
 ```
 
-This also runs the original code twice in separate roomless SDK sessions with scripted inference. The adapter supplies a virtual job, participant and metadata. It requires a directly imported AgentSession and an entrypoint or job function. It compares assistant messages, JSON userdata, active agents and completed tool calls, arguments, outputs and error flags. Empty SDK tool output and a serialized null are normalized. It does not prove equivalence of prompts, voice, side effects or arbitrary Python state. Verify other runtimes separately.
+This also runs the original code twice in separate roomless SDK sessions with scripted inference. The adapter supplies a virtual job, participant and metadata. It supports a single registered AgentServer job or an entrypoint or job function, including package-relative imports and module-level AgentSession aliases. The child supplies placeholder credentials for SDK constructor checks and replaces the initial model with scripted inference. It blocks common outbound calls. Applications that construct their own clients, dynamically import sessions or override the model later may still fail offline. It compares assistant messages, JSON userdata, active agents and completed tool calls, arguments, outputs and error flags. Tool output text is compared literally. Use positive transcripts here and keep expected HTTP errors in `livetxt test`. It does not prove equivalence of prompts, voice, side effects or arbitrary Python state. Verify other runtimes separately.
 
 ## Optional local coding agent
 

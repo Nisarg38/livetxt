@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Apply per-reply tool lists, preserve delegated model tool choice and expose mixed text and tool responses to streaming clients.
+- Match LiveKit 1.8.11 tool output formatting and mark unsupported raw object returns as tool errors. This changes the text sent to the model and the tool event payload.
+- Await SDK handoffs after moderation stops a reply. Route direct SDK model calls through the configured simulation or compatible provider and support scripted batches.
+- Add chat history operations, HTTP HEAD and exception types, Worker environment membership tests and keyword arguments to `os.getenv`.
+- Extend optional Relay SDK comparisons to packaged applications, registered job functions, moderation speech, Pydantic userdata and the official basic agent. Bound generated scenarios without truncating the original cases.
+
 - Keep SDK voice denials, response size limits and HTTP timeouts fatal when they occur inside a tool. Flag direct `http.client` calls as replay risks.
 - Separate greeting tool effects from entrypoint setup, isolate private task calls during retrieval, and preserve speech order across handoffs.
 - Support session-wide tools, bound and renamed functions, `NOT_GIVEN` agent defaults, raw object arguments, chat objects in snapshots and JSON views of Pydantic userdata.

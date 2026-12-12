@@ -786,6 +786,10 @@ if __name__ == "__main__":
 def test_http_client():
 
     class H(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self):
             if self.path == "/latin":
                 self.send_response(200)
@@ -820,6 +824,9 @@ class A(Agent):
     @function_tool
     async def fetch_item(self) -> str:
         async with httpx.AsyncClient(base_url="http://127.0.0.1:{port}/api/v1") as c:
+            assert (await c.head("items")).status_code == 204
+            assert issubclass(httpx.ConnectError,httpx.RequestError)
+            assert issubclass(httpx.TimeoutException,httpx.HTTPError)
             return (await c.get("/items")).json()["path"]
     @function_tool
     async def fetch_latin(self) -> str:
@@ -833,7 +840,8 @@ class A(Agent):
         async with httpx.AsyncClient() as c:
             try:
                 (await c.get("http://127.0.0.1:{port}/err")).raise_for_status()
-            except httpx.HTTPStatusError:
+            except httpx.HTTPError as exc:
+                assert isinstance(exc,httpx.HTTPStatusError)
                 return "handled"
             return "ok"
 
@@ -1195,9 +1203,12 @@ cli.run_app(server)
         assert body["state"]["agent"] == "Agent"
         assert len(mock.received) == 2
         assert mock.received[1][2]["tool_choice"] == "none"
-        assert json.loads(mock.received[1][2]["messages"][-1]["content"]) == {
-            "quantity": 3
-        }
+        # Typed arguments are valid. LiveKit 1.8.11 rejects a raw dataclass return.
+        assert (
+            mock.received[1][2]["messages"][-1]["content"]
+            == "the tool returned an invalid output"
+        )
+        assert any(e.get("is_error") for e in body["events"])
 
 
 def test_portable_tool_type_and_sentinel_exports():

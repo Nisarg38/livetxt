@@ -109,3 +109,102 @@ def test_rule_proposals_preserve_nested_confirmation(tmp_path):
     main(["verify", entry])
     evidence = json.loads((root / ".livetxt/relay-worker/evidence.json").read_text())
     assert len(evidence["trace"]) == 16
+
+
+@pytest.mark.parametrize(
+    "count,numeric", [(9, True), (12, False), (16, False), (22, True)]
+)
+def test_rules_keep_the_full_baseline(count, numeric):
+    from livetxt.relay import expand
+    from livetxt.relay.planner import rules
+
+    rows = [
+        {
+            "input": str(i),
+            "model_frames": (
+                [{"calls": [{"name": "add", "args": {"n": 1}}]}] if numeric else []
+            )
+            + ["ok"],
+        }
+        for i in range(count)
+    ]
+    steps = [{"request": row} for row in rows]
+    result = expand(steps, rules(rows))
+    assert result["baseline"] == steps
+    assert 0 < len(result["proposal"]) <= 16
+    if numeric:
+        assert (
+            result["proposal"][0]["request"]["model_frames"][0]["calls"][0]["args"]["n"]
+            == 5
+        )
+        assert rows[0]["model_frames"][0]["calls"][0]["args"]["n"] == 1
+
+
+def test_official_positive_transcript_with_sdk(tmp_path):
+    entry = tmp_path / "basic_agent.py"
+    shutil.copyfile(EXAMPLES / "basic_agent.py", entry)
+    cases = json.loads((EXAMPLES / "basic-turns.json").read_text())
+    (tmp_path / "turns.json").write_text(json.dumps(cases[:2]))
+    main(["analyze", str(entry)])
+    main(["compile", str(entry)])
+    main(["verify", str(entry), "--sdk"])
+
+
+def test_sdk_reference_package_moderation_and_agent_model(tmp_path):
+    package = tmp_path / "shop_relay"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "records.py").write_text(
+        "from pydantic import BaseModel\nclass Customer(BaseModel):\n    visits: int = 1\n"
+    )
+    entry = package / "worker.py"
+    entry.write_text("""
+from livekit import agents
+from .records import Customer
+
+server = agents.AgentServer()
+class Desk(agents.Agent):
+    def __init__(self):
+        super().__init__(instructions='Help', llm='openai/gpt-4o-mini')
+
+    async def on_user_turn_completed(self, turn_ctx, new_message):
+        if new_message.text_content == 'blocked':
+            self.session.say('Denied', add_to_chat_ctx=False)
+            raise agents.StopResponse()
+
+    @agents.function_tool
+    async def active(self) -> bool:
+        '''Membership status.'''
+        return True
+
+@server.rtc_session()
+async def dispatch(ctx):
+    session = agents.AgentSession(userdata=Customer())
+    await session.start(agent=Desk(), room=ctx.room)
+
+if __name__ == '__main__':
+    agents.cli.run_app(server)
+""")
+    (package / "turns.json").write_text(
+        json.dumps(
+            [
+                {
+                    "request": {"input": "blocked", "model_frames": []},
+                    "expect": {"messages": ["Denied"]},
+                },
+                {
+                    "request": {
+                        "input": "status",
+                        "model_frames": [{"name": "active", "args": {}}, "Active"],
+                    },
+                    "expect": {
+                        "messages": ["Active"],
+                        "state": {"userdata": {"visits": 1}},
+                    },
+                },
+            ]
+        )
+    )
+    main(["analyze", str(entry)])
+    main(["compile", str(entry)])
+    main(["verify", str(entry), "--sdk"])

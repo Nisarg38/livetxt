@@ -55,10 +55,7 @@ def observe(data):
         userdata=state["userdata"],
         messages=data["messages"],
         calls=[[e["name"], e["args"]] for e in tools],
-        outputs=[
-            [e["name"], "" if e["output"] == "null" else e["output"], e["is_error"]]
-            for e in tools
-        ],
+        outputs=[[e["name"], e["output"], e["is_error"]] for e in tools],
     )
 
 
