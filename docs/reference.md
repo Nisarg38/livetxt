@@ -28,6 +28,35 @@ The SDK adapter waits for unawaited greeting and moderation speech before sendin
 
 An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx`, a list of tool names in `tools` and a first-generation `tool_choice`. An empty list offers no tools. The portable runtime honors `ToolFlag.IGNORE_ON_ENTER` for greeting generation. It accepts `ToolFlag.CANCELLABLE` but cannot interrupt an already executing synchronous tool. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
 
+### Entrypoints that wait for session closure
+
+The SDK adapter recognizes the following pattern in a coroutine, including inside an async context manager.
+
+```python
+closed = asyncio.Event()
+session.on("close", lambda _: closed.set())
+await session.start(agent=agent, room=ctx.room)
+await session.generate_reply()
+await closed.wait()
+```
+
+The builder rewrites the recognized wait in the generated SDK bundle. The original file stays unchanged. The entrypoint can hold its resources open while the SDK processes a text turn. On `end: true`, the session closes, entrypoint cleanup completes, then shutdown callbacks run. Other requests discard the interpreter and reconstruct from the caller's signed state on the next turn. A fresh interpreter cannot preserve external resources between messages. Unrelated events, arbitrary background loops, alternate listener shapes and waits for a real participant are outside this contract. Portable preflight directs the recognized pattern to the SDK. Replay and live-media checks still apply.
+
+The application receives the bundled entrypoint path in `sys.argv`, without transport arguments such as a local server port. Check any initialization that expects a voice CLI subcommand. Audio prewarming and supported noise-filter configuration have no text effect. A synchronous HTTP client can appear in annotations, but instantiating one fails. Use the recorded async HTTP path.
+
+### Local SDK integration fixtures
+
+A complex repository may import live infrastructure even when the scenario under test only reads local data. An explicit fixture lets an operator exercise a reviewed version in local simulation while retaining the original preflight failures for release.
+
+```sh
+livetxt check worker.py --target python --engine sdk
+livetxt dev worker.py --target python --engine sdk --simulate --fixture local_fixture.py
+```
+
+Inspect the full report before proceeding. A trusted Python fixture defines a literal `REVIEWED_SOURCE = "..."` using the report's `review_id` and a synchronous `install(turn)` function. The hook runs in the SDK child before the application's imports. It can install request-local adapters in `turn.modules`. This is an internal testing API. Keep fixtures outside the application source and out of version control if private. The fingerprint covers bundled application sources, paths and static findings. It does not validate the fixture, installed libraries, runtime inputs or dynamic dependencies. Changes to the fixture also invalidate previous conversation state.
+
+**Fixtures accept the reviewed project's static findings for local testing only.** Media-only builds remain refused. Run trusted code in an isolated environment without production credentials. Python audit hooks reject common file writes, subprocesses and non-loopback connections. They provide no security sandbox. Only use disposable loopback services. Replay must consume recorded external results, and application-specific adapters must enforce that property. A passing fixture run cannot certify crash safety, production compatibility or successful deployment. Build and deploy commands reject the flag.
+
 ### Tool recovery
 
 For LiveKit Agents 1.8.11 compatibility, portable tool outputs use Python string formatting. A boolean result becomes `True` or `False`, a dictionary becomes Python dictionary text, and `None` produces empty output. Raw dataclass and Pydantic instances produce an error result. Typed arguments and structured session userdata remain supported. To give a model JSON text, return an explicitly serialized string.

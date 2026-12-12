@@ -3,6 +3,7 @@ from importlib.util import resolve_name
 from enum import Enum, Flag
 import typing
 import types
+import sys
 from types import ModuleType
 from urllib.parse import urlsplit, parse_qs
 
@@ -1356,10 +1357,22 @@ def http_adapter(turn):
     class RequestError(HTTPError):
         pass
 
-    class TimeoutException(RequestError):
+    class Client:
+        def __init__(self, *args, **kwargs):
+            turn.fail(
+                Failure("Synchronous HTTP is unavailable. Use httpx.AsyncClient.")
+            )
+
+    class TransportError(RequestError):
         pass
 
-    class ConnectError(RequestError):
+    class NetworkError(TransportError):
+        pass
+
+    class TimeoutException(TransportError):
+        pass
+
+    class ConnectError(NetworkError):
         pass
 
     class HTTPStatusError(HTTPError):
@@ -1583,6 +1596,9 @@ def http_adapter(turn):
     return NS(
         Timeout=Timeout,
         AsyncClient=AsyncClient,
+        Client=Client,
+        TransportError=TransportError,
+        NetworkError=NetworkError,
         Response=Reply,
         HTTPError=HTTPError,
         RequestError=RequestError,
@@ -1663,6 +1679,9 @@ class Journal:
 
 
 class SilentAudio(Options):
+    def prewarm(self):
+        pass
+
     async def start(self, *args, **kwargs):
         pass
 
@@ -2312,10 +2331,11 @@ class Turn:
                 TTS=Options,
             ),
             groq=NS(LLM=lambda **kw: TextModel(provider="groq", **kw)),
-            deepgram=voice,
+            deepgram=NS(STT=SilentAudio, STTv2=SilentAudio, TTS=SilentAudio),
             cartesia=voice,
             silero=NS(VAD=NS(load=Options)),
-            elevenlabs=voice,
+            elevenlabs=NS(STT=SilentAudio, TTS=SilentAudio, VoiceSettings=Options),
+            krisp=NS(voice_isolation_telephony=Options, auth=NS(livekit_cloud=Options)),
             ai_coustics=NS(
                 audio_enhancement=Options, EnhancerModel=NS(QUAIL_VF_S="QUAIL_VF_S")
             ),
@@ -2364,7 +2384,11 @@ class Turn:
                 key, default
             )
             self.modules["os"] = local_os
+        app_sys = ModuleType("sys")
+        vars(app_sys).update(vars(sys))
+        app_sys.argv = [FILES["__main__"]]
         self.modules.update(
+            sys=app_sys,
             httpx=http_adapter(self),
             livekit=NS(
                 agents=agents,
@@ -2535,6 +2559,8 @@ class Turn:
                 setattr(package, attr, module)
             module.__builtins__ = dict(vars(builtins), __import__=imports)
             module.__livetxt_resource__ = TextResource
+            if ENGINE == "sdk":
+                module.__livetxt_close_wait__ = self.wait_for_close
             module.__package__ = PACKAGES[name]
             module.__file__ = FILES[name]
             if PACKAGES[name] == name:
@@ -2691,14 +2717,14 @@ class Turn:
         )
         if setup:
             await resolve(setup(self.ctx.proc))
+        if ENGINE == "sdk":
+            return await sdk_entry(self)
         await self.server.entrypoint_fnc(self.ctx)
         if self.restore_setup and self.setup_index != len(self.setup):
             raise Failure("Setup HTTP history incomplete", 409)
         self.booting = False
         if not hasattr(self, "session"):
             raise Failure("Entrypoint did not start AgentSession")
-        if ENGINE == "sdk":
-            return await sdk_finish(self)
         s = self.session
         if self.previous:
             await s.restore_entry()

@@ -68,6 +68,19 @@ def sdk_modules(turn):
     from livekit.agents import llm
 
     turn.fault = None
+
+    async def wait_for_close(session, event):
+        if (
+            session is not getattr(turn, "session", None)
+            or not isinstance(event, asyncio.Event)
+            or event.is_set()
+        ):
+            return await event.wait()
+        if not turn.close_ready.done():
+            turn.close_ready.set_result(None)
+        return await event.wait()
+
+    turn.wait_for_close = wait_for_close
     turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
     turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
     custom = (
@@ -93,9 +106,18 @@ def sdk_modules(turn):
 
     # This process executes exactly one trusted project request. The audit
     # hook lives only until _exit and does not modify the HTTP server.
+    fixture = DEV and SIMULATION and TARGET == "python" and "SDK_FIXTURE" in globals()
+
     def replay_guard(event, args):
-        if not turn.journal.replaying:
+        replay = turn.journal.replaying
+        if not replay and not fixture:
             return
+        if fixture and event in {"socket.connect", "socket.getaddrinfo"}:
+            address = args[1][0] if event == "socket.connect" else args[0]
+            if address not in ("127.0.0.1", "::1"):
+                turn.fail(Failure("Local fixture denied non-loopback access", 409))
+            if not replay:
+                return
         if event == "open":
             if isinstance(args[0], int) or not (
                 args[2]
@@ -118,10 +140,11 @@ def sdk_modules(turn):
             "os.posix_spawn",
         }:
             return
-        turn.fault = Failure("Unrecorded I/O during SDK replay: " + event, 409)
+        scope = "SDK replay" if replay else "local fixture"
+        turn.fault = Failure(f"Unrecorded I/O during {scope}: {event}", 409)
         raise turn.fault
 
-    if turn.journal.replaying:
+    if turn.journal.replaying or fixture:
         sys.addaudithook(replay_guard)
 
     def fault(exc):
@@ -404,6 +427,13 @@ def sdk_modules(turn):
 
     from livekit.agents import beta
 
+    class TextTransfer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __await__(self):
+            return turn.transfer().__await__()
+
     text_mcp = NS(MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP)
     interface = proxy(
         agents,
@@ -415,11 +445,11 @@ def sdk_modules(turn):
                 beta.workflows,
                 warm_transfer=proxy(
                     beta.workflows.warm_transfer,
-                    WarmTransferTask=turn.transfer,
-                    TwilioConnectorWarmTransferTask=turn.transfer,
+                    WarmTransferTask=TextTransfer,
+                    TwilioConnectorWarmTransferTask=TextTransfer,
                 ),
-                WarmTransferTask=turn.transfer,
-                TwilioConnectorWarmTransferTask=turn.transfer,
+                WarmTransferTask=TextTransfer,
+                TwilioConnectorWarmTransferTask=TextTransfer,
             ),
             EndCallTool=text_end_call,
             tools=proxy(
@@ -464,6 +494,11 @@ def sdk_modules(turn):
         agent=proxy(agents.voice.agent, Agent=Agent, AgentTask=Task),
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
+
+    if fixture:
+        scope = {"__name__": "__livetxt_fixture__", "Failure": Failure}
+        exec(compile(SDK_FIXTURE, "<local SDK fixture>", "exec"), scope)
+        scope["install"](turn)
 
 
 async def sdk_finish(turn):
@@ -543,6 +578,8 @@ async def sdk_finish(turn):
             break
     history = session.history.to_dict()
     if req.get("end"):
+        # Finish the worker's own cleanup before shutdown callbacks and state commit.
+        await turn.entry_task
         for cb in turn.callbacks:
             await resolve(cb("end") if inspect.signature(cb).parameters else cb())
         userdata = public_data(getattr(session, "_userdata", None))
@@ -558,3 +595,19 @@ async def sdk_finish(turn):
         closed=bool(req.get("end")),
         waiting=waiting,
     )
+
+
+async def sdk_entry(turn):
+    # The child owns all entrypoint resources until the signed turn boundary.
+    turn.close_ready = asyncio.get_running_loop().create_future()
+    job = asyncio.create_task(turn.server.entrypoint_fnc(turn.ctx))
+    await asyncio.wait((job, turn.close_ready), return_when=asyncio.FIRST_COMPLETED)
+    if job.done():
+        await job
+    if turn.restore_setup and turn.setup_index != len(turn.setup):
+        raise Failure("Setup HTTP history incomplete", 409)
+    if not hasattr(turn, "session"):
+        raise Failure("Entrypoint did not start AgentSession")
+    turn.booting = False
+    turn.entry_task = job
+    return await sdk_finish(turn)

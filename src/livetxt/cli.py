@@ -15,12 +15,34 @@ import zipfile
 WRANGLER = "4.173.1"
 
 
-def build(path, name, dev=False, simulate=False, target="workers", engine="portable"):
-    project = Project(path, target, engine).validate()
-    if engine == "sdk" and project.replay_risks:
+def build(
+    path,
+    name,
+    dev=False,
+    simulate=False,
+    target="workers",
+    engine="portable",
+    *,
+    fixture=None,
+):
+    project = Project(path, target, engine)
+    fixture_source = ""
+    if fixture is not None:
+        if not (dev and simulate and target == "python" and engine == "sdk"):
+            raise ValueError(
+                "--fixture requires dev --simulate --target python --engine sdk"
+            )
+        from .fixture import load_fixture
+
+        fixture_source = load_fixture(project, fixture)
+    else:
+        project.validate()
+    if fixture is None and engine == "sdk" and project.replay_risks:
         raise ValueError("\n".join(project.replay_risks))
     sources = project.sources
     runtime = Path(__file__).with_name("runtime.py").read_text()
+    if fixture_source:
+        runtime = f"SDK_FIXTURE={fixture_source!r}\n" + runtime
     if project.workflows and engine == "portable":
         from .workflow_sources import bundle
 
@@ -157,6 +179,11 @@ def main():
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
     parser.add_argument(
+        "--fixture",
+        type=Path,
+        help="Trusted local SDK integration fixture for dev --simulate only",
+    )
+    parser.add_argument(
         "--env",
         action="append",
         default=[],
@@ -203,6 +230,10 @@ def main():
     args.target = args.target or "workers"
     args.engine = args.engine or "portable"
     dev = args.action == "dev"
+    if args.fixture and not (
+        dev and args.simulate and args.target == "python" and args.engine == "sdk"
+    ):
+        parser.error("--fixture requires dev --simulate --target python --engine sdk")
     if args.image_uri and (args.target != "aws-image" or args.action != "deploy"):
         parser.error("--image-uri is only for aws-image deploy")
     if args.target == "aws-image":
@@ -268,10 +299,15 @@ def main():
         if args.action == "check":
             project = Project(args.worker, target, args.engine)
             if args.engine == "sdk":
+                from .fixture import review_id
+
+                fingerprint = review_id(project)
                 project.errors.extend(
                     r for r in project.replay_risks if r not in project.errors
                 )
             report = project.report()
+            if target == "python" and args.engine == "sdk":
+                report["review_id"] = fingerprint
             report["engine"] = args.engine
             if args.engine == "sdk":
                 report["state"] = "bounded SDK replay"
@@ -280,7 +316,13 @@ def main():
         if args.plan:
             return
         root = build(
-            args.worker.resolve(), name, dev, args.simulate, target, args.engine
+            args.worker.resolve(),
+            name,
+            dev,
+            args.simulate,
+            target,
+            args.engine,
+            fixture=args.fixture,
         )
     except (
         SyntaxError,

@@ -297,6 +297,13 @@ class Project:
         self.sources[name] = self.bundle_text(file, source, tree)
         if source != self.sources[name]:
             tree = ast.parse(self.sources[name], filename=str(file))
+        adapted = bind_close_waits(tree, self.sources[name])
+        if self.engine == "sdk":
+            self.sources[name] = adapted
+        elif adapted != self.sources[name]:
+            self.errors.append(
+                f"{self.files[name]}: waiting on the session close event requires the SDK engine"
+            )
         local_open = {
             c.name
             for c in tree.body
@@ -591,3 +598,88 @@ class Project:
 
 def collect(path):
     return Project(path).validate().sources
+
+
+class CloseWaits(ast.NodeVisitor):
+    """Recognize a session's explicit close latch, never arbitrary Event waits."""
+
+    def __init__(self):
+        self.changes = []
+        self.scope = None
+
+    def visit_AsyncFunctionDef(self, node):
+        # Keep local names scoped to the current coroutine. Nested functions
+        # are visited independently, even if they reuse the same event name.
+        outer = self.scope
+        self.scope = (set(), {})
+        for stmt in node.body:
+            self.visit(stmt)
+        self.scope = outer
+
+    def visit_FunctionDef(self, node):
+        # An async callback can also be nested inside a synchronous factory.
+        outer = self.scope
+        self.scope = None
+        self.generic_visit(node)
+        self.scope = outer
+
+    visit_ClassDef = visit_FunctionDef
+
+    def visit_Assign(self, node):
+        if self.scope is not None:
+            events, listeners = self.scope
+            for name in node.targets:
+                if isinstance(name, ast.Name):
+                    events.discard(name.id)
+                    listeners.pop(name.id, None)
+                    if (
+                        isinstance(node.value, ast.Call)
+                        and ast.unparse(node.value) == "asyncio.Event()"
+                    ):
+                        events.add(name.id)
+        self.generic_visit(node)
+
+    def visit_Call(self, node):
+        if (
+            self.scope is not None
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "on"
+            and isinstance(node.func.value, ast.Name)
+            and len(node.args) == 2
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "close"
+            and isinstance(node.args[1], ast.Lambda)
+        ):
+            events, listeners = self.scope
+            for event in events:
+                if ast.unparse(node.args[1].body) == f"{event}.set()":
+                    listeners[event] = node.func.value.id
+        self.generic_visit(node)
+
+    def visit_Await(self, node):
+        if self.scope is None:
+            return
+        _, listeners = self.scope
+        for event, session in listeners.items():
+            if ast.unparse(node.value) == f"{event}.wait()":
+                self.changes.append(
+                    (node.value, f"__livetxt_close_wait__({session},{event})")
+                )
+
+
+def bind_close_waits(tree, source):
+    visitor = CloseWaits()
+    visitor.visit(tree)
+    if not visitor.changes:
+        return source
+    raw = source.encode()
+    lines = raw.splitlines(keepends=True)
+    for node, text in sorted(
+        visitor.changes,
+        key=lambda item: (item[0].lineno, item[0].col_offset),
+        reverse=True,
+    ):
+        start = sum(map(len, lines[: node.lineno - 1])) + node.col_offset
+        end = sum(map(len, lines[: node.end_lineno - 1])) + node.end_col_offset
+        raw = raw[:start] + text.encode() + raw[end:]
+    return raw.decode()
