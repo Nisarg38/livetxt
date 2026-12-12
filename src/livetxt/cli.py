@@ -38,6 +38,8 @@ def build(
         text_model=text_model,
         sdk_assets=bool(assets),
     )
+    for warning in project.state_warnings:
+        print("Warning:", warning, file=sys.stderr)
     for message in project.replacements:
         print(message, file=sys.stderr)
     if offline_sdk:
@@ -187,6 +189,8 @@ def select_cloudflare(args):
     if portable.errors and portable.errors[0] in portable.realtime:
         raise ValueError(portable.errors[0])
     if args.plan:
+        for warning in portable.state_warnings:
+            print("Warning:", warning, file=sys.stderr)
         for message in portable.replacements:
             print(message, file=sys.stderr)
         for warning in portable.realtime:

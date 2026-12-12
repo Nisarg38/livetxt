@@ -49,6 +49,9 @@ def fixture():
                     "source_before": repo["source_sha256"],
                     "source_after": repo["source_sha256"],
                     "verified": checks,
+                    "checks": {
+                        k: {"reference": True, "observed": True} for k in checks
+                    },
                     "turns": [
                         {
                             "reference": trace,
@@ -131,3 +134,12 @@ def test_matching_noops_do_not_prove_tool_coverage():
     for trace in (turn["reference"], turn["observed"]["trace"]):
         trace["calls"] = []
     assert "0scripted unobserved tools" in score(plan, results)["coverage_gaps"]
+
+
+def test_concurrent_state_mismatch_overrides_matching_transcript():
+    plan, results = fixture()
+    checks = results["rows"][0]["checks"]
+    checks["concurrency"] = {"reference": [4, 4, 4, 4], "observed": [1, 1, 1, 1]}
+    assert score(plan, results)["scores"]["0scripted"] == "silent divergence"
+    del checks["concurrency"]
+    assert "0scripted" in score(plan, results)["incomplete"]

@@ -233,3 +233,7 @@ Successful responses contain `events`, ordered `messages`, `duplicate` and signe
 - Choose at most one of `cancel:true` and `end:true`. `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn and commits the ID and a new state version. It cannot revoke an already running request or roll back a tool.
 
 See [reproduction and compatibility](verification.md) and [optional hosted product](hosting.md).
+
+### Mutable module collections
+
+The CLI warns when it recognizes a function mutating a module-level collection, including collections imported from a neighboring Python file. The analysis covers direct method calls on named list, set and dictionary literals. Aliasing, attribute assignment and dynamic loads can escape detection. LiveTxt isolates conversations. A module-global list used as an order ledger in a long-running process cannot coordinate different customers here. Store shared business records in a caller-owned service with idempotent writes. A diagnostic does not establish equivalent behavior.

@@ -165,13 +165,25 @@ def score(plan, results):
                 outcomes.append(label)
                 if label == LABELS[1] and index != len(result["turns"]) - 1:
                     raise ValueError("scenario continued after refusal")
+            # A matching transcript can conceal lost writes or cross-user state.
+            for check in case.get("checks", []):
+                proof = result.get("checks", {}).get(check)
+                if (
+                    not isinstance(proof, dict)
+                    or not {"reference", "observed"} <= proof.keys()
+                ):
+                    raise ValueError("missing evidence for " + check)
+                if proof["reference"] is None or proof["observed"] is None:
+                    raise ValueError("unobserved check " + check)
+                if canonical(proof["reference"]) != canonical(proof["observed"]):
+                    outcomes.append(LABELS[2])
             if result.get("error"):
                 raise ValueError("harness failure")
             if LABELS[2] in outcomes:
                 label = LABELS[2]
             elif outcomes[-1] == LABELS[1]:
                 label = LABELS[1]
-            elif len(outcomes) != case["turns"]:
+            elif len(result["turns"]) != case["turns"]:
                 raise ValueError("incomplete turn sequence")
             else:
                 label = LABELS[0]

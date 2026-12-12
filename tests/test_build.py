@@ -127,3 +127,23 @@ def test_missing_submodule_of_local_package(tmp_path):
         project = Project(worker, "python", engine)
         assert any("missing local module support.reports" in e for e in project.errors)
         assert "support" not in project.external
+
+
+def test_shared_collection_diagnostic(tmp_path):
+    from livetxt.project import Project
+
+    (tmp_path / "store.py").write_text("orders: list[str] = []")
+    worker = tmp_path / "worker.py"
+    worker.write_text("""
+from store import orders as queue
+events = {}
+async def submit(order):
+    queue.append(order)
+    events.update(last=order)
+def local(queue):
+    queue.append("local")
+""")
+    for engine in ("sdk", "portable"):
+        project = Project(worker, "python", engine)
+        assert len(project.state_warnings) == 2
+        assert all("isolates conversations" in w for w in project.state_warnings)

@@ -95,6 +95,7 @@ class Project:
         self.root = root
         self.target = target
         self.realtime = []
+        self.state_warnings = []
         self.media_requirements = set()
         self.workflows = False
         self.legacy_sse = False
@@ -428,6 +429,76 @@ class Project:
 
         return changes
 
+    def check_global_writes(self, tree, package, label):
+        """Flag likely shared collections without importing application code."""
+
+        def collections(body):
+            return {
+                target.id
+                for stmt in body
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                and isinstance(stmt.value, (ast.List, ast.Dict, ast.Set))
+                for target in (
+                    stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                )
+                if isinstance(target, ast.Name)
+            }
+
+        shared = collections(tree.body)
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ImportFrom) or not stmt.module:
+                continue
+            try:
+                module = importlib.util.resolve_name(
+                    "." * stmt.level + stmt.module, package
+                )
+            except ImportError:
+                continue
+            file = self.location(module)
+            if file:
+                names = collections(ast.parse(file.read_text()).body)
+                shared.update(a.asname or a.name for a in stmt.names if a.name in names)
+        if not shared:
+            return
+
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            nodes = list(ast.walk(fn))
+            local = {n.arg for n in nodes if isinstance(n, ast.arg)}
+            local.update(
+                n.id
+                for n in nodes
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            )
+            for node in nodes:
+                if not isinstance(node, ast.Call) or not isinstance(
+                    node.func, ast.Attribute
+                ):
+                    continue
+                obj = node.func.value
+                if not isinstance(obj, ast.Name) or obj.id not in shared - local:
+                    continue
+                if node.func.attr not in {
+                    "append",
+                    "extend",
+                    "add",
+                    "update",
+                    "clear",
+                    "pop",
+                    "remove",
+                    "insert",
+                    "setdefault",
+                }:
+                    continue
+                warning = (
+                    f"{label}:{node.lineno}: mutation of module collection {obj.id}. "
+                    "LiveTxt isolates conversations. Shared writes need a caller-owned store and idempotency keys."
+                )
+                if warning not in self.state_warnings:
+                    self.state_warnings.append(warning)
+                    self.warnings.append(warning)
+
     def visit(self, name, file, package):
         if name in self.sources:
             return
@@ -438,6 +509,7 @@ class Project:
         self.sources[name] = self.bundle_text(file, source, tree)
         if source != self.sources[name]:
             tree = ast.parse(self.sources[name], filename=str(file))
+        self.check_global_writes(tree, package, self.files[name])
         local_open = {
             c.name
             for c in tree.body
