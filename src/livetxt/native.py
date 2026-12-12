@@ -68,6 +68,8 @@ def sdk_modules(turn):
     from livekit.agents import llm
 
     turn.fault = None
+    turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
+    turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
     custom = (
         None
         if SIMULATION
@@ -360,6 +362,9 @@ def sdk_modules(turn):
         async def start(self, agent, **kwargs):
             if hasattr(turn, "session"):
                 raise Failure("Multiple sessions per turn unsupported")
+            self._tools = await session_tools(
+                turn, self.tools, llm.function_tool, llm.ToolError
+            )
             if turn.restore_setup and turn.setup_index != len(turn.setup):
                 raise Failure("Setup HTTP history incomplete", 409)
             turn.session = self
@@ -387,8 +392,6 @@ def sdk_modules(turn):
 
     sim = DEV and SIMULATION
     inference = proxy(agents.inference, STT=Options, TTS=Options, TurnDetector=Options)
-    if sim or custom:
-        inference.LLM = Options
 
     def text_end_call(**kwargs):
         @llm.function_tool
@@ -401,10 +404,23 @@ def sdk_modules(turn):
 
     from livekit.agents import beta
 
+    text_mcp = NS(MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP)
     interface = proxy(
         agents,
+        mcp=text_mcp,
+        llm=proxy(llm, mcp=text_mcp),
         beta=proxy(
             beta,
+            workflows=proxy(
+                beta.workflows,
+                warm_transfer=proxy(
+                    beta.workflows.warm_transfer,
+                    WarmTransferTask=turn.transfer,
+                    TwilioConnectorWarmTransferTask=turn.transfer,
+                ),
+                WarmTransferTask=turn.transfer,
+                TwilioConnectorWarmTransferTask=turn.transfer,
+            ),
             EndCallTool=text_end_call,
             tools=proxy(
                 beta.tools,
@@ -412,13 +428,16 @@ def sdk_modules(turn):
                 end_call=proxy(beta.tools.end_call, EndCallTool=text_end_call),
             ),
         ),
+        stt=proxy(agents.stt, FallbackAdapter=Options),
+        tts=proxy(agents.tts, FallbackAdapter=Options),
+        BackgroundAudioPlayer=SilentAudio,
         Agent=Agent,
         AgentSession=Session,
         AgentTask=Task,
-        get_job_context=lambda: turn.ctx,
+        get_job_context=lambda required=True: turn.ctx,
         cli=proxy(agents.cli, run_app=register),
         inference=inference,
-        job=proxy(agents.job, get_job_context=lambda: turn.ctx),
+        job=proxy(agents.job, get_job_context=lambda required=True: turn.ctx),
     )
     turn.modules["livekit"] = proxy(livekit, agents=interface)
     if sim or custom:
@@ -433,6 +452,7 @@ def sdk_modules(turn):
 
             with_groq = with_ollama
 
+        inference.LLM = DirectModel
         for name in ("openai", "anthropic", "google", "groq"):
             getattr(turn.voice_plugins, name).LLM = DirectModel
         turn.modules["livekit"].plugins = turn.voice_plugins
@@ -525,6 +545,7 @@ async def sdk_finish(turn):
     if req.get("end"):
         for cb in turn.callbacks:
             await resolve(cb("end") if inspect.signature(cb).parameters else cb())
+        userdata = public_data(getattr(session, "_userdata", None))
         turn.event("closed")
     return dict(
         mode="replay",

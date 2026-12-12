@@ -15,7 +15,7 @@ Start with `livetxt check worker.py`. It follows local imports without starting 
 
 Use the portable engine for direct Workers and wherever the compatibility APIs cover the project. Choose `--engine sdk` on CPython targets when the application needs the real LiveKit task scheduler, plugins or native libraries. It requires LiveKit Agents 1.8.11. Install the sdk extra locally, or supply the SDK on the Lambda host. SDK container builds install it automatically. Portable images require explicit requirements for third-party imports. The SDK runner creates a short-lived child for a turn, then discards its memory. It holds no process for a conversation. The SDK uses more memory and CPU than the portable engine. It imports SDK dependencies including native components, without starting a LiveKit worker or joining an RTC room.
 
-State selection is automatic in the portable engine. Deployment target and use of the native SDK are explicit. The CLI never switches a direct Worker deployment to paid container infrastructure on its own.
+The portable runtime chooses snapshot or replay automatically. An unqualified Cloudflare deploy also selects the engine at build time. Inspect the decision with `livetxt deploy worker.py --plan`. Pin `--target workers` for direct Workers only. See [deployment](reference.md#build-and-deployment) for container costs and dependency rules.
 
 ## Run the approval workflow
 

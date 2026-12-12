@@ -62,6 +62,7 @@ def function_tool(
         if raw_schema:
             f.raw_schema = raw_schema
         f.tool_name = name or (raw_schema or {}).get("name") or f.__name__
+        f.id = f.tool_name
         f.flags = flags
         f.description = description or inspect.getdoc(f) or ""
         return f
@@ -165,6 +166,7 @@ class DefaultModel:
         if isinstance(frame, str):
             delta.content = frame
         else:
+            delta.content = frame.get("content")
             delta.tool_calls = [
                 Options(
                     name=call["name"],
@@ -185,7 +187,7 @@ class Agent(Options):
 
     def __init__(self, *, instructions, tools=(), **kw):
         super().__init__(
-            instructions=instructions,
+            instructions=getattr(instructions, "text", instructions),
             **{k: v for k, v in kw.items() if v is not NOT_GIVEN},
         )
         self.tools = list(tools or ())
@@ -214,7 +216,7 @@ class Agent(Options):
         self.tools = list(tools or ())
 
     async def update_chat_ctx(self, chat_ctx, **kw):
-        self.chat_ctx = chat_ctx
+        self.chat_ctx = chat_ctx.copy(tools=self.tools)
 
     async def on_enter(self):
         pass
@@ -227,6 +229,7 @@ class Agent(Options):
 
 
 class EndCallTool:
+    id = "end_call"
     tool_name = "end_call"
     description = "Request end of conversation"
 
@@ -316,6 +319,29 @@ class History:
         return next(
             (item for item in self.items if getattr(item, "id", None) == item_id), None
         )
+
+    async def _summarize(self, llm_v, keep_last_turns=0):
+        if keep_last_turns:
+            raise Failure("Partial context summaries unsupported")
+        if not self.items:
+            return self
+        context = self.copy(exclude_instructions=True)
+        context.items.insert(
+            0,
+            Message(
+                "system",
+                "Summarize the conversation faithfully. Preserve decisions and facts, including information from tools.",
+            ),
+        )
+        async with llm_v.chat(chat_ctx=context) as stream:
+            summary = "".join(
+                [chunk.delta.content or "" async for chunk in stream if chunk.delta]
+            ).strip()
+        if not summary:
+            raise Failure("Empty workflow summary", 502)
+        result = History()
+        result.add_message(role="assistant", content=summary)
+        return result
 
     def messages(self):
         return [item for item in self.items if item.type == "message"]
@@ -412,9 +438,23 @@ class History:
 
         import copy
 
-        return self.from_dict(
-            {"items": [copy.deepcopy(vars(i)) for i in self.items if include(i)]}
-        )
+        kept = []
+        for index, item in enumerate(self.items):
+            if not include(item):
+                continue
+            fields = copy.deepcopy(vars(item))
+            if fields.get("mixed"):
+                following = (
+                    self.items[index + 1] if index + 1 < len(self.items) else None
+                )
+                if (
+                    not following
+                    or following.type != "function_call"
+                    or not include(following)
+                ):
+                    fields.pop("mixed")
+            kept.append(fields)
+        return self.from_dict({"items": kept})
 
 
 class Handle:
@@ -482,6 +522,8 @@ class SessionBase(EventEmitter):
         turn = self.turn
         if hasattr(turn, "session"):
             raise Failure("Only one session per turn is supported")
+        if getattr(self, "tools", None):
+            self.tools = await session_tools(turn, self.tools, function_tool, ToolError)
         turn.session = self
         self.participant = await turn.ctx.wait_for_participant()
         if turn.previous:
@@ -634,8 +676,9 @@ class SessionBase(EventEmitter):
             if incoming and hasattr(self.current_agent, "on_user_turn_completed"):
                 try:
                     ctx = self.current_agent.chat_ctx.copy()
+                    before = ctx.to_dict()
                     await self.current_agent.on_user_turn_completed(ctx, msg)
-                    if ctx.to_dict() != self.current_agent.chat_ctx.to_dict():
+                    if ctx.to_dict() != before:
                         transient = ctx
                 except StopResponse:
                     return
@@ -712,6 +755,9 @@ class SessionBase(EventEmitter):
                 return
             if choice == "none":
                 raise Failure("Model ignored tool_choice=none", 502)
+            if frame.get("content"):
+                self.turn.event("delta", text=frame["content"])
+                await self.send(frame["content"], mixed=True)
             calls = frame.get("calls", [frame])
             if not isinstance(calls, list) or not calls or len(calls) > 16:
                 raise Failure("Invalid tool batch", 502)
@@ -751,6 +797,7 @@ class SessionBase(EventEmitter):
             session=self,
             function_call=Options(name=name, call_id=call_id),
             idempotency_key=call_id,
+            speech_handle=Options(input_details=Options(modality="text")),
         )
         bound = dict(converted, **dict.fromkeys(injected, ctx))
         try:
@@ -1430,15 +1477,30 @@ def http_adapter(turn):
                     getattr(turn, "post_start", False) if setup else None,
                 ]
             )
+
+            def restore(value):
+                if isinstance(value, dict) and "failure" in value:
+                    if value["failure"] == 504:
+                        raise TimeoutException("HTTP tool timed out", 504)
+                    raise ConnectError("Upstream connection failed", 502)
+                return Reply(*value)
+
+            def remember(value):
+                if setup:
+                    turn.setup.append([key, value])
+                else:
+                    tape.record("http", key, value)
+                return restore(value)
+
             if setup:
                 n = turn.setup_index
                 turn.setup_index += 1
                 if turn.restore_setup:
                     if n >= len(turn.setup) or turn.setup[n][0] != key:
                         raise Failure("Setup HTTP replay diverged", 409)
-                    return Reply(*turn.setup[n][1])
+                    return restore(turn.setup[n][1])
             elif tape.replaying:
-                return Reply(*tape.record("http", key))
+                return restore(tape.record("http", key))
             elif turn.booting and turn.previous:
                 raise Failure("Unexpected post-start HTTP during resume", 409)
             elif turn.suspended:
@@ -1468,15 +1530,13 @@ def http_adapter(turn):
                     timeout=limit,
                 )
             except TimeoutError:
-                raise TimeoutException("HTTP tool timed out", 504) from None
+                return remember({"failure": 504})
             except Failure as exc:
-                if exc.status == 504:
-                    raise TimeoutException(str(exc), 504) from exc
-                if exc.status == 502:
-                    raise ConnectError(str(exc), 502) from exc
+                if exc.status in (502, 504):
+                    return remember({"failure": exc.status})
                 raise
-            except Exception as exc:
-                raise ConnectError("Upstream connection failed", 502) from exc
+            except Exception:
+                return remember({"failure": 502})
             import base64
 
             headers = {
@@ -1500,11 +1560,7 @@ def http_adapter(turn):
             value = [response.status, text, headers, encoded]
             if len(raw) > 100000:
                 raise Failure("HTTP result exceeds replay budget", 413)
-            if setup:
-                turn.setup.append([key, value])
-            else:
-                tape.record("http", key, value)
-            return Reply(*value)
+            return remember(value)
 
         async def head(self, url, **kwargs):
             return await self.request("HEAD", url, **kwargs)
@@ -1606,7 +1662,65 @@ class Journal:
         return {"base": self.base, "steps": self.steps}
 
 
+class SilentAudio(Options):
+    async def start(self, *args, **kwargs):
+        pass
+
+    async def aclose(self):
+        pass
+
+    def play(self, *args, **kwargs):
+        return Options(stop=lambda: None)
+
+
+def load_workflows(task, llm):
+    # The SDK sources run in private namespaces. Only text variants are rendered.
+    import logging
+
+    class Instructions:
+        def __init__(self, audio="", *, text=None):
+            self.text = audio if text is None else text
+
+        def __str__(self):
+            return self.text
+
+        @staticmethod
+        def resolve_template(template, **values):
+            return template.format(
+                **{
+                    k: str(v) if isinstance(v, Instructions) else v
+                    for k, v in values.items()
+                }
+            )
+
+    public = NS(Instructions=Instructions)
+    for name, code in WORKFLOW_PROGRAMS.items():
+        scope = dict(globals(), **vars(public))
+        scope.update(
+            Instructions=Instructions,
+            AgentTask=task,
+            llm=llm,
+            logger=logging.getLogger("livetxt.workflows"),
+            is_given=lambda value: value is not NOT_GIVEN,
+            Field=lambda **kw: Options(**kw),
+        )
+        exec(code, scope)
+        for key, value in scope.items():
+            if key.startswith("Get") or key in (
+                "TaskGroup",
+                "TaskGroupResult",
+                "TaskCompletedEvent",
+                "WorkflowInstructions",
+            ):
+                setattr(public, key, value)
+    return public
+
+
 class TextTask(Agent):
+    @property
+    def _chat_ctx(self):
+        return self.chat_ctx
+
     _completed = False
 
     def done(self):
@@ -1667,6 +1781,164 @@ class TextTask(Agent):
         if isinstance(self._result, Exception):
             raise self._result
         return self._result
+
+
+class MCPServerHTTP:
+    def __init__(
+        self,
+        url,
+        *,
+        headers=None,
+        transport_type=None,
+        allowed_tools=None,
+        client_session_timeout_seconds=5,
+        timeout=5,
+    ):
+        self.url = url
+        self.transport = transport_type
+        self.headers = headers or {}
+        self.allowed = allowed_tools
+        self.timeout = client_session_timeout_seconds or timeout
+
+
+class MCPToolset:
+    def __init__(self, *, id, mcp_server, tool_options=None):
+        self.server = mcp_server
+        self.options = tool_options or {}
+        self.id = id
+
+    async def resolve(self, turn, decorate, error):
+        server = self.server
+        # Explicit, credential-free migration from a legacy URL. Never forward
+        # authorization headers to a different server.
+        override = getattr(turn.env, "LIVETXT_MCP_URL", None)
+        url = override or server.url
+        if override and server.headers:
+            raise Failure("Cannot redirect authenticated MCP servers")
+        if not override and (
+            server.transport == "sse"
+            or (not server.transport and not url.rstrip("/").endswith("/mcp"))
+        ):
+            raise Failure("MCP requires stateless Streamable HTTP with JSON responses")
+        headers = {**server.headers, "accept": "application/json, text/event-stream"}
+        client = http_adapter(turn).AsyncClient(timeout=server.timeout)
+
+        async def rpc(method, params, number):
+            body = dict(jsonrpc="2.0", method=method, params=params)
+            if number is not None:
+                body["id"] = number
+            resp = await client.post(url, headers=headers, json=body)
+            if not resp.is_success or "mcp-session-id" in resp.headers:
+                turn.fail(Failure("Expected a stateless MCP HTTP endpoint", 502))
+            if number is None:
+                return
+            try:
+                payload = resp.json()
+                if (
+                    payload["jsonrpc"] != "2.0"
+                    or payload["id"] != number
+                    or not isinstance(payload["result"], dict)
+                ):
+                    raise ValueError()
+                return payload["result"]
+            except (ValueError, TypeError, KeyError):
+                turn.fail(Failure("Invalid MCP JSON-RPC response", 502))
+
+        init = await rpc(
+            "initialize",
+            dict(
+                protocolVersion="2025-06-18",
+                capabilities={},
+                clientInfo=dict(name="livetxt", version="2"),
+            ),
+            1,
+        )
+        if init.get("protocolVersion") != "2025-06-18":
+            raise Failure("Unsupported MCP protocol version")
+        headers["mcp-protocol-version"] = init["protocolVersion"]
+        await rpc("notifications/initialized", {}, None)
+        catalog = await rpc("tools/list", {}, 2)
+        if catalog.get("nextCursor") or not isinstance(catalog.get("tools"), list):
+            raise Failure("Expected a single MCP tool catalog")
+        next_id = 2
+
+        def make_tool(spec):
+            name = spec["name"]
+            if self.options.get(name):
+                raise Failure(f"MCP tool {name} requires unsupported execution options")
+
+            async def invoke(raw_arguments: dict):
+                nonlocal next_id
+                next_id += 1
+                result = await rpc(
+                    "tools/call", dict(name=name, arguments=raw_arguments), next_id
+                )
+                content = result.get("content")
+                if (
+                    result.get("isError")
+                    or not content
+                    or any(c.get("type") != "text" for c in content)
+                ):
+                    raise error("MCP invocation failed or returned non-text data")
+                if len(content) == 1:
+                    item = {
+                        "type": "text",
+                        "text": content[0]["text"],
+                        "annotations": None,
+                        "_meta": None,
+                        **content[0],
+                    }
+                    return json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                return json.dumps(content, ensure_ascii=False)
+
+            return decorate(
+                invoke,
+                raw_schema=dict(
+                    name=name,
+                    description=spec.get("description", ""),
+                    parameters=spec["inputSchema"],
+                ),
+            )
+
+        return [
+            make_tool(spec)
+            for spec in catalog["tools"]
+            if server.allowed is None or spec["name"] in server.allowed
+        ]
+
+
+async def session_tools(turn, tools, decorate, error):
+    result = []
+    if (
+        getattr(turn.env, "LIVETXT_MCP_URL", None)
+        and sum(isinstance(t, MCPToolset) for t in tools) > 1
+    ):
+        raise Failure("An MCP URL override requires a single toolset")
+    for tool in tools:
+        if isinstance(tool, MCPToolset):
+            result.extend(await tool.resolve(turn, decorate, error))
+        else:
+            result.append(tool)
+    return result
+
+
+class TextResource:
+    def __init__(self, entries, name=None):
+        self.entries, self.name = entries, name
+
+    def joinpath(self, name):
+        return TextResource(self.entries, name)
+
+    def iterdir(self):
+        return (self.joinpath(name) for name in self.entries)
+
+    def is_file(self):
+        return self.name in self.entries
+
+    def read_text(self, encoding="utf-8"):
+        if not self.is_file():
+            raise FileNotFoundError(self.name)
+        return self.entries[self.name].encode().decode(encoding)
 
 
 class Turn:
@@ -1761,9 +2033,6 @@ class Turn:
             else await self._infer(agent, tools, instructions, context, tool_choice)
         )
         frame = self.journal.record("model", signature, frame)
-        if isinstance(frame, dict) and frame.get("content"):
-            self.event("delta", text=frame["content"])
-            await self.session.send(frame["content"], mixed=True)
         return frame
 
     async def _infer(self, agent, tools, instructions, context=None, tool_choice=None):
@@ -1942,8 +2211,18 @@ class Turn:
         class AgentTask(TextTask):
             _turn = turn
 
+        workflow = (
+            load_workflows(AgentTask, llm) if "WORKFLOW_PROGRAMS" in globals() else NS()
+        )
         agents = NS(
             AgentTask=AgentTask,
+            AudioConfig=Options,
+            BackgroundAudioPlayer=SilentAudio,
+            BuiltinAudioClip=NS(
+                OFFICE_AMBIENCE="office",
+                KEYBOARD_TYPING="typing",
+                KEYBOARD_TYPING2="typing2",
+            ),
             Agent=Agent,
             AgentServer=Server,
             AgentSession=Session,
@@ -1971,7 +2250,7 @@ class Turn:
                 Agent=Agent,
                 AgentTask=AgentTask,
             ),
-            job=NS(get_job_context=lambda: turn.ctx),
+            job=NS(get_job_context=lambda required=True: turn.ctx),
             ModelSettings=Options,
             ToolError=ToolError,
             StopResponse=StopResponse,
@@ -1981,6 +2260,7 @@ class Turn:
             FunctionToolsExecutedEvent=Options,
             UserStateChangedEvent=Options,
             TurnHandlingOptions=Options,
+            mcp=NS(MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP),
             MetricsCollectedEvent=Options,
             cli=NS(run_app=lambda server: setattr(turn, "server", server)),
             inference=NS(LLM=TextModel, STT=Options, TTS=Options, TurnDetector=Options),
@@ -1989,6 +2269,24 @@ class Turn:
             metrics=NS(UsageCollector=UsageCollector),
             llm=llm,
             beta=NS(
+                Instructions=getattr(workflow, "Instructions", Options),
+                workflows=NS(
+                    WarmTransferTask=self.transfer,
+                    TwilioConnectorWarmTransferTask=self.transfer,
+                    WarmTransferResult=Options,
+                    TaskGroup=getattr(workflow, "TaskGroup", None),
+                    TaskGroupResult=getattr(workflow, "TaskGroupResult", None),
+                    TaskCompletedEvent=getattr(workflow, "TaskCompletedEvent", None),
+                    GetEmailTask=getattr(workflow, "GetEmailTask", None),
+                    GetNameTask=getattr(workflow, "GetNameTask", None),
+                    GetAddressTask=getattr(workflow, "GetAddressTask", None),
+                    GetPhoneNumberTask=getattr(workflow, "GetPhoneNumberTask", None),
+                    GetDOBTask=getattr(workflow, "GetDOBTask", None),
+                    GetCreditCardTask=getattr(workflow, "GetCreditCardTask", None),
+                    WorkflowInstructions=getattr(
+                        workflow, "WorkflowInstructions", None
+                    ),
+                ),
                 EndCallTool=EndCallTool,
                 tools=NS(EndCallTool=EndCallTool, end_call=NS(EndCallTool=EndCallTool)),
             ),
@@ -1996,7 +2294,7 @@ class Turn:
             CloseEvent=Options,
             ErrorEvent=Options,
             function_tool=function_tool,
-            get_job_context=lambda: turn.ctx,
+            get_job_context=lambda required=True: turn.ctx,
             AutoSubscribe=NS(AUDIO_ONLY="audio"),
         )
         voice = NS(STT=Options, TTS=Options)
@@ -2072,7 +2370,15 @@ class Turn:
                 agents=agents,
                 api=NS(DeleteRoomRequest=Options),
                 plugins=plugins,
-                rtc=NS(Room=Options, Participant=Options, RemoteParticipant=Options),
+                rtc=NS(
+                    RpcInvocationData=Options,
+                    Room=Options,
+                    Participant=Options,
+                    RemoteParticipant=Options,
+                    ParticipantKind=NS(
+                        PARTICIPANT_KIND_SIP=3, PARTICIPANT_KIND_STANDARD=0
+                    ),
+                ),
             ),
             dotenv=NS(load_dotenv=lambda *a, **k: False),
         )
@@ -2100,7 +2406,7 @@ class Turn:
         local_random = ModuleType("random")
         vars(local_random).update(vars(random))
 
-        def draw(name):
+        def draw(name, source=None):
             def sample(*args, **kwargs):
                 if turn.in_setup():
                     key = digest(
@@ -2118,13 +2424,13 @@ class Turn:
                         if index >= len(turn.setup) or turn.setup[index][0] != key:
                             raise Failure("Setup random draw diverged", 409)
                         return turn.setup[index][1]
-                    value = getattr(rng, name)(*args, **kwargs)
+                    value = (source or getattr(rng, name))(*args, **kwargs)
                     turn.setup.append([key, value])
                     return value
                 value = (
                     None
                     if turn.journal.replaying
-                    else getattr(rng, name)(*args, **kwargs)
+                    else (source or getattr(rng, name))(*args, **kwargs)
                 )
                 return turn.journal.record("random." + name, [args, kwargs], value)
 
@@ -2133,6 +2439,21 @@ class Turn:
         for name in ("randint", "random", "randrange", "uniform"):
             setattr(local_random, name, draw(name))
         self.modules["random"] = local_random
+
+        import datetime
+
+        class LocalDate(datetime.date):
+            @classmethod
+            def today(cls):
+                value = draw(
+                    "calendar.today", lambda: datetime.date.today().isoformat()
+                )()
+                return datetime.date.fromisoformat(value)
+
+        calendar = ModuleType("datetime")
+        vars(calendar).update(vars(datetime))
+        calendar.date = LocalDate
+        self.modules["datetime"] = calendar
 
         def imports(name, globals=None, locals=None, fromlist=(), level=0):
             if level:
@@ -2213,6 +2534,7 @@ class Turn:
             if parent:
                 setattr(package, attr, module)
             module.__builtins__ = dict(vars(builtins), __import__=imports)
+            module.__livetxt_resource__ = TextResource
             module.__package__ = PACKAGES[name]
             module.__file__ = FILES[name]
             if PACKAGES[name] == name:
@@ -2262,6 +2584,23 @@ class Turn:
         await self.session.drain()
         return True
 
+    async def transfer(self, *args, **kwargs):
+        # Telephony parameters stay in application code, never in the event.
+        if getattr(self.env, "LIVETXT_WARM_TRANSFER", None) != "request":
+            self.fault = Failure("Voice transfers unavailable. Route externally.", 409)
+            raise self.fault
+        req = self.journal.request
+        request_id = digest([self.identity, req["id"], "human"])
+        if getattr(self, "transfer_id", None) != request_id:
+            self.transfer_id = request_id
+            self.event("handoff_requested", id=request_id, connected=False)
+        error = "Human follow-up requested. No phone connection was made."
+        if ENGINE == "sdk":
+            from livekit.agents.llm import ToolError as SDKToolError
+
+            raise SDKToolError(error)
+        raise ToolError(error)
+
     async def run(self):
         try:
             return await self._run()
@@ -2273,11 +2612,15 @@ class Turn:
             return self.result(journal=self.journal.save())
 
     def result(self, **state):
+        if getattr(self, "fault", None):
+            raise self.fault
         s = self.session
         return dict(
             **state,
             setup=self.setup,
             mode="replay" if "journal" in state else "snapshot",
+            waiting=isinstance(s.current_agent, TextTask)
+            and not s.current_agent.done(),
             history=s.history.to_dict(),
             active_history=s.current_agent.chat_ctx.to_dict(),
             agent=type(s.current_agent).__name__,
@@ -2298,7 +2641,11 @@ class Turn:
                 {"sip.phoneNumber": d["from"], "sip.trunkPhoneNumber": d["to"]}
             )
         participant = Options(
-            identity=d["from"], name=d["from"], attributes=attrs, metadata=room.metadata
+            identity=d["from"],
+            name=d["from"],
+            kind=3 if attrs else 0,
+            attributes=attrs,
+            metadata=room.metadata,
         )
 
         async def set_attributes(attributes):
@@ -2309,7 +2656,12 @@ class Turn:
                 "participant_attributes", attributes=dict(attributes), virtual=True
             )
 
-        room.local_participant = Options(attributes={}, set_attributes=set_attributes)
+        def skip_rpc(*args, **kw):
+            return args[0] if args and callable(args[0]) else lambda fn: fn
+
+        room.local_participant = Options(
+            attributes={}, set_attributes=set_attributes, register_rpc_method=skip_rpc
+        )
         room.remote_participants = {participant.identity: participant}
 
         async def connect(**kw):

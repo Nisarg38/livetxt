@@ -51,7 +51,10 @@ class Project:
             root = root.parent
         self.root = root
         self.target = target
+        self.media_requirements = set()
+        self.workflows = False
         self.dependencies = set()
+        self.external = set()
         self.environment = set()
         self.assets = []
         self.tasks = []
@@ -62,7 +65,14 @@ class Project:
             "__main__", self.entry, ".".join(self.entry.parent.relative_to(root).parts)
         )
 
-        if self.tasks:
+        if self.media_requirements:
+            self.errors.insert(
+                0,
+                "Live media required: "
+                + ", ".join(sorted(self.media_requirements))
+                + ". This entrypoint cannot run as stateless text.",
+            )
+        if self.tasks or self.workflows:
             self.errors.extend(self.replay_risks)
         else:
             self.warnings.extend(self.replay_risks)
@@ -120,6 +130,7 @@ class Project:
         if top == "pydantic" and self.target == "workers":
             self.dependencies.add("pydantic==2.10.6")
             return
+        self.external.add(top)
         if self.target != "workers":
             self.warnings.append(
                 f"{where}: install external dependency {top} on server"
@@ -130,7 +141,73 @@ class Project:
     def bundle_text(self, file, source, tree):
         # Restrict automatic inclusion to static, module-relative text resources.
         replacements = []
+        resources = {
+            a.asname or a.name
+            for stmt in tree.body
+            if isinstance(stmt, ast.ImportFrom) and stmt.module == "importlib.resources"
+            for a in stmt.names
+            if a.name == "files"
+        }
         for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
+                func = ast.unparse(node.func)
+                arg = node.args[0]
+                single = (
+                    func
+                    in ("Path(__file__).with_name", "pathlib.Path(__file__).with_name")
+                    and isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and Path(arg.value).name == arg.value
+                    and arg.value.endswith((".txt", ".md"))
+                )
+                directory = None
+                if func in resources:
+                    if ast.unparse(arg) == "__package__":
+                        directory = file.parent
+                    elif (
+                        isinstance(arg, ast.JoinedStr)
+                        and len(arg.values) == 2
+                        and ast.unparse(arg.values[0]) == "{__package__}"
+                        and isinstance(arg.values[1], ast.Constant)
+                    ):
+                        suffix = arg.values[1].value
+                        if suffix.startswith(".") and suffix[1:].isidentifier():
+                            directory = file.parent / suffix[1:]
+                if single or directory is not None:
+                    if directory is not None and (
+                        not directory.is_dir() or directory.is_symlink()
+                    ):
+                        self.errors.append(
+                            f"{file.name}:{node.lineno}: unavailable resource directory"
+                        )
+                        continue
+                    entries = {}
+                    for asset in (
+                        [file.parent / arg.value]
+                        if single
+                        else sorted(directory.iterdir())
+                    ):
+                        if asset.suffix not in (".txt", ".md"):
+                            continue
+                        if (
+                            asset.name.startswith(".")
+                            or asset.is_symlink()
+                            or not asset.is_file()
+                            or not asset.resolve().is_relative_to(self.root)
+                        ):
+                            self.errors.append(
+                                f"{file.name}:{node.lineno}: unsafe text resource"
+                            )
+                            continue
+                        label = asset.relative_to(self.root).as_posix()
+                        if label not in self.assets:
+                            self.assets.append(label)
+                        entries[asset.name] = asset.read_text(encoding="utf-8")
+                    expression = f"__livetxt_resource__({entries!r})"
+                    if single:
+                        expression += f".joinpath({arg.value!r})"
+                    replacements.append((node, expression.encode()))
+                    continue
             if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -197,6 +274,10 @@ class Project:
         return raw.decode()
 
     def check_import(self, where, path):
+        if path == "livekit.agents.beta.workflows" or path.startswith(
+            "livekit.agents.beta.workflows."
+        ):
+            self.workflows = True
         if (
             self.engine == "portable"
             and path.startswith("livekit.")
@@ -292,18 +373,7 @@ class Project:
                 except ImportError as e:
                     self.errors.append(f"{where}: {e}")
                     continue
-                if module in ("livekit.agents", "livekit.agents.beta.workflows"):
-                    for a in node.names:
-                        if a.name in (
-                            "TaskGroup",
-                            "BackgroundAudioPlayer",
-                        ):
-                            self.errors.append(
-                                f"{where}: unsupported SDK symbol {a.name}"
-                            )
-                if module == "asyncio" and any(
-                    a.name in ("create_task", "gather") for a in node.names
-                ):
+                if module == "asyncio" and any(a.name == "gather" for a in node.names):
                     self.replay_risks.append(f"{where}: unrecorded asyncio task")
                 self.include(module, where)
                 for a in node.names:
@@ -331,6 +401,40 @@ class Project:
             elif isinstance(node, ast.Call):
                 call = ast.unparse(node.func)
                 resolved = canonical(node.func)
+                symbol = resolved.split(".")[-1]
+                media = {
+                    "GetDtmfTask": "telephone keypad input",
+                    "BrowserSession": "browser media tracks",
+                    "AvatarSession": "avatar video",
+                    "AMD": "answering machine detection",
+                    "get_session_stats": "RTC session statistics",
+                }
+                if symbol in media and ("livekit" in resolved or ".room." in resolved):
+                    self.media_requirements.add(media[symbol])
+                if ".AudioStream.from_" in resolved and resolved.startswith(
+                    "livekit.rtc."
+                ):
+                    self.media_requirements.add("live audio stream")
+                if resolved.endswith(".avatar.wait_for_join"):
+                    self.media_requirements.add("avatar video")
+                if symbol == "RoomOptions":
+                    opts = {
+                        k.arg: k.value.value
+                        for k in node.keywords
+                        if isinstance(k.value, ast.Constant)
+                    }
+                    if (
+                        opts.get("text_input") is False
+                        and opts.get("audio_input") is True
+                        and "participant_identity" in {k.arg for k in node.keywords}
+                    ):
+                        self.media_requirements.add(
+                            "per-participant audio transcription"
+                        )
+                if resolved in ("asyncio.create_task", "datetime.datetime.now"):
+                    self.warnings.append(
+                        f"{where}: {resolved} may diverge on replay. Avoid writes in background tasks."
+                    )
                 if resolved.startswith("livekit.agents.beta.workflows."):
                     call = resolved.removeprefix("livekit.agents.")
                 if (
@@ -359,9 +463,7 @@ class Project:
                     "time.monotonic",
                     "os.urandom",
                     "time.time",
-                    "datetime.datetime.now",
                     "datetime.datetime.utcnow",
-                    "datetime.date.today",
                 ):
                     self.replay_risks.append(
                         f"{where}: unrecorded nondeterminism {resolved}"
@@ -399,7 +501,6 @@ class Project:
                     "os.system",
                     "exec",
                     "eval",
-                    "asyncio.create_task",
                     "asyncio.gather",
                 ) or call.endswith(
                     (
@@ -420,6 +521,7 @@ class Project:
                     and k.value.value is True
                     for k in node.keywords
                 ):
+                    self.media_requirements.add("IVR keypad navigation")
                     self.errors.append(f"{where}: IVR and DTMF require a live call")
                 if call.endswith(("RealtimeModel", "delete_room")):
                     self.warnings.append(
@@ -427,24 +529,29 @@ class Project:
                     )
                 if call.split(".")[-1] in {
                     "AvatarSession",
-                    "WarmTransferTask",
-                    "TwilioConnectorWarmTransferTask",
                     "GetDtmfTask",
                     "BrowserSession",
                     "AudioResampler",
                     "DuplexSession",
                     "DuplexModel",
-                    "MCPServerHTTP",
                     "MCPServerStdio",
                     "publish_dtmf",
                     "create_sip_participant",
                     "get_session_stats",
-                    "register_rpc_method",
                     "LiveKitAPI",
                     "AMD",
                 }:
                     self.errors.append(f"{where}: unsupported text operation {call}")
-                sdk_capture = self.engine == "sdk" and call in {
+                if call.split(".")[-1] in (
+                    "WarmTransferTask",
+                    "TwilioConnectorWarmTransferTask",
+                ):
+                    self.warnings.append(
+                        f"{where}: {call} requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409"
+                    )
+                    continue
+                sdk_capture = call in {
+                    "beta.workflows.TaskGroup",
                     "beta.workflows.GetNameTask",
                     "beta.workflows.GetEmailTask",
                     "beta.workflows.GetAddressTask",
@@ -452,6 +559,8 @@ class Project:
                     "beta.workflows.GetDOBTask",
                     "beta.workflows.GetCreditCardTask",
                 }
+                if sdk_capture:
+                    self.workflows = True
                 if not sdk_capture and call.startswith(
                     ("rtc.Audio", "beta.workflows.", "rtc.LocalAudio")
                 ):

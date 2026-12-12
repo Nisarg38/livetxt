@@ -52,6 +52,8 @@ def scan(content, root):
             continue
         counts["entrypoints"] += 1
         project = Project(path)
+        media = sorted(project.media_requirements)
+        counts["media_only" if media else "text_meaningful"] += 1
         errors = list(dict.fromkeys(project.errors))
         if not errors:
             for name, module in project.sources.items():
@@ -66,6 +68,8 @@ def scan(content, root):
                 compile(module, sdk.files[name], "exec")
             counts["sdk_compiled"] += 1
         results[path.relative_to(root).as_posix()] = dict(
+            category="live media" if media else "text",
+            requires=media,
             errors=errors,
             warnings=project.warnings,
             sdk_errors=sdk_errors,
@@ -75,7 +79,7 @@ def scan(content, root):
         revision=REVISION,
         scope="Static checks and Python compilation only. compiled counts portable Workers. sdk_compiled counts CPython SDK builds. No execution or host dependency checks.",
         counts=dict(counts),
-        frequent_errors=failures.most_common(12),
+        frequent_errors=sorted(failures.items(), key=lambda x: (-x[1], x[0]))[:12],
         results=results,
     )
 

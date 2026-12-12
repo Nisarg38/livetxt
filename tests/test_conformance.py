@@ -806,7 +806,8 @@ if __name__ == "__main__":
             '\nfrom asyncio import create_task\nfrom pathlib import Path\nfrom livekit.agents.beta.workflows import TaskGroup\ndef f():\n    create_task(None)\n    Path("x").open("w").write("hi")\n'
         )
         proj = Project(p, "python", "sdk")
-        assert proj.errors and len(proj.replay_risks) >= 2
+        assert proj.errors and any(".open" in r for r in proj.replay_risks)
+        assert any("create_task" in w for w in proj.warnings)
     SRC_HTTPX = """
 import httpx
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli, function_tool

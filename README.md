@@ -53,6 +53,8 @@ Open [the playground](http://127.0.0.1:8787/). Ask to start an order, add three 
 
 ## Choose a runtime
 
+Run `livetxt deploy worker.py --plan` to see the automatic choice and its reason. Deployment prefers a direct Worker. If the portable checks fail, it tries the SDK on Cloudflare Containers, which can incur additional charges. Pin `--target workers` to forbid a container fallback. Use `--dry-run` to build without publishing. Local development defaults to a direct Worker.
+
 | Target | What runs | Local check |
 | --- | --- | --- |
 | `workers` (default) | Python inside a Cloudflare Worker with a lightweight LiveKit compatibility layer | `livetxt deploy worker.py --dry-run` |
@@ -73,7 +75,7 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 - State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
 
-The [upstream audit](docs/corpus.json) covers 29 entrypoints in one pinned LiveKit release. Three passed the portable static checks and seven passed the SDK static checks. These are compilation results. See [what actually ran](docs/live.md#ecosystem-gate) and the [test matrix](docs/verification.md) for the separate runtime evidence, including an unchanged starter and nested tasks.
+**10 of 18 text-capable upstream agents** ran unmodified in [scripted conversations](docs/verification.md#text-compatibility-score). Nine matched across local Cloudflare Workers and the roomless SDK. One additional agent ran only on the SDK. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
 
 ## Verify and contribute
 

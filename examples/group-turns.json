@@ -1,0 +1,5 @@
+[
+ {"request":{"input":"Check my balance","model_frames":["Hello",{"name":"handle_billing","args":{}},"Name?"]},"expect":{"messages":["Hello","Name?"],"state":{"agent":"GetNameTask"}}},
+ {"request":{"input":"Mary Jane","model_frames":[{"name":"update_name","args":{"first_name":"Mary","last_name":"Jane"}},"Birth date?"]},"expect":{"messages":["Birth date?"],"state":{"agent":"GetDOBTask"}}},
+ {"request":{"input":"June 10 2001","model_frames":[{"name":"update_dob","args":{"year":2001,"month":6,"day":10}},"Profile found","Balance ready"]},"expect":{"messages":["Profile found","Balance ready"],"state":{"agent":"HealthcareAgent"}}}
+]

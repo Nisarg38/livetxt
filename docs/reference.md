@@ -16,7 +16,7 @@ The [six-module shop](../examples/shop/worker.py) delays importing the ordering 
 
 ### How the builder handles different layouts
 
-The builder walks reachable Python modules including regular packages, relative imports, local namespace directories and literal dynamic imports. The source root is the entrypoint directory or the parent of its outer package. It can inline literal `(Path(__file__).parent / "prompt.md").read_text()` calls for in-tree, non-hidden .txt and .md resources. Review the asset list. It does not copy the whole repository or read a .env. Computed module paths, arbitrary resources, custom Python search paths, package distributions and complex SDK extensions require additional work.
+The builder walks reachable Python modules including regular packages, relative imports, local namespace directories and literal dynamic imports. The source root is the entrypoint directory or the parent of its outer package. It can inline literal `(Path(__file__).parent / "prompt.md").read_text()` calls for in-tree, non-hidden .txt and .md resources. The builder also recognizes static text paths made with `Path(__file__).with_name(...)` and `importlib.resources.files(__package__)` or a literal child package. Directory lookups can embed all immediate Markdown and text files in the directory. Review the asset list for private material. It does not copy the whole repository or read a .env. Computed module paths, arbitrary resources, custom Python search paths, package distributions and complex SDK extensions require additional work.
 
 A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2.10.6 and its WebAssembly dependencies. Those builds use a separate `-deps` directory and an external Workers SDK. Other third-party dependencies are conservative build errors on Workers. Python builds defer them to the host. The dependency versions in an application's own lockfile are not automatically reconciled.
 
@@ -91,14 +91,29 @@ livetxt build worker.py --target cloudflare --env CATALOG_URL --env SHOP_TOKEN
 
 Local containers inherit the named host variables. The Cloudflare build embeds a list of names for the edge Worker to forward from its own configured bindings at container start. Repeat the flags on deploy because that command rebuilds. Never pass `NAME=value`. Rotate secrets and restart containers as needed. Agent code can still expose secrets through logs, messages, tool results, saved HTTP responses or userdata. Signed state is readable. Keep it private and avoid storing credentials even under accepted fields such as `authorization_code`.
 
+### Text workflows and voice boundaries
+
+The portable build includes adapted LiveKit 1.8.11 workflow sources when imported. The [scored paths](verification.md#text-compatibility-score) cover GetNameTask, GetEmailTask and a TaskGroup using GetNameTask and GetDOBTask. Other bundled task paths, including corrections, out-of-scope redirects and payment collection, have no general parity guarantee. Avoid sensitive data. Registration of room RPC handlers and background audio setup have no text effect. Neither RPC calls nor media are delivered. A program that fundamentally requires live tracks can fail preflight on both engines.
+
+The default warm transfer policy returns HTTP 409 without new state. Set the runtime binding `LIVETXT_WARM_TRANSFER=request` to convert supported warm transfer tasks into a `handoff_requested` event. Its stable `id` identifies the request and `connected` is false. The tool reports a recoverable error so a voice-only success branch cannot run. Your server must persist the event with the new state and arrange follow-up. Application-authored hold messages may still appear. No human has joined. Direct voice actions remain unsupported.
+
+`AgentSession(tools=[mcp.MCPToolset(...)])` supports a single-page, stateless Streamable HTTP MCP catalog with JSON responses, protocol 2025-06-18 and blocking text tools. Both engines use the journaled HTTP adapter. Set `LIVETXT_MCP_URL` to replace a single credential-free endpoint, for example when migrating an agent from legacy SSE. Avoid sending private input to untrusted servers. Sessions, stdio, legacy SSE, long-running progress, per-tool execution options and non-text results are unavailable. A server must honor idempotency keys for safe retries after a lost response. Recorded HTTP data, catalog and model frames may contain sensitive content.
+
+The checker warns about `asyncio.create_task` and `datetime.now`. Background work can disappear at the end of a turn and wall time can change during replay. Do not use either for unrecorded mutations. Hand durable work to the caller. Checked replay hazards can still block an SDK or task build.
+
 ### Build and deployment
 
 ```sh
+livetxt deploy worker.py --plan
 livetxt build worker.py
 livetxt deploy worker.py --dry-run
 ```
 
-The first command writes a release directory. The second rebuilds and runs Wrangler's dry run, with output in `.livetxt/livetxt-worker-dist/`. Neither publishes. Choose a unique `--name` when several projects use the same entrypoint filename. The default name is `livetxt-<filename stem>`.
+The plan prints the choice without building or publishing. The build command targets direct Workers by default. The deploy dry run builds the automatically selected target locally. A container dry run needs Docker and may download dependencies. Only a deploy without `--dry-run` or `--plan` publishes.
+
+With neither target nor engine specified, deploy checks direct Workers first. A failed portable check or explicit requirements list selects the SDK on Cloudflare Containers if SDK preflight and replay checks allow it. This can provision billable infrastructure on a real deploy. Use `--target workers` to forbid fallback. No runtime error triggers a second deployment. Local dev, check and build keep their explicit defaults.
+
+The SDK image includes OpenTelemetry and Pydantic. For additional imports, automatic discovery accepts a source-root `requirements.txt` of plain exact pins whose names match the import names after replacing hyphens with underscores. For other layouts, review and supply a safe `--requirements` file. Preflight cannot prove packages, credentials or application logic will work. Choose a unique `--name` when several projects use the same entrypoint filename. The default name is `livetxt-<filename stem>`.
 
 **`livetxt deploy worker.py` publishes** to the selected Cloudflare account via Wrangler's normal login or API token environment. It can replace an existing Worker of that name. Confirm account, name, routes and source first. This path has only been exercised through dry run. Use [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for independent random `LIVETXT_KEY` (state HMAC) and `LIVETXT_TOKEN` (server bearer), plus optional model credentials. The release rejects turns until both required bindings exist. For example, after authorized deployment run `npx wrangler secret put LIVETXT_KEY --name livetxt-worker` and repeat for the token. Never put values in source or CLI arguments. State is invalidated by changing the signing key or source revision. Health remains public wherever the Worker is reachable.
 

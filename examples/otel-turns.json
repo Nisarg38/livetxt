@@ -1,0 +1,1 @@
+[{"request":{"input":"Weather for Paris","model_frames":["Hello",{"name":"lookup_weather","args":{"location":"Paris"}},"Sunny"]},"expect":{"messages":["Hello","Sunny"],"state":{"agent":"Kelly"}}},{"request":{"input":"thanks","model_frames":["Welcome"]},"expect":{"messages":["Welcome"],"state":{"agent":"Kelly"}}}]

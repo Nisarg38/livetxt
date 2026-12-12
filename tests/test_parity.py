@@ -1254,5 +1254,6 @@ def f():
     now()
 """)
     project = Project(entry, "python", "sdk")
-    for name in ("os.remove", "random.choice", "datetime.datetime.now", "time.time"):
+    assert any("datetime.datetime.now" in w for w in project.warnings)
+    for name in ("os.remove", "random.choice", "time.time"):
         assert any(name in risk for risk in project.replay_risks)

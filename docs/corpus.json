@@ -1,23 +1,20 @@
 {
   "revision": "296f28b0198dea71211f9a5e5cb8187292ab896a",
-  "scope": "Static checks and Python compilation only. compiled counts portable Workers. sdk_compiled counts CPython SDK builds. No execution or host dependency checks.",
+  "scope": "Scripted HTTP conversations on unchanged upstream sources. e2e counts matching local workerd and roomless SDK traces. sdk_only counts additional roomless CPython runs. No remote deployment.",
   "counts": {
     "python_files": 83,
     "entrypoints": 29,
-    "sdk_compiled": 7,
-    "compiled": 3
+    "media_only": 11,
+    "text_meaningful": 18,
+    "compiled": 9,
+    "sdk_compiled": 13,
+    "e2e": 9,
+    "sdk_only": 1,
+    "any_engine": 10
   },
   "frequent_errors": [
     [
-      "unsupported text operation beta.workflows.GetEmailTask",
-      4
-    ],
-    [
-      "unsupported text operation beta.workflows.GetPhoneNumberTask",
-      3
-    ],
-    [
-      "unsupported text operation beta.workflows.GetNameTask",
+      "unsupported dependency llama_index.core",
       3
     ],
     [
@@ -25,52 +22,60 @@
       3
     ],
     [
-      "unrecorded operation asyncio.create_task",
-      3
-    ],
-    [
-      "unsupported dependency llama_index.core",
-      3
-    ],
-    [
-      "unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
+      "avatar video. This entrypoint cannot run as stateless text.",
       2
     ],
     [
-      "unsupported SDK symbol BackgroundAudioPlayer",
+      "live audio stream. This entrypoint cannot run as stateless text.",
       2
     ],
     [
-      "unsupported text operation ctx.room.local_participant.register_rpc_method",
-      2
-    ],
-    [
-      "unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
-      2
-    ],
-    [
-      "unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
+      "telephone keypad input. This entrypoint cannot run as stateless text.",
       2
     ],
     [
       "unsupported dependency aiohttp",
       2
+    ],
+    [
+      "unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.evals.accuracy_judge. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.evals.coherence_judge. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.evals.conciseness_judge. Check the SDK engine on CPython.",
+      2
+    ],
+    [
+      "unsupported portable import livekit.agents.evals.handoff_judge. Check the SDK engine on CPython.",
+      2
     ]
   ],
   "results": {
     "avatar/agent.py": {
+      "category": "live media",
+      "requires": [
+        "avatar video"
+      ],
       "errors": [
+        "Live media required: avatar video. This entrypoint cannot run as stateless text.",
         "actions.py:11: unsupported dependency aiohttp",
         "hold_music.py:5: unsupported dependency numpy",
         "hold_music.py:102: unsupported text operation rtc.AudioFrame",
-        "agent.py:13: unsupported SDK symbol BackgroundAudioPlayer",
-        "agent.py:13: unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
-        "agent.py:13: unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython.",
         "agent.py:28: unsupported portable import livekit.plugins.lemonslice. Check the SDK engine on CPython.",
         "agent.py:28: unsupported portable import livekit.plugins.tavus. Check the SDK engine on CPython.",
         "agent.py:29: unsupported portable import livekit.rtc.RpcError. Check the SDK engine on CPython.",
-        "agent.py:29: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
-        "agent.py:165: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession"
       ],
@@ -80,9 +85,8 @@
         "actions.py:127: unrecorded nondeterminism time.monotonic"
       ],
       "sdk_errors": [
+        "Live media required: avatar video. This entrypoint cannot run as stateless text.",
         "hold_music.py:102: unsupported text operation rtc.AudioFrame",
-        "agent.py:13: unsupported SDK symbol BackgroundAudioPlayer",
-        "agent.py:165: unsupported text operation ctx.room.local_participant.register_rpc_method",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession",
         "actions.py:11: unrecorded I/O dependency aiohttp",
@@ -98,17 +102,28 @@
       ]
     },
     "avatar/inference_agent.py": {
+      "category": "live media",
+      "requires": [
+        "avatar video"
+      ],
       "errors": [
+        "Live media required: avatar video. This entrypoint cannot run as stateless text.",
         "inference_agent.py:68: unsupported text operation inference.AvatarSession"
       ],
       "warnings": [],
       "sdk_errors": [
+        "Live media required: avatar video. This entrypoint cannot run as stateless text.",
         "inference_agent.py:68: unsupported text operation inference.AvatarSession"
       ],
       "sdk_warnings": []
     },
     "browser_agent.py": {
+      "category": "live media",
+      "requires": [
+        "browser media tracks"
+      ],
       "errors": [
+        "Live media required: browser media tracks. This entrypoint cannot run as stateless text.",
         "browser_agent.py:6: unsupported portable import livekit.plugins.browser.AudioData. Check the SDK engine on CPython.",
         "browser_agent.py:6: unsupported portable import livekit.plugins.browser.BrowserContext. Check the SDK engine on CPython.",
         "browser_agent.py:6: unsupported portable import livekit.plugins.browser.BrowserSession. Check the SDK engine on CPython.",
@@ -117,69 +132,71 @@
       ],
       "warnings": [],
       "sdk_errors": [
+        "Live media required: browser media tracks. This entrypoint cannot run as stateless text.",
         "browser_agent.py:54: unsupported text operation BrowserSession"
       ],
       "sdk_warnings": []
     },
     "data_capture_sim/agent.py": {
-      "errors": [
-        "agent.py:53: unsupported text operation beta.workflows.GetEmailTask",
-        "agent.py:60: unsupported text operation beta.workflows.GetPhoneNumberTask",
-        "agent.py:67: unsupported text operation beta.workflows.GetAddressTask",
-        "agent.py:74: unsupported text operation beta.workflows.GetDOBTask",
-        "agent.py:84: unsupported text operation beta.workflows.GetNameTask",
-        "agent.py:91: unsupported text operation beta.workflows.GetCreditCardTask"
-      ],
+      "category": "text",
+      "requires": [],
+      "errors": [],
       "warnings": [],
       "sdk_errors": [],
-      "sdk_warnings": []
+      "sdk_warnings": [],
+      "e2e": "matched",
+      "turns": 6,
+      "trace_sha256": "06e193497a44ecf21a7227d775a9fc59832f22e6656d218b9770499a308be24b"
     },
     "drive_thru/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "simulation.py:9: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
-        "simulation.py:10: unsupported portable import livekit.agents.voice.run_result.mock_tools. Check the SDK engine on CPython.",
-        "agent.py:24: unsupported SDK symbol BackgroundAudioPlayer",
-        "agent.py:24: unsupported portable import livekit.agents.AudioConfig. Check the SDK engine on CPython.",
-        "agent.py:24: unsupported portable import livekit.agents.BackgroundAudioPlayer. Check the SDK engine on CPython."
+        "simulation.py:10: unsupported portable import livekit.agents.voice.run_result.mock_tools. Check the SDK engine on CPython."
       ],
       "warnings": [
+        "agent.py:551: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:575: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "order.py:17: unrecorded nondeterminism secrets.choice",
-        "agent.py:551: unrecorded operation asyncio.create_task",
-        "agent.py:537: unrecorded operation asyncio.gather",
-        "agent.py:575: unrecorded operation asyncio.create_task"
+        "agent.py:537: unrecorded operation asyncio.gather"
       ],
       "sdk_errors": [
-        "agent.py:24: unsupported SDK symbol BackgroundAudioPlayer",
         "order.py:17: unrecorded nondeterminism secrets.choice",
-        "agent.py:551: unrecorded operation asyncio.create_task",
-        "agent.py:537: unrecorded operation asyncio.gather",
-        "agent.py:575: unrecorded operation asyncio.create_task"
+        "agent.py:537: unrecorded operation asyncio.gather"
       ],
       "sdk_warnings": [
         "order.py:10: install external dependency pydantic on server",
         "simulation.py:7: install external dependency pydantic on server",
         "database.py:6: install external dependency pydantic on server",
         "agent.py:22: install external dependency pydantic on server",
+        "agent.py:551: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:575: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "order.py:17: unrecorded nondeterminism secrets.choice",
-        "agent.py:551: unrecorded operation asyncio.create_task",
-        "agent.py:537: unrecorded operation asyncio.gather",
-        "agent.py:575: unrecorded operation asyncio.create_task"
-      ]
+        "agent.py:537: unrecorded operation asyncio.gather"
+      ],
+      "e2e": "unverified"
     },
     "expressive_agent/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [],
       "warnings": [],
       "sdk_errors": [],
       "sdk_warnings": [
         "protocol.py:27: install external dependency pydantic on server"
-      ]
+      ],
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "dca9711f466760c256b1b6c8e51a89ba88ddf074b3b5d2e8935bc90f9bb6d13a"
     },
     "frontdesk/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "calendar_api.py:13: unsupported dependency aiohttp",
         "calendar_api.py:15: unsupported portable import livekit.agents.utils.http_context. Check the SDK engine on CPython.",
         "simulation.py:9: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
-        "simulation.py:64: unsupported text operation beta.workflows.GetEmailTask",
         "agent.py:26: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
         "agent.py:26: unsupported portable import livekit.agents.mock_tools. Check the SDK engine on CPython.",
         "agent.py:41: unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
@@ -191,56 +208,34 @@
         "agent.py:41: unsupported portable import livekit.agents.evals.safety_judge. Check the SDK engine on CPython.",
         "agent.py:41: unsupported portable import livekit.agents.evals.task_completion_judge. Check the SDK engine on CPython.",
         "agent.py:41: unsupported portable import livekit.agents.evals.tool_use_judge. Check the SDK engine on CPython.",
-        "agent.py:161: unsupported text operation beta.workflows.GetEmailTask"
+        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
+        "calendar_api.py:84: unrecorded nondeterminism random.Random"
       ],
       "warnings": [
-        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
-        "calendar_api.py:84: unrecorded nondeterminism random.Random",
-        "calendar_api.py:107: unrecorded nondeterminism datetime.datetime.now",
-        "calendar_api.py:151: unrecorded nondeterminism datetime.datetime.now",
-        "ui_view.py:90: unrecorded operation asyncio.create_task",
-        "agent.py:79: unrecorded nondeterminism datetime.datetime.now",
-        "agent.py:387: unrecorded operation asyncio.create_task"
+        "calendar_api.py:107: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "calendar_api.py:151: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "ui_view.py:90: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:79: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
       "sdk_errors": [
         "calendar_api.py:13: unrecorded I/O dependency aiohttp",
-        "calendar_api.py:84: unrecorded nondeterminism random.Random",
-        "calendar_api.py:107: unrecorded nondeterminism datetime.datetime.now",
-        "calendar_api.py:151: unrecorded nondeterminism datetime.datetime.now",
-        "ui_view.py:90: unrecorded operation asyncio.create_task",
-        "agent.py:79: unrecorded nondeterminism datetime.datetime.now",
-        "agent.py:387: unrecorded operation asyncio.create_task"
+        "calendar_api.py:84: unrecorded nondeterminism random.Random"
       ],
       "sdk_warnings": [
         "calendar_api.py:13: install external dependency aiohttp on server",
-        "calendar_api.py:13: unrecorded I/O dependency aiohttp",
-        "calendar_api.py:84: unrecorded nondeterminism random.Random",
-        "calendar_api.py:107: unrecorded nondeterminism datetime.datetime.now",
-        "calendar_api.py:151: unrecorded nondeterminism datetime.datetime.now",
-        "ui_view.py:90: unrecorded operation asyncio.create_task",
-        "agent.py:79: unrecorded nondeterminism datetime.datetime.now",
-        "agent.py:387: unrecorded operation asyncio.create_task"
-      ]
+        "calendar_api.py:107: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "calendar_api.py:151: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "ui_view.py:90: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:79: datetime.datetime.now may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
+      ],
+      "e2e": "unverified"
     },
     "healthcare/agent.py": {
-      "errors": [
-        "agent.py:25: unsupported portable import livekit.agents.beta.Instructions. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported SDK symbol TaskGroup",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetCreditCardTask. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetDOBTask. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetNameTask. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.GetPhoneNumberTask. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
-        "agent.py:27: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
-        "agent.py:108: unsupported text operation beta.workflows.WarmTransferTask",
-        "agent.py:595: unsupported text operation beta.workflows.TaskGroup",
-        "agent.py:733: unsupported text operation beta.workflows.GetCreditCardTask",
-        "agent.py:602: unsupported text operation beta.workflows.GetNameTask",
-        "agent.py:609: unsupported text operation beta.workflows.GetDOBTask",
-        "agent.py:614: unsupported text operation beta.workflows.GetPhoneNumberTask",
-        "fake_database.py:23: unrecorded nondeterminism datetime.date.today",
-        "agent.py:789: unrecorded operation asyncio.create_task"
-      ],
+      "category": "text",
+      "requires": [],
+      "errors": [],
       "warnings": [
         "agent.py:81: runtime tool registration",
         "agent.py:226: runtime tool registration",
@@ -254,15 +249,11 @@
         "agent.py:404: runtime tool registration",
         "agent.py:432: runtime tool registration",
         "agent.py:507: runtime tool registration",
-        "agent.py:718: runtime tool registration"
+        "agent.py:718: runtime tool registration",
+        "agent.py:108: beta.workflows.WarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409",
+        "agent.py:789: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
-      "sdk_errors": [
-        "agent.py:27: unsupported SDK symbol TaskGroup",
-        "agent.py:108: unsupported text operation beta.workflows.WarmTransferTask",
-        "agent.py:595: unsupported text operation beta.workflows.TaskGroup",
-        "fake_database.py:23: unrecorded nondeterminism datetime.date.today",
-        "agent.py:789: unrecorded operation asyncio.create_task"
-      ],
+      "sdk_errors": [],
       "sdk_warnings": [
         "agent.py:11: install external dependency pydantic on server",
         "agent.py:81: runtime tool registration",
@@ -277,50 +268,53 @@
         "agent.py:404: runtime tool registration",
         "agent.py:432: runtime tool registration",
         "agent.py:507: runtime tool registration",
-        "agent.py:718: runtime tool registration"
-      ]
+        "agent.py:718: runtime tool registration",
+        "agent.py:108: beta.workflows.WarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409",
+        "agent.py:789: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
+      ],
+      "e2e": "matched",
+      "turns": 3,
+      "trace_sha256": "ce40f0deecf939e16dd428576a7dc6329a0cc845b779f4989fbc7b5b5fdbe187"
     },
     "homepage/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [],
       "warnings": [
+        "behaviors/frontend_attributes.py:36: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "behaviors/scripted_callers.py:79: get_job_context().delete_room cannot execute as a voice operation",
         "behaviors/scripted_callers.py:44: review dynamic code or resource path.read_text",
         "prompts/__init__.py:12: review dynamic code or resource resource.read_text",
         "knowledge_base/__init__.py:51: runtime tool registration",
-        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text",
-        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
+        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text"
       ],
-      "sdk_errors": [
-        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
-      ],
+      "sdk_errors": [],
       "sdk_warnings": [
+        "behaviors/frontend_attributes.py:36: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "behaviors/scripted_callers.py:79: get_job_context().delete_room cannot execute as a voice operation",
         "behaviors/scripted_callers.py:44: review dynamic code or resource path.read_text",
         "prompts/__init__.py:12: review dynamic code or resource resource.read_text",
         "knowledge_base/__init__.py:51: runtime tool registration",
-        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text",
-        "behaviors/frontend_attributes.py:36: unrecorded operation asyncio.create_task"
-      ]
+        "knowledge_base/__init__.py:42: review dynamic code or resource resource.read_text"
+      ],
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "71885eb24bd78a3012db92e60114fc6742b74e5780e476e90ee63ef442365bd2"
     },
     "hotel_receptionist/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "benchmark.py:20: unsupported dependency apsw",
         "hotel_db.py:12: unsupported dependency apsw",
         "hotel_db.py:14: unsupported portable import livekit.agents.utils.shortuuid. Check the SDK engine on CPython.",
         "run_artifacts.py:21: unsupported portable import livekit.agents.voice.report.SessionReport. Check the SDK engine on CPython.",
         "book_restaurant.py:13: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
-        "book_restaurant.py:128: unsupported text operation beta.workflows.GetNameTask",
-        "book_restaurant.py:140: unsupported text operation beta.workflows.GetPhoneNumberTask",
         "get_card.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
         "book_room.py:27: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
-        "book_room.py:443: unsupported text operation beta.workflows.GetNameTask",
-        "book_room.py:457: unsupported text operation beta.workflows.GetEmailTask",
-        "book_room.py:468: unsupported text operation beta.workflows.GetPhoneNumberTask",
         "modify_booking.py:22: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
         "verify_booking.py:10: unsupported portable import livekit.agents.llm.tool_context.ToolFlag. Check the SDK engine on CPython.",
         "ui_view.py:8: unsupported dependency apsw",
-        "ui_view.py:39: unsupported text operation lp.register_rpc_method",
-        "ui_view.py:40: unsupported text operation lp.register_rpc_method",
         "agent.py:31: unsupported portable import livekit.agents.SimulationContext. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.JudgeGroup. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.accuracy_judge. Check the SDK engine on CPython.",
@@ -331,12 +325,10 @@
         "agent.py:40: unsupported portable import livekit.agents.evals.safety_judge. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.task_completion_judge. Check the SDK engine on CPython.",
         "agent.py:40: unsupported portable import livekit.agents.evals.tool_use_judge. Check the SDK engine on CPython.",
-        "hotel_db.py:184: unrecorded nondeterminism datetime.date.today",
         "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
         "run_artifacts.py:34: unrecorded operation open",
         "run_artifacts.py:45: unrecorded operation open",
         "suggested_replies.py:126: finally spanning await may run on suspension",
-        "suggested_replies.py:106: unrecorded operation asyncio.create_task",
         "agent.py:105: finally spanning await may run on suspension"
       ],
       "warnings": [
@@ -344,6 +336,7 @@
         "policies/__init__.py:27: review dynamic code or resource path.read_text",
         "run_artifacts.py:34: review dynamic code or resource open",
         "run_artifacts.py:45: review dynamic code or resource open",
+        "suggested_replies.py:106: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "book_restaurant.py:70: runtime tool registration",
         "book_restaurant.py:107: runtime tool registration",
         "book_restaurant.py:125: runtime tool registration",
@@ -374,14 +367,10 @@
         "verify_booking.py:82: runtime tool registration"
       ],
       "sdk_errors": [
-        "ui_view.py:39: unsupported text operation lp.register_rpc_method",
-        "ui_view.py:40: unsupported text operation lp.register_rpc_method",
-        "hotel_db.py:184: unrecorded nondeterminism datetime.date.today",
         "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
         "run_artifacts.py:34: unrecorded operation open",
         "run_artifacts.py:45: unrecorded operation open",
         "suggested_replies.py:126: finally spanning await may run on suspension",
-        "suggested_replies.py:106: unrecorded operation asyncio.create_task",
         "agent.py:105: finally spanning await may run on suspension"
       ],
       "sdk_warnings": [
@@ -391,6 +380,7 @@
         "policies/__init__.py:27: review dynamic code or resource path.read_text",
         "run_artifacts.py:34: review dynamic code or resource open",
         "run_artifacts.py:45: review dynamic code or resource open",
+        "suggested_replies.py:106: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "book_restaurant.py:9: install external dependency pydantic on server",
         "book_restaurant.py:70: runtime tool registration",
         "book_restaurant.py:107: runtime tool registration",
@@ -426,54 +416,55 @@
         "verify_booking.py:82: runtime tool registration",
         "tools_services.py:20: install external dependency pydantic on server",
         "ui_view.py:8: install external dependency apsw on server"
-      ]
+      ],
+      "e2e": "unverified"
     },
     "inference/agent.py": {
-      "errors": [
-        "agent.py:17: unsupported portable import livekit.rtc.RpcInvocationData. Check the SDK engine on CPython.",
-        "agent.py:118: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:130: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:140: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:152: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:167: unsupported text operation ctx.room.local_participant.register_rpc_method"
-      ],
+      "category": "text",
+      "requires": [],
+      "errors": [],
       "warnings": [
-        "agent.py:103: unrecorded operation asyncio.create_task"
+        "agent.py:103: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
-      "sdk_errors": [
-        "agent.py:118: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:130: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:140: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:152: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:167: unsupported text operation ctx.room.local_participant.register_rpc_method",
-        "agent.py:103: unrecorded operation asyncio.create_task"
-      ],
+      "sdk_errors": [],
       "sdk_warnings": [
-        "agent.py:103: unrecorded operation asyncio.create_task"
-      ]
+        "agent.py:103: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
+      ],
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "c6556d436c8591f4e08ea99330d60da40254ed59220c42718ead4f5854948961"
     },
     "other/transcription/multi-user-transcriber.py": {
+      "category": "live media",
+      "requires": [
+        "per-participant audio transcription"
+      ],
       "errors": [
+        "Live media required: per-participant audio transcription. This entrypoint cannot run as stateless text.",
         "multi-user-transcriber.py:7: unsupported portable import livekit.agents.utils. Check the SDK engine on CPython."
       ],
       "warnings": [
-        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
-        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:68: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-transcriber.py:84: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
       ],
       "sdk_errors": [
-        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
-        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "Live media required: per-participant audio transcription. This entrypoint cannot run as stateless text.",
         "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
       ],
       "sdk_warnings": [
-        "multi-user-transcriber.py:68: unrecorded operation asyncio.create_task",
-        "multi-user-transcriber.py:84: unrecorded operation asyncio.create_task",
+        "multi-user-transcriber.py:68: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-transcriber.py:84: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
       ]
     },
     "other/translation/multi-user-translator.py": {
+      "category": "live media",
+      "requires": [
+        "live audio stream"
+      ],
       "errors": [
+        "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "multi-user-translator.py:28: unsupported portable import livekit.agents.JobRequest. Check the SDK engine on CPython.",
         "multi-user-translator.py:28: unsupported portable import livekit.agents.stt. Check the SDK engine on CPython.",
         "multi-user-translator.py:28: unsupported portable import livekit.agents.tokenize. Check the SDK engine on CPython.",
@@ -482,48 +473,45 @@
         "multi-user-translator.py:40: unsupported portable import livekit.agents.types.ATTRIBUTE_TRANSCRIPTION_SEGMENT_ID. Check the SDK engine on CPython.",
         "multi-user-translator.py:40: unsupported portable import livekit.agents.types.ATTRIBUTE_TRANSCRIPTION_TRACK_ID. Check the SDK engine on CPython.",
         "multi-user-translator.py:40: unsupported portable import livekit.agents.types.TOPIC_TRANSCRIPTION. Check the SDK engine on CPython.",
-        "multi-user-translator.py:46: unsupported portable import livekit.plugins.google. Check the SDK engine on CPython.",
         "multi-user-translator.py:108: unsupported text operation rtc.AudioResampler",
         "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track"
       ],
       "warnings": [
-        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
-        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+        "multi-user-translator.py:111: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:112: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:113: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:236: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:237: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:238: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:275: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:423: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather"
       ],
       "sdk_errors": [
+        "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "multi-user-translator.py:108: unsupported text operation rtc.AudioResampler",
         "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track",
-        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
-        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather"
       ],
       "sdk_warnings": [
-        "multi-user-translator.py:111: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:112: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:113: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:118: unrecorded operation asyncio.gather",
-        "multi-user-translator.py:236: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:237: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:238: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:275: unrecorded operation asyncio.create_task",
-        "multi-user-translator.py:423: unrecorded operation asyncio.create_task"
+        "multi-user-translator.py:111: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:112: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:113: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:236: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:237: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:238: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:275: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:423: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:118: unrecorded operation asyncio.gather"
       ]
     },
     "primitives/echo-agent.py": {
+      "category": "live media",
+      "requires": [
+        "live audio stream"
+      ],
       "errors": [
+        "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "echo-agent.py:14: unsupported portable import livekit.agents.vad.VADEventType. Check the SDK engine on CPython.",
         "echo-agent.py:34: unsupported text operation rtc.AudioStream.from_participant",
         "echo-agent.py:45: unsupported text operation rtc.AudioSource",
@@ -534,6 +522,7 @@
         "echo-agent.py:91: finally spanning await may run on suspension"
       ],
       "sdk_errors": [
+        "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "echo-agent.py:34: unsupported text operation rtc.AudioStream.from_participant",
         "echo-agent.py:45: unsupported text operation rtc.AudioSource",
         "echo-agent.py:46: unsupported text operation rtc.LocalAudioTrack.create_audio_track",
@@ -546,7 +535,12 @@
       ]
     },
     "primitives/room_stats.py": {
+      "category": "live media",
+      "requires": [
+        "RTC session statistics"
+      ],
       "errors": [
+        "Live media required: RTC session statistics. This entrypoint cannot run as stateless text.",
         "room_stats.py:6: unsupported dependency google.protobuf.json_format",
         "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
       ],
@@ -554,6 +548,7 @@
         "room_stats.py:21: openai.realtime.RealtimeModel cannot execute as a voice operation"
       ],
       "sdk_errors": [
+        "Live media required: RTC session statistics. This entrypoint cannot run as stateless text.",
         "room_stats.py:28: unsupported text operation ctx.room.get_session_stats"
       ],
       "sdk_warnings": [
@@ -562,16 +557,12 @@
       ]
     },
     "survey/agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "agent.py:6: unsupported dependency aiofiles",
         "agent.py:7: unsupported dependency aiocsv",
-        "agent.py:23: unsupported SDK symbol TaskGroup",
-        "agent.py:23: unsupported portable import livekit.agents.beta.workflows.GetEmailTask. Check the SDK engine on CPython.",
-        "agent.py:23: unsupported portable import livekit.agents.beta.workflows.TaskGroup. Check the SDK engine on CPython.",
-        "agent.py:297: unsupported text operation beta.workflows.TaskGroup",
-        "agent.py:304: unsupported text operation beta.workflows.GetEmailTask",
-        "agent.py:80: unrecorded operation aiofiles.open",
-        "agent.py:387: unrecorded operation asyncio.create_task"
+        "agent.py:80: unrecorded operation aiofiles.open"
       ],
       "warnings": [
         "agent.py:113: runtime tool registration",
@@ -581,13 +572,11 @@
         "agent.py:212: runtime tool registration",
         "agent.py:243: runtime tool registration",
         "agent.py:275: runtime tool registration",
-        "agent.py:341: runtime tool registration"
+        "agent.py:341: runtime tool registration",
+        "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ],
       "sdk_errors": [
-        "agent.py:23: unsupported SDK symbol TaskGroup",
-        "agent.py:297: unsupported text operation beta.workflows.TaskGroup",
-        "agent.py:80: unrecorded operation aiofiles.open",
-        "agent.py:387: unrecorded operation asyncio.create_task"
+        "agent.py:80: unrecorded operation aiofiles.open"
       ],
       "sdk_warnings": [
         "agent.py:6: install external dependency aiofiles on server",
@@ -600,11 +589,18 @@
         "agent.py:212: runtime tool registration",
         "agent.py:243: runtime tool registration",
         "agent.py:275: runtime tool registration",
-        "agent.py:341: runtime tool registration"
-      ]
+        "agent.py:341: runtime tool registration",
+        "agent.py:387: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
+      ],
+      "e2e": "unverified"
     },
     "telephony/amd.py": {
+      "category": "live media",
+      "requires": [
+        "answering machine detection"
+      ],
       "errors": [
+        "Live media required: answering machine detection. This entrypoint cannot run as stateless text.",
         "amd.py:8: unsupported portable import livekit.agents.AMD. Check the SDK engine on CPython.",
         "amd.py:75: unsupported text operation AMD",
         "amd.py:84: unsupported text operation ctx.api.sip.create_sip_participant"
@@ -613,6 +609,7 @@
         "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
       ],
       "sdk_errors": [
+        "Live media required: answering machine detection. This entrypoint cannot run as stateless text.",
         "amd.py:75: unsupported text operation AMD",
         "amd.py:84: unsupported text operation ctx.api.sip.create_sip_participant"
       ],
@@ -621,17 +618,28 @@
       ]
     },
     "telephony/bank-ivr/ivr_navigator_agent.py": {
+      "category": "live media",
+      "requires": [
+        "IVR keypad navigation"
+      ],
       "errors": [
+        "Live media required: IVR keypad navigation. This entrypoint cannot run as stateless text.",
         "ivr_navigator_agent.py:84: IVR and DTMF require a live call"
       ],
       "warnings": [],
       "sdk_errors": [
+        "Live media required: IVR keypad navigation. This entrypoint cannot run as stateless text.",
         "ivr_navigator_agent.py:84: IVR and DTMF require a live call"
       ],
       "sdk_warnings": []
     },
     "telephony/bank-ivr/ivr_system_agent.py": {
+      "category": "live media",
+      "requires": [
+        "telephone keypad input"
+      ],
       "errors": [
+        "Live media required: telephone keypad input. This entrypoint cannot run as stateless text.",
         "ivr_system_agent.py:30: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
         "ivr_system_agent.py:75: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "ivr_system_agent.py:118: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
@@ -639,6 +647,7 @@
       ],
       "warnings": [],
       "sdk_errors": [
+        "Live media required: telephone keypad input. This entrypoint cannot run as stateless text.",
         "ivr_system_agent.py:75: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "ivr_system_agent.py:118: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "mock_bank_service.py:82: unrecorded operation data_path.open"
@@ -646,7 +655,12 @@
       "sdk_warnings": []
     },
     "telephony/basic_dtmf_agent.py": {
+      "category": "live media",
+      "requires": [
+        "telephone keypad input"
+      ],
       "errors": [
+        "Live media required: telephone keypad input. This entrypoint cannot run as stateless text.",
         "basic_dtmf_agent.py:15: unsupported portable import livekit.agents.beta.workflows.dtmf_inputs.GetDtmfTask. Check the SDK engine on CPython.",
         "basic_dtmf_agent.py:19: unsupported portable import livekit.agents.voice.events.RunContext. Check the SDK engine on CPython.",
         "basic_dtmf_agent.py:20: unsupported portable import livekit.agents.worker.AgentServer. Check the SDK engine on CPython.",
@@ -655,18 +669,26 @@
       ],
       "warnings": [],
       "sdk_errors": [
+        "Live media required: telephone keypad input. This entrypoint cannot run as stateless text.",
         "basic_dtmf_agent.py:65: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask",
         "basic_dtmf_agent.py:103: unsupported text operation beta.workflows.dtmf_inputs.GetDtmfTask"
       ],
       "sdk_warnings": []
     },
     "voice_agents/basic_agent.py": {
+      "category": "text",
+      "requires": [],
       "errors": [],
       "warnings": [],
       "sdk_errors": [],
-      "sdk_warnings": []
+      "sdk_warnings": [],
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "7aecb77ab3717ae3bf55f4c57316f9c262bb8a179dddf0e129a673f06f9f1379"
     },
     "voice_agents/gpt_live_decisions.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DecisionEventEnvelope. Check the SDK engine on CPython.",
         "gpt_live_decisions.py:14: unsupported portable import livekit.agents.inference.realtime.DuplexSession. Check the SDK engine on CPython.",
@@ -676,9 +698,12 @@
       "sdk_errors": [
         "gpt_live_decisions.py:40: unsupported text operation inference.DuplexModel"
       ],
-      "sdk_warnings": []
+      "sdk_warnings": [],
+      "e2e": "unverified"
     },
     "voice_agents/llamaindex-rag/chat_engine.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "chat_engine.py:5: unsupported dependency llama_index.core",
         "chat_engine.py:11: unsupported dependency llama_index.core.chat_engine.types",
@@ -691,9 +716,12 @@
         "chat_engine.py:5: install external dependency llama_index on server",
         "chat_engine.py:11: install external dependency llama_index on server",
         "chat_engine.py:12: install external dependency llama_index on server"
-      ]
+      ],
+      "e2e": "unverified"
     },
     "voice_agents/llamaindex-rag/query_engine.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "query_engine.py:4: unsupported dependency llama_index.core"
       ],
@@ -701,9 +729,12 @@
       "sdk_errors": [],
       "sdk_warnings": [
         "query_engine.py:4: install external dependency llama_index on server"
-      ]
+      ],
+      "e2e": "unverified"
     },
     "voice_agents/llamaindex-rag/retrieval.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "retrieval.py:4: unsupported dependency llama_index.core",
         "retrieval.py:10: unsupported dependency llama_index.core.schema",
@@ -714,26 +745,27 @@
       "sdk_warnings": [
         "retrieval.py:4: install external dependency llama_index on server",
         "retrieval.py:10: install external dependency llama_index on server"
-      ]
+      ],
+      "e2e": "unverified"
     },
     "voice_agents/mcp/mcp-agent.py": {
-      "errors": [
-        "mcp-agent.py:6: unsupported portable import livekit.agents.mcp. Check the SDK engine on CPython.",
-        "mcp-agent.py:7: unsupported portable import livekit.agents.llm.ToolFlag. Check the SDK engine on CPython.",
-        "mcp-agent.py:47: unsupported text operation mcp.MCPServerHTTP"
-      ],
+      "category": "text",
+      "requires": [],
+      "errors": [],
       "warnings": [
-        "mcp-agent.py:25: unrecorded nondeterminism datetime.datetime.now"
+        "mcp-agent.py:25: datetime.datetime.now may diverge on replay. Avoid writes in background tasks."
       ],
-      "sdk_errors": [
-        "mcp-agent.py:47: unsupported text operation mcp.MCPServerHTTP",
-        "mcp-agent.py:25: unrecorded nondeterminism datetime.datetime.now"
-      ],
+      "sdk_errors": [],
       "sdk_warnings": [
-        "mcp-agent.py:25: unrecorded nondeterminism datetime.datetime.now"
-      ]
+        "mcp-agent.py:25: datetime.datetime.now may diverge on replay. Avoid writes in background tasks."
+      ],
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "6191c68d8f31050636ea1cf2317f2a092a152dd3da4e7ce2cf550dc82002294b"
     },
     "voice_agents/otel_trace.py": {
+      "category": "text",
+      "requires": [],
       "errors": [
         "otel_trace.py:4: unsupported dependency opentelemetry.context",
         "otel_trace.py:5: unsupported dependency opentelemetry.sdk.trace",
@@ -756,33 +788,40 @@
         "otel_trace.py:71: install external dependency opentelemetry on server",
         "otel_trace.py:72: install external dependency opentelemetry on server",
         "otel_trace.py:138: openai.realtime.RealtimeModel cannot execute as a voice operation"
-      ]
+      ],
+      "e2e": "sdk-only",
+      "turns": 2,
+      "trace_sha256": "6f7adb61a531a9c97ab11093ef7044001ce36396ce83d78cecf2875716831f24"
     },
     "warm-transfer/twilio_connector_warm_transfer.py": {
-      "errors": [
-        "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
-        "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.TwilioConnectorWarmTransferTask. Check the SDK engine on CPython.",
-        "twilio_connector_warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
-        "twilio_connector_warm_transfer.py:41: unsupported text operation beta.workflows.TwilioConnectorWarmTransferTask"
+      "category": "text",
+      "requires": [],
+      "errors": [],
+      "warnings": [
+        "twilio_connector_warm_transfer.py:41: beta.workflows.TwilioConnectorWarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409"
       ],
-      "warnings": [],
-      "sdk_errors": [
-        "twilio_connector_warm_transfer.py:41: unsupported text operation beta.workflows.TwilioConnectorWarmTransferTask"
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "twilio_connector_warm_transfer.py:41: beta.workflows.TwilioConnectorWarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409"
       ],
-      "sdk_warnings": []
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "bbacf4ac0acf182b2695d9376ae4deeaf3e325a4a0b82f6df052fc98eb0326c3"
     },
     "warm-transfer/warm_transfer.py": {
-      "errors": [
-        "support_agent.py:9: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
-        "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferResult. Check the SDK engine on CPython.",
-        "warm_transfer.py:7: unsupported portable import livekit.agents.beta.workflows.WarmTransferTask. Check the SDK engine on CPython.",
-        "warm_transfer.py:21: unsupported text operation beta.workflows.WarmTransferTask"
+      "category": "text",
+      "requires": [],
+      "errors": [],
+      "warnings": [
+        "warm_transfer.py:21: beta.workflows.WarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409"
       ],
-      "warnings": [],
-      "sdk_errors": [
-        "warm_transfer.py:21: unsupported text operation beta.workflows.WarmTransferTask"
+      "sdk_errors": [],
+      "sdk_warnings": [
+        "warm_transfer.py:21: beta.workflows.WarmTransferTask requires LIVETXT_WARM_TRANSFER=request for a text escalation, otherwise HTTP 409"
       ],
-      "sdk_warnings": []
+      "e2e": "matched",
+      "turns": 2,
+      "trace_sha256": "5a2d454ad88416856066d47454944823c952603be5cb285efb4a580f7e3cfd3a"
     }
   }
 }

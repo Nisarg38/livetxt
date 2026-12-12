@@ -40,7 +40,7 @@ python tests/real_model.py
 python tests/real_model.py --sdk
 python tests/lambda_image.py --real
 python tests/verify_stateless.py --containers
-python tests/corpus.py --output docs/corpus.json
+python tests/corpus.py
 ```
 
 The first two tests build the six-module shop and use the actual playground HTTP caller. Each sends SMS-shaped test data through three turns, checks virtual sender identity, exact tool calls, active class and the quantity stored in SQLite, retries every turn, and rejects a conflicting retry. Inference chooses all tool calls. There are no model frames. The tests check state rather than matching free-form generated wording. Model behavior can vary across builds and hardware.
@@ -51,7 +51,7 @@ The client stores full results for safe HTTP retries. A repeated message ID retu
 
 ## Ecosystem gate
 
-The [audit](corpus.json) covers 83 Python files and 29 run_app entrypoints under [LiveKit Agents 1.8.11 examples](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). Three passed portable static checks and compilation. Seven passed SDK static checks and compilation. For example, the homepage agent now compiles on portable, but its package resources and background tasks still need runtime validation. Preflight now rejects four additional entrypoints that rely on a duplex session, live RTC statistics, an external MCP server or IVR. The SDK check defers dependency and import availability to the host. These counts cannot predict successful turns. Several examples depend on telephony, avatars, audio, external databases, retrieval or remote tools. The scanner rejects some applications conservatively. Runtime errors are still possible.
+See the [execution score and reproduction commands](verification.md#text-compatibility-score) for the pinned upstream comparison. The [results](corpus.json) separately record compile diagnostics, live media exclusions and transcript matches.
 
 The [official starter](https://github.com/livekit-examples/agent-starter-python/blob/5c988cc29b75214c8cc66007576fffb82f4d20f4/src/agent.py) and [data capture example](https://github.com/livekit/agents/blob/296f28b0198dea71211f9a5e5cb8187292ab896a/examples/data_capture_sim/agent.py) are unchanged, with hashes recorded. The starter passed two simulated turns on both engines. The SDK data capture run followed GetNameTask across three fresh processes, dynamically installed confirm_name and returned to the parent agent. A separate test sends an invalid synthetic email to GetEmailTask and checks that the model can ask for a correction. Do not use this alpha for payment or sensitive personal data. Other capture tools remain unverified.
 

@@ -19,3 +19,11 @@ examples/upstream/starter/
 
 Third-party libraries and models retain their respective licenses.
 LiveTxt is an independent project and is not affiliated with or endorsed by LiveKit.
+
+src/livetxt/workflows/*.txt
+  LiveKit Agents 1.8.11, copyright LiveKit, Inc. and contributors
+  https://github.com/livekit/agents/tree/agents%401.8.11/livekit-agents/livekit/agents/beta/workflows
+  Apache License 2.0, included in examples/LICENSE
+  These are unchanged Python sources with .txt extensions. The portable builder
+  substitutes request-local text APIs for SDK-relative imports and Field metadata
+  in the generated program. Original license terms apply to the upstream code.

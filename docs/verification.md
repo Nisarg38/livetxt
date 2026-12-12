@@ -4,6 +4,41 @@ See [stateless execution](stateless.md) for the nested task transcripts, cold-re
 
 See [real inference and the full corpus audit](live.md) for the separate real-model tests.
 
+## Text compatibility score
+
+The [pinned results](corpus.json) cover **10 of 18 text-capable entrypoints** across local runtimes. Nine matched on both the local Worker and SDK. One additional agent ran on the SDK alone. Eight remain unverified. Eleven of the original 29 depend on live media and fail both builds with a reason. The classification applies to each example's main behavior. An escalation request can make sense in text, while measuring a live audio track cannot.
+
+Each example comes from the same SHA-256-checked archive of [LiveKit Agents 1.8.11](https://github.com/livekit/agents/tree/296f28b0198dea71211f9a5e5cb8187292ab896a/examples). The harness checks the extracted source hashes, sends HTTP turns through Wrangler's local Python Worker and the roomless SDK adapter, checks expected replies and compares active agents, public userdata, messages and tool arguments, outputs and error flags. The SDK-only exception is described below. Each accepted turn is retried with the returned state. A retry must preserve it and emit nothing. Model frames are scripted. A match covers the exercised path only. Both engines use LiveTxt's virtual room and channel semantics.
+
+| Unmodified entrypoints | Exercised behavior |
+| --- | --- |
+| Basic, expressive, inference and homepage | Two turns each, including startup, packaged prompts, RPC registration and greeting suppression |
+| Data capture | Separate name and email workflows across three turns each |
+| Healthcare | Billing route, nested TaskGroup, name and birth date collection, return to the parent for an existing synthetic patient |
+| SIP and Twilio warm transfers | Two turns each with one follow-up event, no connected call and a retry. A separate check verifies default denial for SIP. |
+| MCP travel agent | Two turns with a real loopback MCP server and one airport lookup per engine. The SDK's own MCP client independently checks the result. A binding points the example at a stateless endpoint. Long-running flight booking is untested. |
+
+The additional OpenTelemetry example selected the SDK container in the automatic plan. It ran two HTTP turns on CPython with the real roomless SDK, including its own weather tool and duplicate suppression. Trace export was pointed at loopback. Telemetry delivery, provider failover and realtime voice were outside this check. Wrangler dry runs built the basic agent as a direct Worker and the OpenTelemetry agent as a container-backed Worker. No cloud runtime was started.
+
+After installing the test extra and npm dependencies, run from the project root.
+
+```sh
+archive=$(mktemp)
+curl -fsSL https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a -o "$archive"
+python tests/text_score.py "$archive" --output docs/corpus.json
+python tests/cloudflare_selection.py "$archive" --record docs/corpus.json
+python tests/transfer_denial.py "$archive"
+python tests/text_desk.py
+```
+
+The command fails on a regression in a covered scenario. Unverified examples stay in the denominator. Use `--only healthcare/agent.py` on the score command for a focused run. The static scan alone cannot award credit.
+
+### Hosted inference on a local Worker
+
+The [synthetic service desk](../examples/text_desk/worker.py) ran with OpenAI gpt-4o-mini on a release build of the local Worker (revision `82d09ce796a88992`). The first SMS-shaped request resolved the store and invoked `issue_reference`. After restarting Wrangler, a second request invoked `request_transfer` and repeated the original reference. The caller observed one follow-up request and no extra outputs on retries. Neither turn sent an SMS or placed a call. This is a separate provider check on that revision, outside the scripted score.
+
+To opt in, make `OPENAI_API_KEY` available to the process and run `python tests/text_desk.py --openai`. This sends synthetic prompts to OpenAI and incurs API charges. The default test uses scripted inference. Neither command deploys.
+
 ## Reproduce
 
 From the project root with Node 22 and uv available, run the following. Network access is needed to install dependencies and fetch Wrangler's Python runtime on a cold machine.

@@ -21,6 +21,10 @@ def build(path, name, dev=False, simulate=False, target="workers", engine="porta
         raise ValueError("\n".join(project.replay_risks))
     sources = project.sources
     runtime = Path(__file__).with_name("runtime.py").read_text()
+    if project.workflows and engine == "portable":
+        from .workflow_sources import bundle
+
+        runtime = bundle() + runtime
     if target != "workers":
         adapter = Path(__file__).with_name("server.py").read_text()
         runtime = runtime.replace(
@@ -97,6 +101,48 @@ def build(path, name, dev=False, simulate=False, target="workers", engine="porta
     return root
 
 
+def select_cloudflare(args):
+    portable = Project(args.worker)
+    if not portable.errors and not args.requirements:
+        args.target, args.engine = "workers", "portable"
+        return "portable Workers compatibility checks passed"
+    if portable.media_requirements:
+        raise ValueError(portable.errors[0])
+    sdk = Project(args.worker, "cloudflare", "sdk")
+    reason = "explicit requirements" if args.requirements else portable.errors[0]
+    blockers = sdk.errors + sdk.replay_risks
+    if blockers:
+        raise ValueError(f"Workers: {reason}. SDK container blocked: {blockers[0]}")
+    args.target, args.engine = "cloudflare", "sdk"
+    external = sdk.external - {"pydantic", "opentelemetry"}
+    if external and not args.requirements:
+        path = sdk.root / "requirements.txt"
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(
+                f"SDK container selected ({reason}). Supply --requirements for {', '.join(sorted(external))}"
+            )
+        # Never copy arbitrary pip options, indexes, URLs, local files or comments.
+        pins = set()
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            pin = re.fullmatch(
+                r"([a-zA-Z0-9][a-zA-Z0-9_.-]*)==[0-9][a-zA-Z0-9_.+-]*", line.strip()
+            )
+            if not pin:
+                raise ValueError(
+                    "Automatic requirements must contain only exact package==version pins. Review and supply --requirements explicitly."
+                )
+            pins.add(pin[1].lower().replace("-", "_"))
+        if not external <= pins:
+            raise ValueError(
+                "Cannot match import names to pins. Review and supply --requirements explicitly."
+            )
+        args.requirements = path
+        reason += " (using pinned requirements.txt)"
+    return reason
+
+
 def main():
     if sys.argv[1:2] == ["relay"]:
         from .relay import main as relay_main
@@ -125,9 +171,8 @@ def main():
     parser.add_argument(
         "--target",
         choices=["workers", "python", "aws", "docker", "cloudflare", "aws-image"],
-        default="workers",
     )
-    parser.add_argument("--engine", choices=["portable", "sdk"], default="portable")
+    parser.add_argument("--engine", choices=["portable", "sdk"])
     parser.add_argument(
         "--requirements",
         type=Path,
@@ -140,7 +185,23 @@ def main():
         "--simulate", action="store_true", help="dev only: accept model_frames"
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Explain automatic Cloudflare selection without building or deploying",
+    )
     args = parser.parse_args()
+    automatic = args.action == "deploy" and args.target is None and args.engine is None
+    if args.plan and not automatic:
+        parser.error("--plan requires deploy without --target or --engine")
+    if automatic:
+        try:
+            reason = select_cloudflare(args)
+        except (ValueError, OSError, SyntaxError) as exc:
+            parser.error(str(exc))
+        print(f"Selected {args.target} / {args.engine}: {reason}", flush=True)
+    args.target = args.target or "workers"
+    args.engine = args.engine or "portable"
     dev = args.action == "dev"
     if args.image_uri and (args.target != "aws-image" or args.action != "deploy"):
         parser.error("--image-uri is only for aws-image deploy")
@@ -216,6 +277,8 @@ def main():
                 report["state"] = "bounded SDK replay"
             print(json.dumps(report, indent=2))
             raise SystemExit(int(bool(project.errors)))
+        if args.plan:
+            return
         root = build(
             args.worker.resolve(), name, dev, args.simulate, target, args.engine
         )

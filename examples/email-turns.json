@@ -1,0 +1,5 @@
+[
+  {"request":{"input":"Record my email","model_frames":["Hi",{"name":"collect_email","args":{}},"Which email?"]},"expect":{"messages":["Hi","Which email?"],"state":{"agent":"GetEmailTask"}}},
+  {"request":{"input":"ada@example.org","model_frames":[{"name":"update_email_address","args":{"email":"ada@example.org"}},"Confirm ada@example.org?"]},"expect":{"messages":["Confirm ada@example.org?"],"state":{"agent":"GetEmailTask"}}},
+  {"request":{"input":"Yes","model_frames":[{"name":"confirm_email_address","args":{}},"Saved"]},"expect":{"messages":["Saved"],"state":{"agent":"DataCaptureAgent"}}}
+]

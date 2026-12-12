@@ -873,7 +873,7 @@ if __name__ == "__main__":
         ):
             f.write_text(statement)
             proj = Project(f, "python", "sdk")
-            assert any("WarmTransferTask" in e for e in proj.errors)
+            assert any("WarmTransferTask" in e and "409" in e for e in proj.warnings)
 
 
 def test_static_tool_snapshot_on_workerd():
