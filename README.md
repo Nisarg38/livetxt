@@ -4,7 +4,7 @@
 
 LiveTxt packages your existing agent entrypoint for text conversations. Keep running the same source with LiveKit for voice. For text, your server sends a message and the previous state. LiveTxt returns replies, tool events and the next signed state. No active room or per-user process needs to survive between requests.
 
-**2.0 alpha** · [Compatibility](docs/verification.md) · [HTTP API](docs/reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](LICENSE)
+**2.0 alpha** · [Compatibility](docs/verification.md) · [Optional Relay checks](docs/relay.md) · [HTTP API](docs/reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](LICENSE)
 
 > Free for noncommercial use. Commercial use outside the license’s permitted purposes requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
 

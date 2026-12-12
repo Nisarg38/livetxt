@@ -97,7 +97,11 @@ def build(path, name, dev=False, simulate=False, target="workers", engine="porta
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    if sys.argv[1:2] == ["relay"]:
+        from .relay import main as relay_main
+
+        return relay_main(sys.argv[2:])
+    parser = argparse.ArgumentParser(epilog="Optional integration checks: livetxt relay --help")
     parser.add_argument(
         "action", choices=["check", "test", "build", "dev", "deploy", "play"]
     )
