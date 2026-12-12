@@ -52,6 +52,7 @@ class Project:
         self.root = root
         self.target = target
         self.dependencies = set()
+        self.environment = set()
         self.assets = []
         self.tasks = []
         self.replay_risks = []
@@ -97,26 +98,22 @@ class Project:
             self.packages[name] = name
             self.files[name] = name.replace(".", "/") + "/__init__.py"
             return
-        if optional and name != "urllib.request":
+        if optional and name not in ("urllib.request", "http.client"):
             return
         top = name.split(".")[0]
-        if (
-            top
-            in (
-                "sqlite3",
-                "subprocess",
-                "socket",
-                "requests",
-                "aiohttp",
-                "boto3",
-                "psycopg",
-                "redis",
-                "ftplib",
-                "smtplib",
-                "ctypes",
-            )
-            or name == "urllib.request"
-        ):
+        if top in (
+            "sqlite3",
+            "subprocess",
+            "socket",
+            "requests",
+            "aiohttp",
+            "boto3",
+            "psycopg",
+            "redis",
+            "ftplib",
+            "smtplib",
+            "ctypes",
+        ) or name in ("urllib.request", "http.client"):
             self.replay_risks.append(f"{where}: unrecorded I/O dependency {name}")
         if top in ("dotenv", "livekit", "httpx") or top in sys.stdlib_module_names:
             return
@@ -252,6 +249,26 @@ class Project:
             where = (
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
             )
+            key = None
+            if (
+                isinstance(node, ast.Call)
+                and canonical(node.func) in ("os.getenv", "os.environ.get")
+                and node.args
+            ):
+                key = node.args[0]
+            elif (
+                isinstance(node, ast.Subscript)
+                and canonical(node.value) == "os.environ"
+            ):
+                key = node.slice
+            if (
+                isinstance(key, ast.Constant)
+                and isinstance(key.value, str)
+                and key.value.isascii()
+                and key.value.isidentifier()
+                and not key.value.startswith(("LIVETXT_", "__"))
+            ):
+                self.environment.add(key.value)
             if isinstance(node, ast.Import):
                 for a in node.names:
                     self.check_import(where, a.name)
@@ -432,6 +449,7 @@ class Project:
     def report(self):
         return dict(
             dependencies=sorted(self.dependencies),
+            environment=sorted(self.environment),
             target=self.target,
             modules=self.files,
             assets=self.assets,

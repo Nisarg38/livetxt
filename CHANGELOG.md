@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep SDK voice denials, response size limits and HTTP timeouts fatal when they occur inside a tool. Flag direct `http.client` calls as replay risks.
+- Separate greeting tool effects from entrypoint setup, isolate private task calls during retrieval, and preserve speech order across handoffs.
+- Support session-wide tools, bound and renamed functions, `NOT_GIVEN` agent defaults, raw object arguments, chat objects in snapshots and JSON views of Pydantic userdata.
+- Read named Worker bindings per request and add repeatable `--env NAME` forwarding for Docker and Cloudflare Containers.
+- Add optional Relay checks for cold turns, replay and retries. Keep SDK comparisons and generated scenarios opt-in.
+
 - Restore committed userdata after entrypoint setup. Delay tool-requested agent changes until the current reply finishes and keep task follow-up replies.
 - Honor explicit generation context and tool choice, handle multiple tool calls in order and recover from malformed arguments or tool HTTP status errors.
 - Support streamed text in speech handles, package entrypoint re-exports, form requests, additional chat context operations and SDK import paths.

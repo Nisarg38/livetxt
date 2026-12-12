@@ -58,6 +58,8 @@ async def fetch(url, method, headers, body, timeout=30, redirect="follow"):
                 result = Response(text, upstream.status)
                 result.content, result.headers = raw, dict(upstream.headers)
                 return result
+        except TimeoutError:
+            raise Failure("Upstream request timed out", 504) from None
         except OSError:
             raise Failure("Upstream connection failed", 502) from None
 

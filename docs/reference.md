@@ -72,6 +72,19 @@ Install this package into your CLI environment. In the agent directory run `live
 
 Only build trusted projects. All bundled code can execute on each turn. Review the import closure, logging, embedded literals and side effects before deployment. Existing top-level code, prewarm and entrypoint must be safe to repeat. No automatic .env loading or credential copying. A voice command importing the real LiveKit package still uses the original file.
 
+### Application configuration
+
+If an agent reads `os.getenv("CATALOG_URL")`, `os.environ.get("SHOP_TOKEN")` or `os.environ["SHOP_TOKEN"]`, the portable Worker looks up those literal names in the current request's string bindings. The build records names only. Computed keys and enumerating every binding are unsupported. LiveTxt reserves `LIVETXT_*`. For local Workers, add application bindings to the generated development directory's private `.dev.vars` and restart `livetxt dev`. Configure deployed bindings separately.
+
+For Docker and Cloudflare Containers, list every extra name explicitly. For example, with the two variables already set in the host environment, run
+
+```sh
+livetxt dev worker.py --target docker --env CATALOG_URL --env SHOP_TOKEN
+livetxt build worker.py --target cloudflare --env CATALOG_URL --env SHOP_TOKEN
+```
+
+Local containers inherit the named host variables. The Cloudflare build embeds a list of names for the edge Worker to forward from its own configured bindings at container start. Repeat the flags on deploy because that command rebuilds. Never pass `NAME=value`. Rotate secrets and restart containers as needed. Agent code can still expose secrets through logs, messages, tool results, saved HTTP responses or userdata. Signed state is readable. Keep it private and avoid storing credentials even under accepted fields such as `authorization_code`.
+
 ### Build and deployment
 
 ```sh

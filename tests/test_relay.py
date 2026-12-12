@@ -98,3 +98,14 @@ def test_relay_mismatch_rejected(tmp_path):
     with pytest.raises(SystemExit):
         main(["verify", entry])
     assert not (root / ".livetxt/relay-worker/evidence.json").exists()
+
+
+def test_rule_proposals_preserve_nested_confirmation(tmp_path):
+    root = tmp_path / "approval"
+    shutil.copytree(EXAMPLES / "approval", root)
+    entry = str(root / "worker.py")
+    main(["analyze", entry, "--agent", "rules"])
+    main(["compile", entry])
+    main(["verify", entry])
+    evidence = json.loads((root / ".livetxt/relay-worker/evidence.json").read_text())
+    assert len(evidence["trace"]) == 16

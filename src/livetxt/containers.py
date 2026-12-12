@@ -77,6 +77,8 @@ def local_edge(root, args, name, wrangler):
         "--name",
         name,
     ]
+    for key in args.env:
+        command.extend(["--env", key])
     if args.simulate:
         command.append("--simulate")
     if args.requirements:
@@ -183,7 +185,11 @@ CMD ["main.handler"]
         + ("!requirements.txt\n" if args.requirements else "")
     )
     if args.target == "cloudflare":
-        (root / "edge.js").write_text(EDGE)
+        (root / "edge.js").write_text(
+            EDGE.replace(
+                "const keys = [", "const keys = [..." + json.dumps(args.env) + ","
+            )
+        )
         config = dict(
             name=name,
             main="edge.js",
@@ -260,4 +266,8 @@ CMD ["main.handler"]
     ):
         if key in os.environ and not args.simulate:
             run.extend(["--env", key])
+    for key in args.env:
+        if key not in os.environ:
+            raise ValueError(f"Missing application variable {key}")
+        run.extend(["--env", key])
     os.execvp("docker", run + [image])

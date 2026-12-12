@@ -35,6 +35,22 @@ class Options(NS):
 
 def function_tool(fn=None, *, name=None, description=None, raw_schema=None):
     def decorate(f):
+        # A registration owns its metadata, even when the callable is shared.
+        if inspect.ismethod(f):
+            return types.MethodType(decorate(f.__func__), f.__self__)
+        if inspect.isfunction(f):
+            original = f
+            f = types.FunctionType(
+                original.__code__,
+                original.__globals__,
+                original.__name__,
+                original.__defaults__,
+                original.__closure__,
+            )
+            f.__annotations__ = original.__annotations__
+            f.__kwdefaults__ = original.__kwdefaults__
+            f.__qualname__ = original.__qualname__
+            f.__dict__.update(vars(original))
         if raw_schema:
             f.raw_schema = raw_schema
         f.tool_name = name or (raw_schema or {}).get("name") or f.__name__
@@ -159,7 +175,10 @@ class Agent(Options):
     )
 
     def __init__(self, *, instructions, tools=(), **kw):
-        super().__init__(instructions=instructions, **kw)
+        super().__init__(
+            instructions=instructions,
+            **{k: v for k, v in kw.items() if v is not NOT_GIVEN},
+        )
         self.tools = list(tools or ())
         for key in dir(type(self)):
             if hasattr(getattr(type(self), key), "tool_name"):
@@ -478,7 +497,14 @@ class SessionBase(EventEmitter):
         return self.schedule(lambda: self.activate(agent))
 
     def schedule(self, work):
-        handle = Handle(work)
+        async def scheduled():
+            self.turn.scheduled_depth += 1
+            try:
+                await work()
+            finally:
+                self.turn.scheduled_depth -= 1
+
+        handle = Handle(scheduled)
         if self.turn.booting and self.turn.previous:
             handle.done = True
             return handle
@@ -543,12 +569,18 @@ class SessionBase(EventEmitter):
         chat_ctx=None,
         tool_choice=None,
     ):
-        transient = chat_ctx.copy() if chat_ctx is not None else None
-        cursor = len(self.history.items)
+        transient = (
+            chat_ctx.copy()
+            if chat_ctx is not None and chat_ctx is not NOT_GIVEN
+            else None
+        )
+        cursor = len(self.current_agent.chat_ctx.items)
         if budget is None:
             budget = self.max_tool_steps
         if text is not None:
             msg = text if isinstance(text, Message) else Message("user", text)
+            if not getattr(msg, "id", None):
+                msg.id = "msg_" + self.turn.call_id()
             if incoming and hasattr(self.current_agent, "on_user_turn_completed"):
                 try:
                     ctx = self.current_agent.chat_ctx.copy()
@@ -560,15 +592,18 @@ class SessionBase(EventEmitter):
             await self.append(msg)
             if transient is not None:
                 transient.items.append(msg)
-                cursor = len(self.history.items)
+                cursor = len(self.current_agent.chat_ctx.items)
         for step in range(budget + 1):
             if getattr(self, "abort_generation", False):
                 return
             agent = self.current_agent
             if transient is not None:
-                transient.items.extend(self.history.items[cursor:])
-                cursor = len(self.history.items)
-            tools = {t.tool_name: t for t in agent.tools}
+                transient.items.extend(agent.chat_ctx.items[cursor:])
+                cursor = len(self.current_agent.chat_ctx.items)
+            tools = {
+                t.tool_name: t
+                for t in [*(getattr(self, "tools", None) or ()), *agent.tools]
+            }
             choice = (
                 "none"
                 if step == budget
@@ -616,6 +651,8 @@ class SessionBase(EventEmitter):
             for call in calls:
                 if not await self.invoke(call, tools):
                     stop = False
+                if hasattr(self, "next_agent"):
+                    break
                 if agent is not self.current_agent or getattr(
                     self, "abort_generation", False
                 ):
@@ -736,6 +773,7 @@ class SessionBase(EventEmitter):
             function_call_outputs=[item],
         )
         if target:
+            await self.drain()
             if follow_up:
                 await self.reply(budget=0)
             await self.activate(target)
@@ -750,6 +788,8 @@ def is_context(p):
 
 
 def arg_schema(t):
+    if t is object:
+        return {}
     origin, args = typing.get_origin(t), typing.get_args(t)
     if origin is typing.Annotated:
         if any(hasattr(field, "metadata") for field in args[1:]):
@@ -801,6 +841,8 @@ def arg_schema(t):
 
 
 def coerce(t, value):
+    if t is object:
+        return value
     origin, args = typing.get_origin(t), typing.get_args(t)
     if origin is typing.Annotated:
         if any(hasattr(field, "metadata") for field in args[1:]):
@@ -874,6 +916,8 @@ def schema(tool):
 
 def public_data(value):
     try:
+        if hasattr(type(value), "__pydantic_fields__"):
+            return value.model_dump(mode="json")
         raw = asdict(value) if is_dataclass(value) else value
         encode(raw)
         return raw
@@ -892,7 +936,8 @@ class Snapshot:
         self.turn, self.session = turn, session
         self.ids, self.nodes = {}, []
         self.types = {
-            c.__name__: c for c in (Agent, Options, OpenAI, Realtime, EndCallTool)
+            c.__name__: c
+            for c in (Agent, Options, OpenAI, Realtime, EndCallTool, History, Message)
         }
         if hasattr(turn, "text_model"):
             self.types["TextModel"] = turn.text_model
@@ -1049,7 +1094,8 @@ class Snapshot:
                                         ("_status", "_requested", "_enabled")
                                     )
                                 )
-                                or k.lower() == "prior_authorization"
+                                or k.lower()
+                                in ("prior_authorization", "authorization_code")
                             )
                             for word in (
                                 "api_key",
@@ -1170,8 +1216,8 @@ class UsageCollector:
         return {"available": False}
 
 
-async def unsupported_room_delete(*args, **kwargs):
-    raise Failure("Voice room deletion unavailable", 409)
+async def unsupported_room_delete(turn, *args, **kwargs):
+    turn.fail(Failure("Voice room deletion unavailable", 409))
 
 
 def http_adapter(turn):
@@ -1234,7 +1280,13 @@ def http_adapter(turn):
         async def aclose(self):
             pass
 
-        async def request(
+        async def request(self, *args, **kw):
+            try:
+                return await self._request(*args, **kw)
+            except Failure as exc:
+                turn.fail(exc)
+
+        async def _request(
             self,
             method,
             url,
@@ -1272,11 +1324,7 @@ def http_adapter(turn):
             if body is not None and not isinstance(body, str):
                 raise Failure("Only text and JSON HTTP payloads supported")
             tape = turn.journal
-            setup = not hasattr(turn, "session") or (
-                turn.booting
-                and getattr(turn, "post_start", False)
-                and not tape.consumed
-            )
+            setup = turn.in_setup()
             follow = (
                 self.follow_redirects if follow_redirects is None else follow_redirects
             )
@@ -1520,6 +1568,7 @@ class Turn:
         self.restore_setup = previous is not None
         self.setup = (previous or {}).get("setup", [])
         self.setup_index = 0
+        self.scheduled_depth = 0
         self.suspended = False
         self.journal = Journal(data, previous)
         self.previous = self.journal.base
@@ -1527,6 +1576,21 @@ class Turn:
         self.events, self.callbacks, self.modules = [], [], {}
         self.sink = sink
         self.frames = iter(data.get("model_frames", []))
+
+    def in_setup(self):
+        return not hasattr(self, "session") or (
+            self.booting
+            and getattr(self, "post_start", False)
+            and not self.journal.consumed
+            and not self.scheduled_depth
+        )
+
+    def fail(self, exc):
+        # LiveKit converts tool exceptions into recoverable model outputs.
+        # Protocol failures must also survive that conversion.
+        if ENGINE == "sdk":
+            self.fault = getattr(self, "fault", None) or exc
+        raise exc
 
     def event(self, kind, **kw):
         if len(self.events) >= 512:
@@ -1856,6 +1920,19 @@ class Turn:
         vars(local_dc).update(vars(dataclasses))
         local_dc.dataclass = local_dataclass
         self.modules["dataclasses"] = local_dc
+        if TARGET == "workers":
+            # Cloudflare bindings belong to the request, never process-wide os.environ.
+            import os
+
+            local_os = ModuleType("os")
+            vars(local_os).update(vars(os))
+            local_os.environ = {
+                name: value
+                for name in APP_ENV
+                if isinstance((value := getattr(self.env, name, None)), str)
+            }
+            local_os.getenv = local_os.environ.get
+            self.modules["os"] = local_os
         self.modules.update(
             httpx=http_adapter(self),
             livekit=NS(
@@ -1892,11 +1969,7 @@ class Turn:
 
         def draw(name):
             def sample(*args, **kwargs):
-                if not hasattr(turn, "session") or (
-                    turn.booting
-                    and getattr(turn, "post_start", False)
-                    and not turn.journal.consumed
-                ):
+                if turn.in_setup():
                     key = digest(
                         [
                             "setup.random",
@@ -2121,7 +2194,11 @@ class Turn:
             job=Options(metadata=room.metadata, room=room),
             log_context_fields={},
             proc=Options(userdata={}),
-            api=NS(room=NS(delete_room=unsupported_room_delete)),
+            api=NS(
+                room=NS(
+                    delete_room=lambda *a, **kw: unsupported_room_delete(self, *a, **kw)
+                )
+            ),
             add_shutdown_callback=self.callbacks.append,
         )
         setup = getattr(self.server, "prewarm_fnc", None) or getattr(
@@ -2370,8 +2447,9 @@ class Default(WorkerEntrypoint):
             raw = await request.text()
             if len(raw) > 600000:
                 raise Failure("Body too large", 413)
-            if "application/x-www-form-urlencoded" in (
-                request.headers.get("Content-Type") or ""
+            if (
+                "application/x-www-form-urlencoded"
+                in (request.headers.get("Content-Type") or "").lower()
             ):
                 data = {
                     k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()

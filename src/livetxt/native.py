@@ -51,6 +51,8 @@ def native_main():
         asyncio.set_event_loop(loop)
         turn = Turn(data, NS(), previous, identity, None)
         result = loop.run_until_complete(asyncio.wait_for(turn._run(), 80))
+        if turn.fault:
+            raise turn.fault
         payload = encode(dict(state=result, events=turn.events))
     except Exception as exc:
         body, status = error(exc)
@@ -132,7 +134,7 @@ def sdk_modules(turn):
     class Stream(llm.LLMStream):
         async def _run(self):
             model = self._llm
-            if getattr(turn, "abort_generation", False):
+            if turn.fault or getattr(turn, "abort_generation", False):
                 return
             try:
                 context = [

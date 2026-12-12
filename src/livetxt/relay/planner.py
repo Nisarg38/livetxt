@@ -82,7 +82,7 @@ def propose(facts):
 
 
 def rules(rows):
-    """Repeat a tool turn followed by a final text frame. A deliberately simple control."""
+    """Repeat numeric tool turns with a final reply. Avoid repeating confirmations."""
     steps = []
     for i, row in enumerate(rows, 1):
         frames = row.get("model_frames", [])
@@ -91,6 +91,7 @@ def rules(rows):
             len(frames) > 1
             and isinstance(frames[0], dict)
             and isinstance(frames[-1], str)
+            and any(type(v) is int and v > 0 for v in frames[0].get("args", {}).values())
         ):
             steps.append(i)
     return validate({"steps": steps * max(1, 12 // len(steps)), "scale": 5}, len(rows))

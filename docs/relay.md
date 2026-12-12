@@ -13,7 +13,7 @@ livetxt relay verify examples/shop/worker.py
 livetxt relay diff examples/shop/worker.py
 ```
 
-The analyzer reads the project without importing it. The optional rules planner repeats turns that make a tool call and then emit text. It scales positive integer tool arguments to exercise state changes. The shop script revisits the ordering agent and adds to the cart twice per visit. A rule may generate an invalid transition. Review the plan before verification.
+The analyzer reads the project without importing it. The optional rules planner repeats turns whose first tool has a positive integer argument and whose last frame emits text. Boolean confirmations do not count as integers. It scales positive integer tool arguments to exercise state changes. The shop script revisits the ordering agent and adds to the cart twice per visit. A rule may generate an invalid transition. Review the plan before verification.
 
 - `worker.relay.json` contains module hashes, discovered agents, fields, tools, risks, the baseline digest and the optional proposal. Field names are hints. The runtime still selects its own state strategy.
 - `worker.relay.lock` pins that manifest, the generated portable release, the simulated build and the Relay implementation. Compiler or runtime updates can require a reviewed lock refresh.

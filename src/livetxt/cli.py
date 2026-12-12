@@ -86,6 +86,7 @@ def build(path, name, dev=False, simulate=False, target="workers", engine="porta
     elif target == "workers":
         (root / "wrangler.json").write_text(json.dumps(config))
     header = f"ENGINE = {engine!r}\nTARGET = {target!r}\nSIMULATION = {simulate!r}\nREVISION = {revision!r}\nDEV = {dev!r}\n"
+    header += f"APP_ENV = {sorted(project.environment)!r}\n"
     header += f"REPLAY_RISKS = {project.replay_risks!r}\nPACKAGES = {project.packages!r}\nFILES = {project.files!r}\n"
     for mod, source in sources.items():
         header += (
@@ -101,12 +102,21 @@ def main():
         from .relay import main as relay_main
 
         return relay_main(sys.argv[2:])
-    parser = argparse.ArgumentParser(epilog="Optional integration checks: livetxt relay --help")
+    parser = argparse.ArgumentParser(
+        epilog="Optional integration checks: livetxt relay --help"
+    )
     parser.add_argument(
         "action", choices=["check", "test", "build", "dev", "deploy", "play"]
     )
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Forward a named application variable to Docker or Cloudflare Containers. Repeat for multiple names.",
+    )
     parser.add_argument(
         "--image-uri",
         help="Private ECR image URI including tag for aws-image deployments",
@@ -156,6 +166,19 @@ def main():
     if not args.name and len(name) > 63:
         name = name[:54] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
     target = "python" if args.target == "aws" else args.target
+    if args.env and (
+        target not in ("docker", "cloudflare")
+        or args.action in ("test", "play", "check")
+    ):
+        parser.error(
+            "--env applies to Docker or Cloudflare container build, dev and deploy"
+        )
+    if any(
+        not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", key)
+        or key.startswith(("LIVETXT_", "__"))
+        for key in args.env
+    ):
+        parser.error("--env expects an application variable name, never a value")
     if args.requirements and target not in ("docker", "cloudflare", "aws-image"):
         parser.error("--requirements requires a container target")
     if target == "workers" and args.engine == "sdk":
