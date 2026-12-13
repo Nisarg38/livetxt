@@ -1491,6 +1491,8 @@ def http_adapter(turn):
         ):
             from urllib.parse import urlencode
 
+            if getattr(turn, "fault", None):
+                raise turn.fault
             method = method.upper()
             url = str(url)
             if self.base and not urlsplit(url).scheme:
@@ -1532,8 +1534,7 @@ def http_adapter(turn):
             action = url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
 
             def reject_action(message, status):
-                turn.fault = Failure(message, status)
-                raise turn.fault
+                turn.reject(Failure(message, status))
 
             if action:
                 endpoint = urlsplit(url)
@@ -1903,6 +1904,45 @@ class TextTask(Agent):
         return self._result
 
 
+def mcp_receipt_headers(turn, url, body):
+    if getattr(turn, "fault", None):
+        raise turn.fault
+    if url != getattr(turn.env, "LIVETXT_MCP_RECEIPT_URL", None):
+        return {}
+    endpoint = urlsplit(url)
+    if (
+        endpoint.scheme != "https"
+        and not (
+            endpoint.scheme == "http" and endpoint.hostname in ("127.0.0.1", "::1")
+        )
+        or endpoint.username
+        or endpoint.password
+        or endpoint.fragment
+        or url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
+    ):
+        turn.reject(
+            Failure("Use a separate HTTPS or loopback MCP receipt endpoint", 503)
+        )
+    req = turn.journal.request
+    if not req.get("_text_session") or turn.in_setup():
+        turn.reject(Failure("MCP receipts require an authenticated text turn", 403))
+    try:
+        return action_headers(
+            getattr(turn.env, "LIVETXT_ACTION_KEY", None), req, _mcp_body(body)
+        )
+    except ValueError:
+        turn.reject(Failure("Configure a dedicated action signing key", 503))
+
+
+def check_mcp_status(turn, status):
+    if status in (401, 403):
+        turn.reject(Failure("MCP authorization denied", 403))
+    if status == 409:
+        turn.reject(Failure("MCP operation conflicts with a committed write", 409))
+    if not 200 <= status < 300:
+        turn.reject(Failure("MCP outcome unknown. Retry the same input ID.", 503))
+
+
 class MCPServerHTTP:
     def __init__(
         self,
@@ -2042,7 +2082,26 @@ class MCPToolset:
             body = dict(jsonrpc="2.0", method=method, params=params)
             if number is not None:
                 body["id"] = number
-            resp = await client.post(url, headers=headers, json=body)
+            signed = (
+                mcp_receipt_headers(turn, url, encode(body).encode())
+                if method == "tools/call"
+                else {}
+            )
+            try:
+                resp = await client.post(
+                    url,
+                    headers={**headers, **signed},
+                    json=body,
+                    follow_redirects=False,
+                )
+            except Exception:
+                if signed:
+                    turn.reject(
+                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                    )
+                raise
+            if signed:
+                check_mcp_status(turn, resp.status_code)
             if not resp.is_success or "mcp-session-id" in resp.headers:
                 turn.reject(Failure("Expected a stateless MCP HTTP endpoint", 502))
             if number is None:
@@ -2760,7 +2819,7 @@ class Turn:
         vars(local_dc).update(vars(dataclasses))
         local_dc.dataclass = local_dataclass
         self.modules["dataclasses"] = local_dc
-        if TARGET == "workers":
+        if ENGINE == "portable":
             # Cloudflare bindings belong to the request, never process-wide os.environ.
             import os
 
@@ -2769,11 +2828,26 @@ class Turn:
             local_os.environ = {
                 name: value
                 for name in APP_ENV
-                if isinstance((value := getattr(self.env, name, None)), str)
+                if not name.startswith("LIVETXT_")
+                and isinstance(
+                    (
+                        value := getattr(self.env, name, None)
+                        if TARGET == "workers"
+                        else os.environ.get(name)
+                    ),
+                    str,
+                )
             }
             local_os.getenv = lambda key, default=None: local_os.environ.get(
                 key, default
             )
+            if hasattr(os, "environb"):
+                local_os.environb = {
+                    os.fsencode(k): os.fsencode(v) for k, v in local_os.environ.items()
+                }
+                local_os.getenvb = lambda key, default=None: local_os.environb.get(
+                    key, default
+                )
             self.modules["os"] = local_os
         app_sys = ModuleType("sys")
         vars(app_sys).update(vars(sys))
@@ -2860,6 +2934,8 @@ class Turn:
 
         def import_module(name, package=None):
             resolved = resolve_name(name, package)
+            if ENGINE == "portable" and resolved == "os":
+                return self.modules["os"]
             if ENGINE == "sdk" and resolved == "asyncio":
                 return self.modules["asyncio"]
             if ENGINE == "sdk" and resolved in (
@@ -3155,7 +3231,6 @@ class Turn:
             job=Options(
                 metadata=room.metadata,
                 room=room,
-                text_session_id=self.data.get("_text_session"),
             ),
             log_context_fields={},
             proc=Options(userdata={}),

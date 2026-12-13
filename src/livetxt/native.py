@@ -146,6 +146,7 @@ async def native_request(data, previous, identity):
             "LIVETXT_TOKEN",
             "LIVETXT_DEV_KEY",
             "LIVETXT_SESSION_KEY",
+            "LIVETXT_ACTION_KEY",
         )
     }
     try:
@@ -158,7 +159,9 @@ async def native_request(data, previous, identity):
                 start,
                 os.path.abspath(os.path.dirname(__file__)),
             ],
-            input=encode([data, previous, identity]),
+            input=encode(
+                [data, previous, identity, os.environ.get("LIVETXT_ACTION_KEY")]
+            ),
             text=True,
             capture_output=True,
             timeout=90,
@@ -183,10 +186,10 @@ def native_main():
     channel = os.dup(1)
     os.dup2(2, 1)
     try:
-        data, previous, identity = json.load(sys.stdin)
+        data, previous, identity, action_key = json.load(sys.stdin)
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        turn = Turn(data, NS(), previous, identity, None)
+        turn = Turn(data, NS(LIVETXT_ACTION_KEY=action_key), previous, identity, None)
         result = loop.run_until_complete(asyncio.wait_for(turn._run(), 80))
         if turn.fault:
             raise turn.fault
@@ -220,7 +223,7 @@ def sdk_modules(turn):
 
     turn.wait_for_close = wait_for_close
     turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
-    turn.env.LIVETXT_ACTION_KEY = os.environ.get("LIVETXT_ACTION_KEY")
+    turn.env.LIVETXT_MCP_RECEIPT_URL = os.environ.get("LIVETXT_MCP_RECEIPT_URL")
     turn.env.LIVETXT_MCP_PROGRESS = os.environ.get("LIVETXT_MCP_PROGRESS")
     turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
     turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
@@ -1108,6 +1111,13 @@ async def native_mcp(turn, toolset):
     journal = turn.journal
 
     async def exchange(spec=None, args=None):
+        if turn.fault:
+            raise turn.fault
+        bound = isinstance(server, MCPServerHTTP) and server.url == getattr(
+            turn.env, "LIVETXT_MCP_RECEIPT_URL", None
+        )
+        if bound and server.transport != "streamable_http":
+            turn.reject(Failure("MCP receipts require Streamable HTTP", 409))
         progress = bool(
             spec and (toolset.options.get(spec["name"]) or {}).get("report_progress")
         )
@@ -1134,7 +1144,32 @@ async def native_mcp(turn, toolset):
                     def _create_http_client(self, *args, **kwargs):
                         client = super()._create_http_client(*args, **kwargs)
 
+                        if bound:
+                            client.follow_redirects = False
+
+                            async def checked(response):
+                                if "x-livetxt-signature" in response.request.headers:
+                                    check_mcp_status(turn, response.status_code)
+
+                            client.event_hooks["response"].append(checked)
+
                         async def attach(request):
+                            if bound:
+                                if (
+                                    request.method == "POST"
+                                    and json.loads(request.content).get("method")
+                                    == "tools/call"
+                                ):
+                                    if str(request.url) != server.url:
+                                        turn.reject(
+                                            Failure("MCP receipt endpoint changed", 409)
+                                        )
+                                    request.headers.update(
+                                        mcp_receipt_headers(
+                                            turn, server.url, request.content
+                                        )
+                                    )
+                                return
                             if (
                                 spec is not None
                                 and request.method == "POST"
@@ -1208,7 +1243,11 @@ async def native_mcp(turn, toolset):
                             updates,
                         ]
         except Exception:
-            turn.fail(Failure("MCP connection or request failed", 502))
+            if bound and spec:
+                turn.reject(
+                    Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                )
+            turn.reject(Failure("MCP connection or request failed", 502))
         if changed:
             turn.fail(Failure("MCP tool unavailable or schema changed", 409))
         if len(encode(value)) > 100000:

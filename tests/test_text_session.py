@@ -37,7 +37,6 @@ async def start(ctx):
             r = await client.post(URL, json={"item":item}, headers={"X-Livetxt-Session-Id":"bogus"})
             return r.json()["order"]
     await AgentSession(llm="openai/gpt-4o-mini",userdata={
-        "binding":ctx.job.text_session_id,
         "line":sender.attributes.get("sip.trunkPhoneNumber")
     }).start(agent=Agent(instructions="shop", tools=[order]), room=ctx.room)
 
@@ -214,7 +213,7 @@ def test_authenticated_turn(tmp_path, monkeypatch, target, engine):
                         if line.startswith("data: ")
                     ]
                     assert events[-1]["type"] == "result", events
-                    assert events[-1]["result"]["state"]["userdata"]["binding"] == sid
+                    assert events[-1]["result"]["messages"] == ["ok"]
                     assert headers["X-Livetxt-Session"] not in stream.text
                 send(req | {"Body": "different"}, 403, auth)
                 send(req | {"To": "other"}, 403, auth)
@@ -223,7 +222,7 @@ def test_authenticated_turn(tmp_path, monkeypatch, target, engine):
                     expired = session_headers(key, route, sid, req)
                 send(req, 403, expired)
                 first = send(req, 200)
-                assert first["state"]["userdata"] == {"binding": sid, "line": req["To"]}
+                assert first["state"]["userdata"] == {"line": req["To"]}
                 order = req | {
                     "state": first["state"],
                     "MessageSid": "2",
@@ -275,7 +274,7 @@ def test_refuse_misconfigured_proof(configured):
 
 
 def test_caller_fields_cannot_create_session():
-    [(code, result)] = run_agent(
+    [(code, result), (next_code, resumed)] = run_agent(
         SOURCE,
         turns=[
             {
@@ -283,8 +282,92 @@ def test_caller_fields_cannot_create_session():
                 "model_frames": ["ready"],
                 "_text_session": "fake",
                 "metadata": {"text_session_id": "fake"},
-            }
+            },
+            {"input": "resume", "model_frames": ["ok"]},
         ],
         env_extra={"LIVETXT_SESSION_KEY": None},
     )
-    assert code == 200 and result["state"]["userdata"]["binding"] is None
+    assert code == next_code == 200
+    assert result["state"]["identity"] == resumed["state"]["identity"]
+
+
+def test_receipt_header_validation_and_parallel_grants(tmp_path):
+    secret = secrets.token_hex(32)
+    body = b"{}"
+    sessions = [secrets.token_hex(16), secrets.token_hex(16)]
+
+    def attempt(headers):
+        return transact(
+            tmp_path / "db",
+            secret,
+            headers,
+            body,
+            authorize_session=lambda db, scope, sid: TextBinding(
+                str(sessions.index(sid)), sid
+            ),
+            apply=lambda db, user, data: {"user": user},
+        )
+
+    for i, sid in enumerate(sessions):
+        request = {
+            "conversation": "c",
+            "channel": "sms",
+            "from": "a",
+            "to": "b",
+            "id": str(i),
+            "input": "x",
+            "_text_session": sid,
+        }
+        headers = action_headers(secret, request, body)
+        for k in headers:
+            with pytest.raises(ActionDenied):
+                attempt(headers | {k: None})
+        assert attempt(headers) == {"user": str(i)}
+        del request["_text_session"]
+        with pytest.raises(ActionDenied):
+            attempt(action_headers(secret, request, body))
+
+
+def test_max_lifetime_clock_skew(monkeypatch):
+    from livetxt.action_protocol import _verify_session
+
+    key = secrets.token_hex(32)
+    sid = secrets.token_hex(16)
+    monkeypatch.setattr("time.time", lambda: 1001)
+    header = session_headers(key, "/v1/run", sid, {}, ttl=300)["X-Livetxt-Session"]
+    monkeypatch.setattr("time.time", lambda: 1000)
+    assert _verify_session(key, "/v1/run", header, {}) == sid
+    monkeypatch.setattr("time.time", lambda: 1301)
+    with pytest.raises(ValueError):
+        _verify_session(key, "/v1/run", header, {})
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_agent_environment_has_no_runtime_signing_keys(engine):
+    source = SOURCE.replace("import httpx", "import os, importlib, httpx").replace(
+        "    await ctx.connect()",
+        """
+    assert os.getenv("PUBLIC_STORE")=="shop"
+    for name in ("LIVETXT_KEY","LIVETXT_ACTION_KEY","LIVETXT_TOKEN","LIVETXT_SESSION_KEY"):
+        assert name not in os.environ and os.getenv(name) is None
+        assert name not in importlib.import_module("os").environ
+        if hasattr(os,"environb"):
+            assert name.encode() not in os.environb
+    await ctx.connect()""",
+    )
+    key = secrets.token_hex(32)
+    body = {"conversation": "c", "id": "1", "input": "hi", "model_frames": ["ok"]}
+    proof = session_headers(key, "/v1/run", secrets.token_hex(16), body)
+    [(code, result)] = run_agent(
+        source,
+        engine=engine,
+        turns=[dict(body, _headers=proof)],
+        env_extra={
+            "PUBLIC_STORE": "shop",
+            "LIVETXT_ACTION_KEY": secrets.token_hex(32),
+            "LIVETXT_KEY": secrets.token_hex(32),
+            "LIVETXT_TOKEN": secrets.token_hex(32),
+            "LIVETXT_SESSION_KEY": key,
+        },
+    )
+    assert code == 200 and result["messages"] == ["ok"], result

@@ -83,7 +83,7 @@ headers["Authorization"] = f"Bearer {token}"
 response = httpx.post(base_url + path, json=body, headers=headers)
 ```
 
-The signature covers the route, identifier, expiry and canonical JSON request, including previous state. Default lifetime is 60 seconds, maximum 300 seconds. Re-sign retries with the same inbound ID and body. The header is short-lived and replayable until expiry. The caller must reject stale state, serialize competing turns, deduplicate deliveries and commit results atomically. An agent can read `ctx.job.text_session_id`. The identifier may appear in readable state. It is neither a secret nor proof of consent.
+The signature covers the route, identifier, expiry and canonical JSON request, including previous state. Default lifetime is 60 seconds, maximum 300 seconds. Verification allows five seconds of future clock skew and rejects expired headers immediately. Re-sign retries with the same inbound ID and body. The header is short-lived and replayable until expiry. The caller must reject stale state, serialize competing turns, deduplicate deliveries and commit results atomically. The runtime binds the session without adding fields to the LiveKit job. The identifier may appear in readable state. It is neither a secret nor proof of consent.
 
 4. When using signed actions, replace the plain authorization callback in the booking example with a lookup that runs inside the receipt transaction. This example assumes a unique active grant per scope, tenant-specific service and Unix expiry timestamps.
 
@@ -101,4 +101,34 @@ def authorize(db, scope):
 
 The runtime signs the session identifier into the action request. The service verifies the signature and current binding before applying a write or returning an existing receipt. Revocation at the service takes effect even while an inbound signature remains valid. Also enforce permissions and tenant membership in the business callback. A bound request with a plain principal callback, or an unbound request with a bound callback, is denied.
 
-This protocol covers the configured HTTP action endpoint. An independently launched MCP server with its own authentication still needs a compatible service binding. To exercise both engines locally, run `python -m pytest -q tests/test_text_session.py`.
+For multiple active sessions on one scope, use `transact(..., authorize_session=lookup, apply=mutate)` with the three-argument lookup below. Choose one authorization callback per handler.
+
+## Signed MCP mutations
+
+An existing agent using LiveKit's Streamable HTTP MCP client can keep its source unchanged. The service must participate. Ordinary MCP servers can ignore idempotency headers and repeat a write.
+
+1. Enable signed text turns as above. Set `LIVETXT_MCP_RECEIPT_URL` to the exact effective MCP URL, including path and query. Use HTTPS or an explicit loopback IP for tests. Use a distinct URL from `LIVETXT_ACTION_URL`. Configure the same dedicated `LIVETXT_ACTION_KEY` on the runtime and trusted service. Keep ordinary MCP authentication in place.
+2. Both engines sign the raw JSON-RPC bytes of each `tools/call` at that URL. Initialization and discovery remain ordinary MCP requests. Route public reads separately. Check permissions for private reads. Never let a missing signature fall through to a mutation.
+3. In the service, reject duplicate security headers before converting headers to a dictionary. For each mutating tool, call the helper before any business effect.
+
+```python
+from livetxt.receipts import TextBinding, transact_mcp
+
+def lookup(db, scope, session_id):
+    grant = db.execute(
+        "SELECT principal, session_id FROM grants WHERE tenant=? AND scope=? "
+        "AND session_id=? AND active=1 AND expires_at > unixepoch()",
+        (trusted_tenant, scope, session_id),
+    ).fetchone()
+    return TextBinding(*grant) if grant else None
+
+result = transact_mcp(
+    database_path, action_key, headers, raw_body, authorize=lookup, apply=mutate
+)
+```
+
+The service supplies `mutate(db, principal, payload)`. Validate `payload["name"]`, permissions and `payload["arguments"]`, write through that connection without committing, and return the MCP result object including any required structured content. Attach the current JSON-RPC ID to the response outside this transaction. Map `ActionDenied` to HTTP 403 and `ActionConflict` to HTTP 409. Never place either inside a successful tool response.
+
+The receipt covers one logical mutation per scope and inbound ID in a shared store. A public lookup can precede a retry. The same tool and arguments recover the saved result even if transport IDs or progress tokens change. A changed mutation conflicts. The service checks the active grant even for a saved result. After a lost response, retry with the original ID and input. This guarantee ends at the database transaction. Separate stores, arbitrary external writes, stdio and unconfigured servers need their own recovery policy.
+
+Run `python -m pytest -q tests/test_text_session.py tests/test_mcp_receipts.py` for local Worker and SDK coverage.

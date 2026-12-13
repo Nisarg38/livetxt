@@ -8,7 +8,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 
-from .action_protocol import _action_signature, conversation_scope
+from .action_protocol import _action_signature, _mcp_body, conversation_scope
 
 __all__ = [
     "ActionConflict",
@@ -16,6 +16,7 @@ __all__ = [
     "TextBinding",
     "conversation_scope",
     "transact",
+    "transact_mcp",
 ]
 
 
@@ -33,15 +34,54 @@ class ActionDenied(Exception):
     """Authentication or caller authorization failed."""
 
 
-def transact(database, secret, headers, body, *, authorize, apply):
+def transact(
+    database, secret, headers, body, *, authorize=None, authorize_session=None, apply
+):
     """Verify a POST, resolve its principal, then commit a JSON result once.
 
     authorize(connection, scope) returns a TextBinding for a signed text session,
     a stable opaque principal string for unbound requests, or None to deny.
+    Alternatively authorize_session(connection, scope, session_id) requires
+    a bound request and must return the active TextBinding or None.
     apply(connection, principal, payload) must use only this database
     transaction, without committing it.
     """
-    h = {k.lower(): v for k, v in headers.items()}
+    if (authorize is None) == (authorize_session is None):
+        raise ValueError("Supply exactly one authorization callback")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize if authorize_session is None else authorize_session,
+        apply,
+        False,
+        authorize_session is not None,
+    )
+
+
+def transact_mcp(database, secret, headers, body, *, authorize, apply):
+    """Commit a signed MCP tools/call at the server's business boundary.
+
+    authorize(db, scope, session_id) returns the active TextBinding or None.
+    apply(db, principal, payload) receives only name and arguments and returns
+    the JSON tool result. Attach the current JSON-RPC ID outside the transaction.
+    """
+    return _transaction(database, secret, headers, body, authorize, apply, True, True)
+
+
+def _transaction(
+    database, secret, headers, body, authorize, apply, mcp, require_session
+):
+    h = {}
+    for k, v in headers.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise ActionDenied()
+        if k.lower() in h and (
+            k.lower().startswith("x-livetxt-") or k.lower() == "idempotency-key"
+        ):
+            raise ActionDenied()
+        h[k.lower()] = v
     scope, operation, request, signature = (
         h.get(name, "")
         for name in (
@@ -61,19 +101,46 @@ def transact(database, secret, headers, body, *, authorize, apply):
         not isinstance(session, str) or not re.fullmatch("[0-9a-f]{32}", session)
     ):
         raise ActionDenied()
+    if require_session and not session:
+        raise ActionDenied()
+    signed = _mcp_body(body) if mcp else body
     if not hmac.compare_digest(
-        signature, _action_signature(secret, scope, operation, request, body, session)
+        signature, _action_signature(secret, scope, operation, request, signed, session)
     ):
         raise ActionDenied()
     payload = json.loads(body)
     if not isinstance(payload, dict):
         raise TypeError("Expected a JSON object")
+    if mcp:
+        params = payload.get("params")
+        if (
+            payload.get("jsonrpc") != "2.0"
+            or payload.get("method") != "tools/call"
+            or not isinstance(params, dict)
+            or not isinstance(params.get("name"), str)
+            or not isinstance(params.get("arguments", {}), dict)
+        ):
+            raise ActionDenied()
+        payload = {"name": params["name"], "arguments": params.get("arguments", {})}
+        # Transport IDs and progress tokens can change on a legitimate retry.
+        body = _mcp_body(
+            json.dumps(
+                payload, sort_keys=True, allow_nan=False, separators=(",", ":")
+            ).encode()
+        )
     content = hashlib.sha256(body).hexdigest()
     with closing(sqlite3.connect(database, timeout=10)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        principal = authorize(db, scope)
+        principal = (
+            authorize(db, scope, session) if require_session else authorize(db, scope)
+        )
         if isinstance(principal, TextBinding):
-            if not session or principal.session_id != session:
+            if (
+                not session
+                or not isinstance(principal.session_id, str)
+                or not principal.session_id.isascii()
+                or not hmac.compare_digest(principal.session_id, session)
+            ):
                 raise ActionDenied()
             principal = principal.principal
             # Keep the operation stable across rebinding but conflict on an

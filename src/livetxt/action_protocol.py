@@ -82,9 +82,13 @@ def _verify_session(secret, path, header, request):
         raise ValueError("Invalid session")
     version, session, stamp, signature = header.split(".")
     now = int(time.time())
-    if version != "v1" or not stamp.isdecimal() or not now < int(stamp) <= now + 300:
+    if version != "v1" or not stamp.isdecimal() or not now < int(stamp) <= now + 305:
         raise ValueError("Invalid session")
     expected = _session_mac(secret, path, session, int(stamp), request)
     if not hmac.compare_digest(signature, expected):
         raise ValueError("Invalid session")
     return session
+
+
+def _mcp_body(body):
+    return b"livetxt.mcp.v1\x00" + body
