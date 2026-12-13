@@ -41,7 +41,7 @@ For a live session, configure `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_
 python demo.py state_tracking.py --voice
 ```
 
-After verifying the file hash, this launches `python state_tracking.py console` directly. LiveKit owns the microphone and session. The text model factory, state adapter and `--provider` option are absent from the voice path. Try the three prompts printed by the offline demo. A live model may choose different tools or responses.
+After verifying the file hash, this launches `python state_tracking.py console` directly. LiveKit owns the microphone and session. Both tested SDKs still expose this command and mark it deprecated in favor of `lk agent console`. The text model factory, state adapter and `--provider` option are absent from the voice path. Try the three prompts printed by the offline demo. A live model may choose different tools or responses.
 
 ## Library
 

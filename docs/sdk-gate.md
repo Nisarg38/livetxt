@@ -99,6 +99,19 @@ The library check shares a cache across signing keys and mutates returned data t
 
 The [caller example](../examples/durable_caller.py) test runs separate Python callers with simultaneous duplicate deliveries and a second principal. It terminates a caller after SQLite commit and before response delivery, retries in a new process, verifies a previous result after a newer turn and checks the actual tool invocation log. This does not test a crash between the tool write and SQLite commit. That window requires backend deduplication.
 
+### Same-file voice and text demo
+
+At `ecc20ad`, a clean local clone used the pinned upstream file from the local examples checkout. In a new Python 3.12 virtual environment with a clean home, a pip package cache and no provider credentials, `python -m pip install .` selected 1.9.2. The offline three-turn text demo passed. Installing `.[voice]` selected the matching Silero 1.9.2 plugin. `pip check`, `--voice-check` and the repeated text demo passed. The worker SHA-256 remained `a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602`.
+
+| Offline check using the same pinned file | 1.8.11 | 1.9.2 |
+| --- | --- | --- |
+| Original worker prewarm produced a Silero VAD | Pass | Pass |
+| Original LiveKit console CLI loaded | Pass | Pass |
+| Three text turns with voice plugin installed | Pass | Pass |
+| Live microphone, playback and hosted speech | Unverified | Unverified |
+
+The two-version checks ran in separate network-disabled, read-only containers with the corresponding SDK and plugin installed. The voice check uses a real SDK `JobProcess` and runs `console --help`. Both SDKs mark this CLI command deprecated in favor of `lk agent console`. Three launcher tests and the loopback provider test passed on each SDK. The launcher test verifies the exact executable and arguments without starting a paid session. The host had no microphone.
+
 ### Separate hosted demo
 
 On 13 December 2026 the pinned upstream `state_tracking.py` completed the three-turn `--provider --model gpt-6-luna` demo through the OpenAI Responses API with LiveKit Agents and the OpenAI plugin at 1.8.11. The run used the public library, a new interpreter per turn and a synthetic conversation. It observed `adjust_rapport`, `return_to_main` and a same-class handoff. Rapport remained 12 through the final turn. SHA-256 matched before and after. This single live run is separate from the scripted matrix and the offline benchmark. It does not establish output repeatability, microphone input or voice parity.
