@@ -100,8 +100,34 @@ def steps(key):
 def script():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from demo import script as make_model
+    from livekit.agents import NOT_GIVEN
 
-    return make_model()
+    model = make_model()
+    model.inputs = []
+    chat = model.chat
+
+    def observe(*, chat_ctx, tools=None, **kwargs):
+        model.inputs.append(
+            dict(
+                history=history(chat_ctx.to_dict()),
+                tools=sorted(tool.info.name for tool in tools or []),
+                choice="(unset)" if kwargs.get("tool_choice") is NOT_GIVEN
+                else kwargs.get("tool_choice"),
+            )
+        )
+        return chat(chat_ctx=chat_ctx, tools=tools, **kwargs)
+
+    model.chat = observe
+    return model
+
+
+def create_model(*args, **kwargs):
+    """Factory used by the real run_turn subprocess for workflow checks."""
+    from livetxt import request_id
+
+    model = script()
+    model.frames = steps(request_id())[0][1]
+    return model
 
 
 async def reference(file, seq, model):
@@ -179,6 +205,7 @@ async def reference(file, seq, model):
     result = []
     seen = set()
     for i, (text, frames) in enumerate(seq):
+        model.inputs = []
         model.frames = frames.copy()
         if i == 0:
             await entry(ctx)
@@ -205,6 +232,7 @@ async def reference(file, seq, model):
         row = dict(
             agent=type(session.current_agent).__qualname__,
             userdata=project(data),
+            model_inputs=model.inputs,
             history=history(session.current_agent.chat_ctx.to_dict()),
             events=[],
         )
@@ -265,6 +293,7 @@ def extract(result):
         agent=mem["agent"].split(":")[-1],
         history=history(mem["chat_ctx"]),
         userdata=mem["userdata"],
+        model_inputs=result["model_inputs"],
         events=out,
     )
 
@@ -296,9 +325,34 @@ def exercise(file, key):
     secret = secrets.token_bytes(32)
     seq = steps(key)
 
+    if key.startswith(("survey/", "data_capture_sim/")):
+        from livetxt.core import TurnError, run_turn
+
+        # A parent tool may remain pending even after the SDK finishes a run.
+        # Check the continuous agent at that boundary before classifying a refusal.
+        first = isolated(file, "reference", seq[:1])[0]
+        print(key, "SDK first turn", first["agent"], flush=True)
+        try:
+            run_turn(
+                file,
+                dict(id=key, conversation="task", input=seq[0][0]),
+                key=secret,
+                model_factory=__file__,
+            )
+        except TurnError as exc:
+            if exc.status == 422 and "suspended AgentTask" in str(exc):
+                assert first["agent"] in ("IntroTask", "GetNameTask"), first["agent"]
+            raise ValueError(f"Public API {exc.status}: {exc}") from exc
+
     def cold(req):
+        inputs = []
+
         def invoke(worker, request, prior):
-            return isolated(file, "cold", [request, prior, seq[int(request["id"])][1]])
+            result, trace = isolated(
+                file, "cold", [request, prior, seq[int(request["id"])][1]]
+            )
+            inputs.extend(trace)
+            return result
 
         code, body = run(file, secret, req, invoke)
         assert code == 200, body
@@ -307,7 +361,7 @@ def exercise(file, key):
             run(file, secret, dict(req, state=body["state"], input="changed"), None)[0]
             == 409
         )
-        return body
+        return dict(body, model_inputs=inputs)
 
     if key.endswith("/basic_agent.py"):
         from concurrent.futures import ThreadPoolExecutor
@@ -505,6 +559,7 @@ if __name__ == "__main__":
             OPENAI_API_KEY="local",
             PYTHON_DOTENV_DISABLED="1",
         )
+        mode = sys.argv[1]
         file = Path(sys.argv[2])
         sys.path.insert(0, str(file.parent))
         payload = json.load(sys.stdin)
@@ -524,18 +579,23 @@ if __name__ == "__main__":
             Settings.embed_model = MockEmbedding(embed_dim=16)
             Settings.llm = MockLLM(max_tokens=12)
             Settings.tokenizer = lambda s: s.split()
-        if sys.argv[1] == "cold":
+        if mode == "cold":
             from livetxt.core.runner import execute
 
             req, prior, model.frames = payload
             coro = execute(file, req, prior)
         else:
             coro = reference(file, payload, model)
-        result = asyncio.run(asyncio.wait_for(coro, 15))
+        # Observe the live turn before loop shutdown cancels nested tasks and
+        # potentially triggers follow-up LLM requests in the parent agent.
+        loop = asyncio.new_event_loop()
+        result = loop.run_until_complete(asyncio.wait_for(coro, 15))
         assert not model.frames and not model.missing, (
             "frames",
             model.frames,
             model.missing,
         )
+        if mode == "cold":
+            result = [result, model.inputs]
         print("\nGATE " + json.dumps(result), flush=True)
         os._exit(0)

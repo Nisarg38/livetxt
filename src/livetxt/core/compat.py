@@ -15,7 +15,14 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
-from .state import Unsupported, data_of, name, resources, userdata
+from .state import Unsupported, check_boundary, data_of, name, resources, userdata
+
+
+def run_once(turn):
+    # The disposable process exits next. Cancelling suspended SDK tools during
+    # loop shutdown can trigger another model request after the turn has ended.
+    loop = asyncio.new_event_loop()
+    return loop.run_until_complete(turn)
 
 
 async def noop(*args, **kwargs):
@@ -284,6 +291,7 @@ async def open_worker(file, request, prior=None, model_factory=None):
     await entry(ctx)
     if not sessions:
         raise Unsupported("Entrypoint did not start an AgentSession")
+    check_boundary(sessions[0])
     for handle in handles:
         await handle
     booting = False

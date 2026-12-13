@@ -333,3 +333,47 @@ def test_callable_resource_requires_rebuild():
     for replacement in (None, {}, {"nested": 0}):
         with pytest.raises(Unsupported, match="initializer"):
             userdata(Data(replacement), saved)
+
+
+@pytest.mark.parametrize("suspend", [True, False])
+def test_nested_task_turn_boundary(tmp_path, suspend):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    worker.write_text(
+        source.replace(
+            "class Assistant(Agent):",
+            """from livekit.agents import AgentTask
+
+class Check(AgentTask[int]):
+    def __init__(self):
+        super().__init__(instructions="Check")
+
+    async def on_enter(self):
+        if SUSPEND:
+            await self.session.say("Waiting for more input")
+        else:
+            self.complete(1)
+
+class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
+        )
+        .replace("ctx.userdata.count += 1", "ctx.userdata.count += await Check()")
+        .replace(
+            'if last.type == "function_call_output":',
+            '''if last.type == "function_call_output":
+            from pathlib import Path
+            Path("followup").touch()''',
+        )
+    )
+    request = dict(id="1", conversation="task", input="count")
+    key = secrets.token_bytes(32)
+    if suspend:
+        with pytest.raises(TurnError, match="suspended AgentTask") as error:
+            run_turn(worker, request, key=key)
+        assert error.value.status == 422
+    else:
+        result = run_turn(worker, request, key=key)
+        assert result["state"]["memory"]["userdata"] == {"count": 1}
+        assert result["messages"] == ["1. count"]
+    assert (tmp_path / "followup").exists() is not suspend
