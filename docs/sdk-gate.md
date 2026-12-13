@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full comparisons ran at `d79fd6c` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The latest full comparisons ran at `e1172eb` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 The [machine-readable results](sdk-matrix.json) agree across versions. Each archive run recorded 20 matched turns, 34 scripted model calls, six tool calls and one expected tool error. The two supplemental examples exercise handoffs separately.
 
@@ -174,6 +174,8 @@ A comparison exits 0 when all selected examples match, 1 when only known refusal
 
 ## Distribution and fresh install
 
+The `e1172eb` wheel contained ten Python files totaling 79,206 uncompressed bytes. Installing it without dependencies over the clean environment below passed `pip check` and both deterministic demos.
+
 At `d79fd6c`, a fresh local clone with an empty home and the pip cache disabled installed SDK 1.9.2 on Python 3.12. `pip check` and both offline demos passed using the hash-checked upstream files from a local checkout. This checks the unpublished revision without relying on the public repository containing it. The wheel included ten Python files totaling 77,848 uncompressed bytes.
 
 At `c4f6e6d`, the wheel contained 10 Python files totaling 73,321 uncompressed bytes. The previous build from `d0405da` included 45 application files totaling 652,110 bytes. The wheel and source archive now ship only the SDK modules under `livetxt`. The source archive includes the demo launcher, local worker, caller example, schema and SDK documentation. The release workflow runs the distribution check before uploading. The check rejected the old wheel and accepted the new one.
@@ -192,7 +194,9 @@ A separate editable repository checkout ran `livetxt legacy --help` and `livetxt
 
 ## Fresh-install and request checks
 
-At `d79fd6c`, all 108 tests passed on each SDK with both pinned supplemental files. Both upstream comparisons reproduced the JSON matrix exactly. The generated image passed the cold restart checks and Wrangler completed a dry run.
+At `e1172eb`, all 110 tests passed on each SDK with both pinned supplemental files. Both upstream comparisons reproduced the JSON matrix exactly. The generated image passed the cold restart checks and Wrangler completed a dry run.
+
+Two tests change an environment setting after the first request while preserving the tool ID. One changes a function description and the other changes a raw argument schema. Both changes passed unnoticed before `e1172eb`. Both now produce 422 before a file-writing tool runs. Restoring the original configuration lets the request succeed. This check covers the SDK definition, not the implementation behind it.
 
 Four tests cover a tool called by `generate_reply()` after the entrypoint has awaited `session.start()`. Both awaited and background replies previously risked a timeout when the tool paused for another input. Each now returns 422 with a single file write before suspension. In both variants, a task that completes immediately produces the startup reply and the user reply in order. These tests measure effects in one attempt. A caller retry without the returned state still needs backend deduplication.
 
@@ -313,34 +317,34 @@ Both checks passed invalid configuration, bearer authentication, route, method, 
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `d79fd6c`, eight fresh containers passed. The final two requests sent the first ID after the conversation had advanced to a specialist. The identical request recovered the original greeting, tool events and result with the third turn's state intact. The changed request received 409. At `92e9f59`, the local Worker check with a fault-injecting container handle also passed the delayed duplicate checks for both an ordinary request and one with 1,999,000 characters of metadata. Wrangler completed its dry run. The earlier native proxy evidence above predates this change.
+At `e1172eb`, eight fresh containers passed. The final two requests sent the first ID after the conversation had advanced to a specialist. The identical request recovered the original greeting, tool events and result with the third turn's state intact. The changed request received 409. At `92e9f59`, the local Worker check with a fault-injecting container handle also passed the delayed duplicate checks for both an ordinary request and one with 1,999,000 characters of metadata. Wrangler completed its dry run. The earlier native proxy evidence above predates this change.
 
 At `4669d93`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte.
 
 ## Container measurement
 
-Measured at local revision `d79fd6c` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `e1172eb` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,011 ms |
-| Server process launch to healthy | 551 ms |
-| First turn after health | 2,095 ms |
-| Warm p50, turns 2–20 | 2,099 ms |
-| Warm p95, turns 2–20 | 2,144 ms |
-| Peak sampled aggregate RSS | 156,340 KiB |
+| Docker launch to healthy, local image | 1,031 ms |
+| Server process launch to healthy | 563 ms |
+| First turn after health | 2,107 ms |
+| Warm p50, turns 2–20 | 2,090 ms |
+| Warm p95, turns 2–20 | 2,119 ms |
+| Peak sampled aggregate RSS | 156,240 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-3286 4296 5439 6583 7724 8868 10012 11154 12297 13447
-14593 15738 16881 18027 19174 20317 21463 22610 23756 24903
+3374 4386 5531 6675 7818 8961 10105 11246 12390 13540
+14686 15832 16976 18122 19268 20413 21557 22698 23843 24990
 ```
 
-Before the request ID index, the same script at `37b29af` used 20,362 bytes at turn 20. The latest run used 4,541 additional bytes, about 227 bytes per turn for this worker. The number and length of SDK item IDs affect that cost.
+Before the request ID index, the same script at `37b29af` used 20,362 bytes at turn 20. The latest run used 4,628 additional bytes, about 231 bytes per turn for this worker. The number and length of SDK item IDs affect that cost.
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,099 lines, SDK compatibility 573, ASGI 118, CLI and Cloudflare packaging 354. Total 2,144 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,129 lines, SDK compatibility 579, ASGI 118, CLI and Cloudflare packaging 354. Total 2,180 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
