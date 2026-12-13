@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full comparisons used the gate and runtime at `a640bc8` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The latest full comparisons ran at `92e9f59` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 The [machine-readable results](sdk-matrix.json) agree across versions. Each archive run recorded 20 matched turns, 34 scripted model calls, six tool calls and one expected tool error. The two supplemental examples exercise handoffs separately.
 
@@ -190,6 +190,10 @@ A separate editable repository checkout ran `livetxt legacy --help` and `livetxt
 
 ## Fresh-install and request checks
 
+At `92e9f59`, all 104 tests passed on each SDK with both pinned supplemental files. Both upstream comparisons reproduced the JSON matrix exactly. The generated image passed the cold restart checks and Wrangler completed a dry run.
+
+The [Pydantic checks](../tests/core/test_models.py) reproduce a callback that retained an old list while the resumed tool updated a different record. With Pydantic 2.14.4 on both SDKs, the callback recorded all three increments. An explicit assignment of the default value stayed distinguishable from an unset field. A second worker handed off to a specialist whose constructor received a list from the user's model. The specialist and tool context shared that list after a cold restart. These are separate regression tests outside the upstream count.
+
 At `a640bc8`, all 90 tests passed on each SDK with both supplemental files supplied. A delayed duplicate test records each entrypoint start. Three distinct turns started it three times. Resubmitting the first two IDs with the third signed state returned the original outputs on both an empty host and one with a warm response cache. Changed metadata and removal of the signed index each returned 409. None of the retries started the worker.
 
 At `6388153`, 17 focused checks passed on each SDK covering retries, the schema, CLI concurrency, tool request IDs, packaging and loopback provider streams. The ASGI test combines 1,200,000 characters of metadata with 900,000 characters of persistent userdata. A new host receives each request. Before the fix even the identical retry returned 413. The test now requires the exact signed response on retry, 409 for changed input, a counter of two on the next turn, and 413 for oversized payloads. The v1 schema and signature encoding are unchanged.
@@ -305,34 +309,34 @@ Both checks passed invalid configuration, bearer authentication, route, method, 
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `a640bc8`, eight fresh containers passed. The final two requests sent the first ID after the conversation had advanced to a specialist. The identical request recovered the original greeting, tool events and result with the third turn's state intact. The changed request received 409. The local Worker check with a fault-injecting container handle also passed the delayed duplicate checks for both an ordinary request and one with 1,999,000 characters of metadata. Wrangler completed its dry run. The earlier native proxy evidence above predates this change.
+At `92e9f59`, eight fresh containers passed. The final two requests sent the first ID after the conversation had advanced to a specialist. The identical request recovered the original greeting, tool events and result with the third turn's state intact. The changed request received 409. The local Worker check with a fault-injecting container handle also passed the delayed duplicate checks for both an ordinary request and one with 1,999,000 characters of metadata. Wrangler completed its dry run. The earlier native proxy evidence above predates this change.
 
 At `4669d93`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte.
 
 ## Container measurement
 
-Measured at local revision `a640bc8` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `92e9f59` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 995 ms |
-| Server process launch to healthy | 557 ms |
-| First turn after health | 2,142 ms |
-| Warm p50, turns 2–20 | 2,079 ms |
-| Warm p95, turns 2–20 | 2,155 ms |
-| Peak sampled aggregate RSS | 156,168 KiB |
+| Docker launch to healthy, local image | 999 ms |
+| Server process launch to healthy | 566 ms |
+| First turn after health | 2,139 ms |
+| Warm p50, turns 2–20 | 2,123 ms |
+| Warm p95, turns 2–20 | 2,163 ms |
+| Peak sampled aggregate RSS | 156,564 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-3288 4299 5440 6584 7728 8870 10014 11157 12299 13449
-14592 15737 16883 18027 19172 20317 21462 22607 23754 24901
+3290 4302 5444 6589 7731 8875 10019 11163 12308 13459
+14606 15750 16896 18041 19182 20326 21470 22616 23762 24908
 ```
 
-Before the request ID index, the same script at `37b29af` used 20,362 bytes at turn 20. The new run used 4,539 additional bytes, about 227 bytes per turn for this worker. The number and length of SDK item IDs affect that cost.
+Before the request ID index, the same script at `37b29af` used 20,362 bytes at turn 20. The latest run used 4,546 additional bytes, about 227 bytes per turn for this worker. The number and length of SDK item IDs affect that cost.
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,071 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 354. Total 2,086 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,099 lines, SDK compatibility 538, ASGI 118, CLI and Cloudflare packaging 354. Total 2,109 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
