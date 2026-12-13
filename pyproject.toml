@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "livetxt"
 version = "2.0.0a1"
 requires-python = ">=3.11"
+dependencies = ["livekit-agents>=1.8.11,<=1.9.2", "python-dotenv>=1", "pydantic>=2", "uvicorn>=0.30"]
 description = "Run LiveKit Python agents as stateless text endpoints"
 readme = "README.md"
 authors = [{name = "Nisarg Patel"}]
@@ -22,9 +23,9 @@ livetxt = "livetxt.cli:main"
 
 [project.optional-dependencies]
 corpus = ["llama-index-core==0.12.52.post1", "aiocsv==1.4.0", "apsw==3.54.1.0"]
-sdk = ["requests==2.34.2", "livekit-agents==1.8.11", "livekit-plugins-openai==1.8.11"]
+sdk = ["requests==2.34.2", "livekit-plugins-openai>=1.8.11,<=1.9.2"]
 mcp = ["livekit-agents[mcp]==1.8.11", "mcp==2.3.0"]
-test = ["requests==2.34.2", "livekit-agents[mcp]==1.8.11", "mcp==2.3.0", "uvicorn", "livekit-plugins-openai==1.8.11", "python-dotenv", "pytest", "httpx"]
+test = ["requests==2.34.2", "livekit-agents[mcp]==1.8.11", "mcp==2.3.0", "uvicorn", "livekit-plugins-openai==1.8.11", "python-dotenv", "pytest", "httpx", "jsonschema"]
 
 [tool.setuptools.package-data]
 livetxt = ["playground.html", "workflows/*.txt"]

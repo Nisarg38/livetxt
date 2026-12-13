@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LiveTxt POST /v1/run",
+  "oneOf": [
+    {"$ref":"#/$defs/request"},
+    {"$ref":"#/$defs/response"},
+    {"$ref":"#/$defs/error"}
+  ],
+  "$defs": {
+    "text":{"type":"string","pattern":"\\S"},
+    "request":{
+      "type":"object","additionalProperties":false,
+      "required":["conversation","id","input"],
+      "properties":{
+        "conversation":{"$ref":"#/$defs/text"},
+        "id":{"$ref":"#/$defs/text"},
+        "input":{"$ref":"#/$defs/text"},
+        "from":{"type":"string"},"to":{"type":"string"},
+        "metadata":{"type":"object"},
+        "state":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/state"}]}
+      }
+    },
+    "event":{
+      "oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type","role","text"],
+        "properties":{"type":{"const":"message"},"role":{"type":"string"},"text":{"type":["string","null"]}}},
+        {"type":"object","additionalProperties":false,"required":["type","name","arguments","call_id"],
+        "properties":{"type":{"const":"tool_call"},"name":{"type":"string"},"arguments":{"type":"string"},"call_id":{"type":"string"}}},
+        {"type":"object","additionalProperties":false,"required":["type","name","output","error","call_id"],
+        "properties":{"type":{"const":"tool_output"},"name":{"type":"string"},"output":{"type":"string"},"error":{"type":"boolean"},"call_id":{"type":"string"}}},
+        {"type":"object","additionalProperties":false,"required":["type","agent"],
+        "properties":{"type":{"const":"handoff"},"agent":{"type":"string"}}}
+      ]
+    },
+    "messages":{"type":"array","items":{"type":["string","null"]}},
+    "events":{"type":"array","items":{"$ref":"#/$defs/event"}},
+    "response":{
+      "type":"object","additionalProperties":false,"required":["messages","events","state"],
+      "properties":{"messages":{"$ref":"#/$defs/messages"},"events":{"$ref":"#/$defs/events"},"state":{"$ref":"#/$defs/state"}}
+    },
+    "hash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "state":{
+      "type":"object","additionalProperties":false,
+      "required":["version","identity","id","request","memory","result","signature"],
+      "properties":{
+        "version":{"const":1},"identity":{"$ref":"#/$defs/hash"},"id":{"$ref":"#/$defs/text"},
+        "request":{"$ref":"#/$defs/hash"},"signature":{"$ref":"#/$defs/hash"},
+        "memory":{"type":"object","additionalProperties":false,"required":["agent","instructions","chat_ctx","userdata"],
+          "properties":{"agent":{"type":"string"},"instructions":{"type":["object","string"]},"chat_ctx":{"type":"object"},"userdata":true}},
+        "result":{"type":"object","additionalProperties":false,"required":["messages","events"],
+          "properties":{"messages":{"$ref":"#/$defs/messages"},"events":{"$ref":"#/$defs/events"}}}
+      }
+    },
+    "error":{"type":"object","additionalProperties":false,"required":["error"],"properties":{"error":{"type":"string"}}}
+  }
+}

@@ -1,0 +1,25 @@
+# Text runtime limits
+
+The supported unit is a completed text turn. The runtime snapshots the current agent's text ChatContext, instructions and userdata. It never replays previous tool calls.
+
+| Worker behavior | Outcome |
+| --- | --- |
+| Realtime or duplex model | Direct constructors fail preflight. Choose a text LLM. No automatic provider substitution. |
+| Microphone, media tracks, background audio, audio passed to speech, or images/audio in chat state | Detected live operations fail. Speech declarations alone are ignored with a text-mode warning. A live audio stream cannot be supplied to the API. |
+| SIP dial, transfer, Twilio connector transfer, room control | Recognized calls are rejected. No phone numbers or call SIDs are invented. Application-specific phone operations made over HTTP are ordinary tool side effects. |
+| Recording and egress | Explicit recording requests and recognized egress calls fail. Session startup disables recording. |
+| Suspended AgentTask, running timer, open stream | A pending task cannot be serialized. A worker waiting for another turn may time out. Background activity cannot survive the process. |
+| SDK handles, database or service instances in userdata | Unsupported types return 422. Keep live dependencies separate from conversation data. |
+| Private agent attributes, closures, changed tool lists, non-field dataclass attributes, or untyped nested Python objects | Outside the state contract. Values can reset or lose type information. Dynamic state belongs in typed userdata. A newly constructed callback is not a saved closure. |
+| Room events, subscription and shutdown callbacks | Registration is possible for startup compatibility. Live room notifications and shutdown delivery are unavailable. |
+| Constructor dependencies or setup mutations | The original entrypoint, prewarm and constructors run each turn. Repeated external writes must be deduplicated. A handoff to a class that cannot be re-created fails on restore. |
+
+Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factories, installed plugins and arbitrary Python are not statically verifiable. Treat an untested worker as unverified even if it starts. LiveTxt is not an execution sandbox. Run trusted code with least-privilege credentials. Normal model, tool, file and network operations run as written.
+
+## HTTP v1
+
+The [frozen schema](v1-run.schema.json) describes requests, responses and errors. State version 1 is opaque to callers. Preserve the entire returned JSON object. Changing the file or signing key invalidates prior state. No migration or durable server-side conversation storage is provided.
+
+The ASGI server accepts 2,000,000 body bytes and emits at most 1,500,000 bytes per successful result. A worker child has 90 seconds. Invalid input returns 400, bad bearer authentication 401, state or retry conflict 409, size limit 413, unsupported behavior 422, worker failure 500 or timeout 504. SDK tool errors handled in conversation appear as tool outputs with `error: true`. An HTTP error never advances caller state. A tool may already have committed a write.
+
+For an exact retry across process loss, save responses on the caller side keyed by authenticated user, conversation and request ID. Verify the input still matches. De-duplicate external writes separately in the backend. The local HTTP response cache is bounded and ephemeral.

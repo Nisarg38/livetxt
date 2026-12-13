@@ -1,116 +1,107 @@
 # LiveTxt
 
-**Run a LiveKit Python agent over text, one HTTP request at a time.**
+Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running **livekit-agents 1.8.11**. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
-LiveTxt packages your existing agent entrypoint for text conversations. Keep running the same source with LiveKit for voice. For text, your server sends a message and the previous state. LiveTxt returns replies, tool events and the next signed state. No active room or per-user process needs to survive between requests.
+**Alpha.** See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
 
-**2.0 alpha** · [Compatibility](docs/verification.md) · [Optional Relay checks](docs/relay.md) · [HTTP API](docs/reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](LICENSE)
+## Three turns with an upstream agent
 
-> Free for noncommercial use. Commercial use outside the license’s permitted purposes requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
-
-Agents that keep private conversation memory in SQLite can use the [SDK database binding](docs/reference.md#conversation-private-sqlite). Shared business records still need a caller-owned store.
-
-## Run it locally
-
-Use Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22 and npm. Install from this checkout for the 2.0 CLI. The included [offline agent](worker.py) needs no provider key, Cloudflare account or LiveKit server. Initial dependency and runtime downloads require internet access.
+Use Python 3.12. The following commands install the library and obtain the pinned [LiveKit NPC example](https://github.com/livekit-examples/python-agents-examples/blob/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/state_tracking/state_tracking.py). For local changes, clone your local checkout instead of the public URL. If you already have this file, skip the download. The demo verifies its SHA-256 and requires no network once installed.
 
 ```sh
 git clone https://github.com/Nisarg38/livetxt.git
 cd livetxt
-uv venv --python 3.12
+python3.12 -m venv .venv
 . .venv/bin/activate
-uv pip install -e .
-npm ci
+python -m pip install .
+curl -fL https://raw.githubusercontent.com/livekit-examples/python-agents-examples/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/state_tracking/state_tracking.py -o state_tracking.py
+python demo.py state_tracking.py
+```
+
+The offline model calls `adjust_rapport`, hands off to a fresh instance of the same NPC class via `return_to_main`, then replies with rapport still at 12. Every turn runs in a new process. The script fails if a tool, handoff or state assertion is missing.
+
+To try the same example with the OpenAI Responses API, set `OPENAI_API_KEY` through your secret manager and install `python -m pip install '.[sdk]'`. Run `python demo.py state_tracking.py --provider --model gpt-6-luna`. This sends the example prompt and demo conversation to the provider and can incur charges. Model decisions may vary. The demo checks the same outcomes in both modes.
+
+For voice, use an independent environment with the example's LiveKit credentials, microphone and speech dependencies. Run `python -m pip install 'livekit-agents[silero]==1.8.11' python-dotenv`, then `python state_tracking.py download-files` and `python state_tracking.py console`. This is the original worker's CLI. LiveTxt does not run the audio path.
+
+## Library
+
+```python
+import os
+from livetxt.core import run_turn
+
+result = run_turn("worker.py", {"conversation":"Ann", "id":"1", "input":"add 4"},
+                  key=os.environ["LIVETXT_KEY"].encode())
+print(result["messages"])
+```
+
+Pass the previous result's `state` in the next request. The synchronous library raises `TurnError` with an HTTP-compatible status. The ASGI factory is `livetxt.core.http.application(worker, key, token)`. See the [v1 schema](docs/v1-run.schema.json), [limits](docs/limits.md), and [SDK integration points](docs/upstream.md).
+
+## Try the offline HTTP worker
+
+From the checkout, use Python 3.12 in a virtual environment.
+
+```sh
+python -m pip install -e .
 livetxt dev worker.py
 ```
 
-In another terminal, send a turn to the local Cloudflare Workers runtime.
+The included worker implements its own model node. It needs no API keys. In another terminal, run the following client.
 
-```sh
-curl -fsS http://127.0.0.1:8787/v1/run \
-  -H 'Content-Type: application/json' \
-  -d '{"conversation":"demo","id":"1","input":"add 7","metadata":{"store":"Corner Shop"}}'
+```python
+import json
+from urllib.request import Request, urlopen
+
+state = None
+for i, text in enumerate(["add 4", "add 2", "account", "next"]):
+    payload = dict(conversation="Ann", id=str(i), input=text, state=state)
+    req = Request("http://127.0.0.1:8080/v1/run", json.dumps(payload).encode(),
+                  {"Content-Type": "application/json"})
+    with urlopen(req) as response:
+        turn = json.load(response)
+    print(turn["messages"], turn["events"])
+    state = turn["state"]
 ```
 
-The `messages` field should contain `["Welcome to Corner Shop", "Result 7"]`. Save the complete `state` object on your server. Include it with the next message, keep the conversation ID and choose a new request ID. The [SQLite caller](examples/caller.py) demonstrates retries, an outbox and [durable records from write-only module lists](docs/reference.md#persist-an-append-only-list).
+Expect a greeting and a count of 4, then 6, a handoff, and a reply from the specialist. For your worker, install its dependencies, configure its model credentials, and substitute its entrypoint path. LiveKit inference strings still need LiveKit inference credentials. The CLI flags direct realtime model constructors before starting.
 
-## Try your own agent
+## Turn contract
 
-Replace the example path with the file that starts your LiveKit agent. The CLI follows reachable local imports and leaves the original files untouched.
+POST JSON to `/v1/run`. Send nonempty strings for `conversation`, `id`, and `input`. Optional fields are `from`, `to`, a JSON object called `metadata`, and the previous `state`. Keep the participant identifiers stable. Events include messages, tool calls and outputs with call IDs, errors on tool outputs, and handoffs. On HTTP failure, keep the previous state.
 
-```sh
-livetxt check examples/shop/worker.py
-livetxt test examples/shop/worker.py --cases examples/shop/turns.json
-```
+LiveTxt runs the entrypoint and prewarm anew on each turn. It captures one SDK session, restores the current agent, instructions, SDK ChatContext and typed userdata, calls roomless `AgentSession.start`, then awaits `session.run(user_input=...)`. On resume it suppresses the initial greeting and skips the restored agent's `on_enter`. Setup code still runs. Keep setup idempotent. Session history outside the active chat context, arbitrary instance fields, pending tasks, dynamically installed tools and background services do not carry across requests. Use JSON-compatible userdata. Handoffs need reconstructible top-level classes with defaults or arguments available by name in userdata. The process boundary isolates conversations. Run trusted workers only.
 
-`check` flags known import and runtime gaps without running your code. `test` starts a local runtime and plays a [conversation transcript](examples/shop/turns.json). The transcript supplies model decisions. Your Python tools actually run, so use test services and data.
+Set `LIVETXT_KEY` to a random secret of at least 32 characters for continuity across restarts. Development otherwise generates a temporary key. Set a separate `LIVETXT_TOKEN` to require bearer authentication. The container requires both. State is HMAC-signed, readable, and bound to the entrypoint file digest and conversation identifiers. Keep it private, use a distinct signing key per application, and authenticate the user in your backend.
 
-### If your agent uses a realtime model
+## Retries and writes
 
-Run `livetxt deploy worker.py --plan` first. The CLI reports the file and line for recognized realtime models. If the agent only needs text generation, try a text model in the generated bundle. Your voice source stays unchanged.
+Serialize updates per conversation. Persist the accepted request ID, result and next state atomically. Resending the latest ID and identical request with its returned state recovers the result across clean restarts. A changed request with that ID returns 409. One server also collapses simultaneous retries and remembers up to 32 successful requests for 60 seconds. A cold instance with only stale state cannot know that a response was lost. Keep a durable response cache in your backend for those retries and for older IDs.
 
-```sh
-livetxt check worker.py --text-model openai/gpt-4o-mini
-livetxt dev worker.py --text-model openai/gpt-4o-mini
-livetxt deploy worker.py --text-model openai/gpt-4o-mini --dry-run
-```
+Tools run directly. The incoming ID is available as `ctx.job.id`, `os.environ["LIVETXT_REQUEST_ID"]` or `livetxt.request_id()`. No HTTP or MCP traffic is intercepted. Your backend must deduplicate writes, including writes committed before a failed turn. Use the authorized tenant, conversation, request ID and a stable operation identifier as a unique key. Commit it and the result alongside the mutation and reject changed arguments for the same key.
 
-Choose a model your provider supports and configure its credentials separately. The option covers [simple inline model settings](docs/reference.md#realtime-models). A live transcript, duplex decision callback or audio stream needs a different implementation. An SDK container cannot supply these inputs.
-
-### Local playground
-
-For a browser conversation with real inference, follow the [local model setup](docs/live.md). With a tool-capable model named `qwen3` listening on port 18921, run the following after stopping the offline demo.
+## Plain Docker
 
 ```sh
-livetxt play examples/shop/worker.py --model qwen3
+livetxt package worker.py --out .livetxt/sdk
+docker build -t livetxt-sdk:local .livetxt/sdk
+export LIVETXT_KEY="$(openssl rand -hex 32)"
+export LIVETXT_TOKEN="$(openssl rand -hex 32)"
+docker run --rm --read-only --tmpfs /tmp -p 127.0.0.1:8080:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN livetxt-sdk:local
 ```
 
-Open [the playground](http://127.0.0.1:8787/). Ask to start an order, add three units, then return to the previous agent. The [six-module shop](examples/shop/) passes a shared cart between two agents. The playground shows tool calls, the active agent and how state was saved.
+Use a new output directory for each build. Send `Authorization: Bearer <LIVETXT_TOKEN>` with every POST. Supply any additional model credentials to the container through its environment. Keep the same signing key when restarting the container.
 
-## Choose a runtime
-
-Run `livetxt deploy worker.py --plan` to see the automatic choice and its reason. Deployment prefers a direct Worker. If the portable checks fail, it tries the SDK on Cloudflare Containers, which can incur additional charges. Pin `--target workers` to forbid a container fallback. Use `--dry-run` to build without publishing. Local development defaults to a direct Worker.
-
-| Target | What runs | Local check |
-| --- | --- | --- |
-| `workers` (default) | Python inside a Cloudflare Worker with a lightweight LiveKit compatibility layer | `livetxt deploy worker.py --dry-run` |
-| `python` | CPython HTTP service | `livetxt dev worker.py --target python` |
-| `docker` | Local Docker container | `livetxt build worker.py --target docker` |
-| `aws` | Lambda ZIP with host-supplied dependencies | `livetxt deploy worker.py --target aws --dry-run` |
-| `aws-image` | Lambda image with the AWS runtime client | `livetxt deploy worker.py --target aws-image --engine sdk --dry-run` |
-| `cloudflare` | Worker routing to Cloudflare Containers | `livetxt deploy worker.py --target cloudflare --engine sdk --dry-run` |
-
-[MCP tools](docs/reference.md#mcp-connections-and-handoffs) can belong to a session, an individual agent or a nested task. For legacy SSE, stdio and session-based MCP, install `uv pip install -e '.[sdk,mcp]'` and run `livetxt dev worker.py --target python --engine sdk`.
-
-If your worker directly launches a Python MCP module and you already host equivalent tools over stateless Streamable HTTP, preview the [explicit service mapping](docs/actions.md#map-a-python-mcp-client-to-an-http-service) with `livetxt deploy worker.py --mcp-http shop.server --plan`. This selects the SDK container and keeps the agent source unchanged.
-
-For agents that read a prepared index or export CSV, see [bundled files and caller-owned output events](docs/reference.md#sdk-data-files-and-output-events).
-
-For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]'` and add `--engine sdk`. The SDK runner starts a fresh interpreter per turn. A direct Worker uses the portable engine. See [state and deployment details](docs/stateless.md) for requirements and tradeoffs.
-
-**Publishing a Worker** with `livetxt deploy worker.py` uses Wrangler's configured Cloudflare account and can replace a Worker with the same name. Review the dry run first. Configure separate `LIVETXT_KEY` and `LIVETXT_TOKEN` secrets before sending traffic. See the [deployment reference](docs/reference.md#build-and-deployment) for provider settings, authentication and supported targets.
-
-## Compatibility and safety
-
-- The HTTP API accepts chat, webhook, SMS and WhatsApp inputs. Your application verifies channel signatures and delivers the replies. Direct Workers also support event streaming. [Signed text sessions](docs/actions.md#bind-text-turns-to-an-authenticated-customer) let your caller bind each turn and its writes to a customer without creating a voice room.
-- The portable runtime switches between snapshots and bounded replay. The SDK engine replays. Tools and setup code can run more than once. Use downstream idempotency keys, serialize updates per conversation and atomically commit state with outbound messages. A cooperating service can [recover an HTTP write](docs/actions.md) or [an MCP mutation](docs/actions.md#signed-mcp-mutations) after a lost response.
-- State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
-- For agents that use LiveKit’s `EndCallTool`, opt into [text-only closure](docs/reference.md#closing-a-text-conversation) with `--end-call close`. The default refuses the voice operation.
-- RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.
-
-**17 of 18 text-capable upstream agents** ran unmodified in [scripted local conversations](docs/verification.md#text-compatibility-score). Nine matched across local Workers and the roomless SDK. Five more ran on the SDK with dependencies or output policies. Three required offline simulation and remain blocked for deployment. GPT-Live Decisions requires live transcript events. Eleven other entrypoints require live media and are rejected at build time. See the [per-agent results](docs/corpus.json) and the [separate OpenAI tool and restart test](docs/verification.md#hosted-inference-on-a-local-worker).
-
-## Verify and contribute
+## Cloudflare dry run
 
 ```sh
-uv pip install -e '.[sdk,test]'
-python tests/verify_stateless.py
+npm ci
+livetxt deploy worker.py
 ```
 
-Add `--containers` to include Docker, the local Lambda runtime test and a Cloudflare Containers dry run. [Real-model tests](docs/live.md#what-was-exercised) run separately. Remote deployment and real messaging delivery have not been verified.
+This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. Packaging follows local Python imports and literal sibling Markdown filenames. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
 
-Found an incompatibility? [Open an issue](https://github.com/Nisarg38/livetxt/issues/new) with a minimal reproducible agent, the command, runtime versions, expected behavior and sanitized output. Remove credentials, signed state, phone numbers and customer data.
+## Optional engines and license
 
-## Moving from 0.x
+The [previous CLI](docs/legacy.md) remains available under `livetxt legacy`. It owns portable Workers, replay, receipts, I/O adapters and Relay. These modules are excluded from the default SDK container.
 
-2.0 replaces `execute_job()` and the earlier HTTP worker with a CLI and the versioned [turn API](docs/reference.md#http-contract). Existing integrations should stay on their current version until their transcripts pass. The [previous source and license](https://github.com/Nisarg38/livetxt/tree/d4f654b34128a550a90c3763e4f6ca5b765a691a) remain available. The [PolyForm Noncommercial License 1.0.0](LICENSE) covers original LiveTxt materials in this revision. Third-party examples retain [their own licenses](NOTICE).
+[PolyForm Noncommercial 1.0.0](LICENSE). Commercial use outside the permitted purposes requires [prior permission](COMMERCIAL-LICENSE.md). LiveTxt is independent of LiveKit.

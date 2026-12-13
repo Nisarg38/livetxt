@@ -1,0 +1,84 @@
+"""ASGI adapter for the synchronous turn library."""
+
+import asyncio
+import hmac
+import json
+import os
+import secrets
+import socket
+
+from .api import Responses, TurnError, encode, run_turn
+
+
+def application(worker, key, token=None):
+    cache = Responses()
+
+    async def app(scope, receive, send):
+        async def respond(status, value):
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": status,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            await send({"type": "http.response.body", "body": encode(value)})
+
+        if scope["type"] != "http":
+            raise ValueError("Only HTTP supported")
+        if scope["path"] == "/health":
+            return await respond(200, {"engine": "livekit-agents"})
+        if scope["path"] != "/v1/run":
+            return await respond(404, {"error": "Unknown route"})
+        if scope["method"] != "POST":
+            return await respond(405, {"error": "POST required"})
+        if token and not hmac.compare_digest(
+            dict(scope["headers"]).get(b"authorization", b""),
+            b"Bearer " + token.encode(),
+        ):
+            return await respond(401, {"error": "Unauthorized"})
+        raw = bytearray()
+        while True:
+            part = await receive()
+            if part["type"] == "http.disconnect":
+                return
+            raw.extend(part["body"])
+            if len(raw) > 2_000_000:
+                return await respond(413, {"error": "Request too large"})
+            if not part.get("more_body"):
+                break
+        try:
+            result = await asyncio.to_thread(
+                run_turn, worker, json.loads(raw), key=key, cache=cache
+            )
+        except (ValueError, RecursionError):
+            return await respond(400, {"error": "Malformed request"})
+        except TurnError as exc:
+            return await respond(exc.status, {"error": str(exc)})
+        await respond(200, result)
+
+    return app
+
+
+def serve(worker, port, local):
+    import uvicorn
+
+    key = os.getenv("LIVETXT_KEY") or (secrets.token_hex(32) if local else "")
+    token = os.getenv("LIVETXT_TOKEN")
+    if len(key) < 32 or key == token or (not token and not local):
+        raise SystemExit("Set separate LIVETXT_KEY (32+ characters) and LIVETXT_TOKEN")
+    host = "127.0.0.1" if local else "0.0.0.0"
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen()
+        server = uvicorn.Server(
+            uvicorn.Config(
+                application(worker, key.encode(), token),
+                lifespan="off",
+                ws="none",
+                access_log=False,
+            )
+        )
+        print(f"LiveKit SDK | http://{host}:{sock.getsockname()[1]}/v1/run", flush=True)
+        server.run(sockets=[sock])

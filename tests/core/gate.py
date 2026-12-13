@@ -1,0 +1,559 @@
+"""Offline comparison of a continuous 1.8.11 session with disposable SDK turns."""
+
+import asyncio
+import dataclasses
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from typing import TypeVar
+
+FILES = [
+    "data_capture_sim/agent.py",
+    "drive_thru/agent.py",
+    "expressive_agent/agent.py",
+    "frontdesk/agent.py",
+    "healthcare/agent.py",
+    "homepage/agent.py",
+    "hotel_receptionist/agent.py",
+    "inference/agent.py",
+    "survey/agent.py",
+    "voice_agents/basic_agent.py",
+    "voice_agents/gpt_live_decisions.py",
+    "voice_agents/llamaindex-rag/chat_engine.py",
+    "voice_agents/llamaindex-rag/query_engine.py",
+    "voice_agents/llamaindex-rag/retrieval.py",
+    "voice_agents/mcp/mcp-agent.py",
+    "voice_agents/otel_trace.py",
+    "warm-transfer/twilio_connector_warm_transfer.py",
+    "warm-transfer/warm_transfer.py",
+]
+assert len(FILES) == 18
+
+
+def tool(fn, **args):
+    return {"name": fn, "args": args}
+
+
+def steps(key):
+    first = ["Welcome", "One"]
+    second = ["Two"]
+    if key.endswith("basic_agent.py"):
+        first = [
+            "Welcome",
+            tool("lookup_weather", location="London", latitude="51", longitude="0"),
+            "Sunny",
+        ]
+        second = [tool("lookup_weather", location="Bad"), "Missing coordinates"]
+    if key.startswith("drive_thru"):
+        first = [tool("order_regular_item", item_id="fries", size="M"), "Added"]
+        second = [tool("list_order_items"), "Cart"]
+    if key.startswith("frontdesk"):
+        first = ["Welcome", tool("get_current_time"), "Today"]
+    if key.startswith("hotel_"):
+        first = [
+            "Welcome",
+            "[]",
+            tool("lookup_policy", topic="cancellation"),
+            "Policy",
+            "[]",
+        ]
+        second = ["Follow up", "[]"]
+    if key.startswith("data_capture"):
+        first = ["Hello", tool("collect_name"), "Name?"]
+        second = [
+            tool("update_name", first_name="Ada", last_name="Example"),
+            "Correct?",
+        ]
+    if key.startswith("survey"):
+        second = [tool("record_intro", name="Ada", intro_notes="Engineer"), "Email?"]
+    if key.startswith("healthcare"):
+        first = ["Welcome", tool("retrieve_available_doctors"), "Doctors"]
+    if "/mcp/" in key:
+        first = ["Hello", tool("get_weather", location="Paris"), "Sunny"]
+    if "llamaindex" in key:
+        first = (
+            [tool("query_info", query="LiveKit"), "Context"]
+            if "query_engine" in key
+            else []
+        )
+        if "chat_engine" in key:
+            second = []
+        if "retrieval" in key:
+            first = ["Context"]
+    if key == "state_tracking.py":
+        return [
+            ["hello", ["Welcome", tool("adjust_rapport", delta=12), "Greetings"]],
+            ["start over", [tool("return_to_main"), "Again"]],
+            ["continue", ["OK"]],
+        ]
+    if key.startswith("warm-transfer"):
+        first = ["Hello", tool("transfer_to_human"), "Follow up"]
+    return [["hello", first], ["again", second]]
+
+
+def script():
+    from livekit.agents import llm
+
+    class Model(llm.LLM):
+        frames = []
+        missing = False
+
+        def chat(self, *, chat_ctx, tools=None, **kw):
+            return Stream(
+                self,
+                chat_ctx=chat_ctx,
+                tools=tools or [],
+                conn_options=kw["conn_options"],
+            )
+
+    class Stream(llm.LLMStream):
+        async def _run(self):
+            if not self._llm.frames:
+                self._llm.missing = True
+                return
+            f = self._llm.frames.pop(0)
+            delta = (
+                llm.ChoiceDelta(content=f)
+                if isinstance(f, str)
+                else llm.ChoiceDelta(
+                    tool_calls=[
+                        llm.FunctionToolCall(
+                            name=f["name"],
+                            arguments=json.dumps(f["args"]),
+                            call_id=os.urandom(8).hex(),
+                        )
+                    ]
+                )
+            )
+            self._event_ch.send_nowait(llm.ChatChunk(id="answer", delta=delta))
+
+    return Model()
+
+
+async def reference(file, seq, model):
+    # Independent entrypoint harness, continuous session and SDK history.
+    import runpy
+
+    from livekit import agents, plugins
+    from pydantic import TypeAdapter
+
+    sessions = []
+    registered = []
+
+    class Roomless(agents.AgentSession[TypeVar("T")]):
+        async def _update_activity(self, agent, **kw):
+            agent._tts = agent._stt = agent._vad = agents.NOT_GIVEN
+            return await super()._update_activity(agent, **kw)
+
+        def __init__(self, **kw):
+            for k in (
+                "tts",
+                "stt",
+                "vad",
+                "turn_handling",
+                "stt_context_options",
+                "expressive",
+                "turn_detection",
+            ):
+                kw.pop(k, None)
+            kw["llm"] = model
+            super().__init__(**kw)
+            sessions.append(self)
+
+        async def start(self, agent, **kw):
+            await (await super().start(agent=agent, record=False, capture_run=True))
+
+    agents.AgentSession = Roomless
+    agents.cli.run_app = lambda s: registered.append(s)
+    agents.inference.LLM = lambda *a, **kw: model
+
+    async def noop(*a, **kw):
+        pass
+
+    agents.BackgroundAudioPlayer = lambda **kw: NS(start=noop)
+    plugins.deepgram = NS(STT=lambda **kw: None)
+    plugins.silero = NS(VAD=NS(load=lambda: None))
+    agents.get_job_context = agents.job.get_job_context = lambda required=True: (
+        ctx if required else None
+    )
+    plugins.ai_coustics = NS(
+        audio_enhancement=lambda **kw: None, EnhancerModel=NS(QUAIL_VF_S="")
+    )
+    plugins.noise_cancellation = NS(BVCTelephony=lambda: None)
+    runpy.run_path(str(file), run_name="__main__")
+    (server,) = registered
+    entry = getattr(server, "_entrypoint_fnc", None) or server.entrypoint_fnc
+    ctx = NS(
+        log_context_fields={},
+        room=NS(
+            name="test",
+            local_participant=NS(
+                set_attributes=noop, register_rpc_method=lambda *a: lambda f: f
+            ),
+            remote_participants={},
+            on=lambda *a: lambda f: f,
+        ),
+        job=NS(metadata="{}"),
+        connect=noop,
+        proc=NS(userdata={}),
+        simulation_context=lambda: None,
+        add_shutdown_callback=lambda f: None,
+    )
+    prewarm = getattr(server, "prewarm_fnc", None) or getattr(server, "setup_fnc", None)
+    if prewarm:
+        prewarm(ctx.proc)
+    result = []
+    seen = set()
+    for i, (text, frames) in enumerate(seq):
+        model.frames = frames.copy()
+        if i == 0:
+            await entry(ctx)
+            (session,) = sessions
+        await session.run(user_input=text)
+        items = [x for x in session.history.items if x.id not in seen]
+        seen.update(x.id for x in items)
+        data = session._userdata
+
+        def project(v):
+            if dataclasses.is_dataclass(v):
+                return {
+                    f.name: project(getattr(v, f.name))
+                    for f in dataclasses.fields(v)
+                    if not callable(getattr(v, f.name))
+                }
+            return TypeAdapter(type(v)).dump_python(v, mode="json")
+
+        row = dict(
+            agent=type(session.current_agent).__qualname__,
+            userdata=project(data),
+            history=history(session.current_agent.chat_ctx.to_dict()),
+            events=[],
+        )
+        for x in items:
+            if x.type == "message":
+                row["events"].append(["message", x.role, x.text_content])
+            if x.type == "function_call":
+                row["events"].append(["call", x.name, json.loads(x.arguments)])
+            if x.type == "function_call_output":
+                row["events"].append(["output", x.name, x.output, x.is_error])
+            if x.type == "agent_handoff":
+                row["events"].append(["handoff", x.new_agent_id])
+        assert not model.frames and not model.missing, (
+            "frames",
+            model.frames,
+            model.missing,
+        )
+        result.append(row)
+    return result
+
+
+def history(ctx):
+    return [
+        {
+            k: x[k]
+            for k in (
+                "type",
+                "role",
+                "content",
+                "name",
+                "arguments",
+                "output",
+                "is_error",
+            )
+            if k in x
+        }
+        for x in ctx["items"]
+        if x["type"] != "agent_config_update"
+    ]
+
+
+def extract(result):
+    out = []
+    for e in result["events"]:
+        if e["type"] == "message":
+            out.append(["message", e["role"], e["text"]])
+        if e["type"] == "tool_call":
+            out.append(["call", e["name"], json.loads(e["arguments"])])
+        if e["type"] == "tool_output":
+            out.append(["output", e["name"], e["output"], e["error"]])
+        if e["type"] == "handoff":
+            out.append(["handoff", e["agent"]])
+    mem = result["state"]["memory"]
+    assert result["messages"] == [
+        e[2] for e in out if e[:2] == ["message", "assistant"]
+    ]
+    return dict(
+        agent=mem["agent"].split(":")[-1],
+        history=history(mem["chat_ctx"]),
+        userdata=mem["userdata"],
+        events=out,
+    )
+
+
+def isolated(file, mode, payload):
+    p = subprocess.run(
+        [sys.executable, __file__, mode, str(file)],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        timeout=35,
+        cwd=file.parent,
+    )
+    if os.getenv("GATE_DEBUG"):
+        print(p.stderr[-2500:], flush=True)
+    if p.returncode or "\nGATE " not in p.stdout:
+        raise ValueError(p.stderr.strip()[-480:])
+    return json.loads(p.stdout.split("\nGATE ")[-1])
+
+
+def exercise(file, key):
+    from livetxt.core.api import run
+    from livetxt.core.cli import preflight
+
+    preflight(file)
+    import secrets
+
+    before = file.read_bytes()
+    secret = secrets.token_bytes(32)
+    seq = steps(key)
+
+    def cold(req):
+        def invoke(worker, request, prior):
+            return isolated(file, "cold", [request, prior, seq[int(request["id"])][1]])
+
+        code, body = run(file, secret, req, invoke)
+        assert code == 200, body
+        assert run(file, secret, dict(req, state=body["state"]), None) == (code, body)
+        assert (
+            run(file, secret, dict(req, state=body["state"], input="changed"), None)[0]
+            == 409
+        )
+        return body
+
+    if key.endswith("/basic_agent.py"):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def concurrent(user):
+            script = [[f"{user} {text}", frames] for text, frames in seq]
+            prior = None
+            actual = []
+            for i, (text, _) in enumerate(script):
+                request = dict(input=text, id=str(i), conversation=user, state=prior)
+                response = cold(request)
+                actual.append(extract(response))
+                prior = response["state"]
+                assert (
+                    run(
+                        file,
+                        secret,
+                        dict(request, conversation="other", state=prior),
+                        None,
+                    )[0]
+                    == 409
+                )
+            assert actual == isolated(file, "reference", script), (
+                "divergence in concurrent user"
+            )
+
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(concurrent, ["Alice", "Bob"]))
+        print("Concurrent SDK comparison passed", flush=True)
+    rows = []
+    state = None
+    for i, (text, frames) in enumerate(seq):
+        body = cold(dict(input=text, id=str(i), conversation="test", state=state))
+        state = body["state"]
+        rows.append(extract(body))
+    for (text, frames), row in zip(seq, rows):
+        tools = [f["name"] for f in frames if isinstance(f, dict)]
+        assert [e[1] for e in row["events"] if e[0] == "call"] == tools, row["events"]
+        if tools:
+            outputs = [e for e in row["events"] if e[0] == "output"]
+            assert len(outputs) == len(tools) and all(
+                e[3] == (text == "again" and "basic_agent" in key) for e in outputs
+            ), outputs
+    if "/mcp/" in key:
+        assert any(e[0] == "output" and "70°F" in e[2] for e in rows[0]["events"]), (
+            rows[0]["events"]
+        )
+    expected = isolated(file, "reference", seq)
+    assert before == file.read_bytes()
+    if key.startswith("drive_thru"):
+        for group in (rows, expected):
+            (uid,) = group[0]["userdata"]["order"]["items"]
+            normalized = json.loads(json.dumps(group).replace(uid, "<order>"))
+            group[:] = normalized
+    if rows != expected:
+        for i, (a, b) in enumerate(zip(rows, expected, strict=True)):
+            for k in a:
+                if a[k] != b[k]:
+                    raise AssertionError(
+                        f"divergence {i} {k} {str(a[k])[:220]} != {str(b[k])[:220]}"
+                    )
+    assert all(
+        any(e[:2] == ["message", "assistant"] and e[2] for e in r["events"])
+        for r in rows
+    ), "empty answer"
+    if key == "state_tracking.py":
+        assert (
+            any(e[0] == "handoff" for e in rows[1]["events"])
+            and rows[-1]["userdata"]["rapport"] == 12
+        )
+    return rows
+
+
+def gate(archive, select):
+    assert (
+        hashlib.sha256(archive.read_bytes()).hexdigest()
+        == "558a416d9eedbf2dc108882fac79c8314c89aececc517f6ea721b7b418b9159b"
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        with tarfile.open(archive) as src:
+            for m in src:
+                bits = Path(m.name).parts
+                if m.isfile() and bits[1:2] == ("examples",) and ".." not in bits:
+                    file = base.joinpath(*bits[2:])
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(src.extractfile(m).read())
+        extra = os.getenv("LIVETXT_STATE_EXAMPLE")
+        original = {
+            f: hashlib.sha256(f.read_bytes()).digest() for f in base.rglob("*.py")
+        }
+        passed = []
+        required = [
+            k
+            for k in FILES + (["state_tracking.py"] if extra else [])
+            if not select or any(t in k for t in select)
+        ]
+        if not required:
+            raise SystemExit("No matching upstream examples")
+        for key in required:
+            file = base / key
+            if key == "state_tracking.py":
+                file.write_bytes(Path(extra).read_bytes())
+                assert (
+                    hashlib.sha256(file.read_bytes()).hexdigest()
+                    == "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602"
+                )
+            server = None
+            try:
+                if "/mcp/" in key:
+                    import selectors
+                    import time
+
+                    server = subprocess.Popen(
+                        [sys.executable, "-u", str(file.parent / "server.py")],
+                        stderr=subprocess.PIPE,
+                        env={
+                            **os.environ,
+                            "PYTHONPATH": os.getenv("MCP_SERVER_LIB", ""),
+                        },
+                    )
+                    timeout = time.monotonic() + 15
+                    with selectors.DefaultSelector() as ready:
+                        ready.register(server.stderr, selectors.EVENT_READ)
+                        data = b""
+                        while b"Uvicorn running" not in data:
+                            if server.poll() is not None or not ready.select(
+                                max(0, timeout - time.monotonic())
+                            ):
+                                raise RuntimeError(data[-160:])
+                            data += os.read(server.stderr.fileno(), 4096)
+                rows = exercise(file, key)
+                passed.append(key)
+                print(key, "pass", len(rows), flush=True)
+            except Exception as exc:
+                print(
+                    key,
+                    "divergence" if "divergence" in str(exc) else "blocked",
+                    type(exc).__name__,
+                    str(exc).replace("\n", " ")[-350:],
+                    flush=True,
+                )
+            finally:
+                if server is not None:
+                    server.terminate()
+                    server.wait(timeout=10)
+        assert all(
+            hashlib.sha256(f.read_bytes()).digest() == h for f, h in original.items()
+        )
+        print(
+            "Verified source files",
+            len(original),
+            "matched",
+            len(set(passed) & set(FILES)),
+            "of",
+            len(set(required) & set(FILES)),
+        )
+        if passed != required:
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Gate requires assertions")
+    if sys.argv[1] not in ("cold", "reference"):
+        gate(Path(sys.argv[1]), sys.argv[2:])
+    else:
+
+        def guard(event, args):
+            if event == "socket.connect" and args[1][0] not in ("127.0.0.1", "::1"):
+                raise PermissionError("nonlocal IO")
+            if event == "socket.getaddrinfo" and args[0] not in (
+                "localhost",
+                "127.0.0.1",
+                "::1",
+                b"localhost",
+                b"::1",
+                b"127.0.0.1",
+            ):
+                raise PermissionError("nonlocal name")
+
+        sys.addaudithook(guard)
+        os.environ.update(
+            LIVEKIT_API_KEY="local",
+            LIVEKIT_API_SECRET="local",
+            OPENAI_API_KEY="local",
+            PYTHON_DOTENV_DISABLED="1",
+        )
+        file = Path(sys.argv[2])
+        sys.path.insert(0, str(file.parent))
+        payload = json.load(sys.stdin)
+        model = script()
+        from livekit import agents
+        from livekit.plugins import openai
+
+        agents.inference.LLM = lambda *a, **kw: model
+        openai.LLM = lambda *a, **kw: model
+        agents.inference.llm_from_model_string = lambda *a, **kw: model
+        if "llamaindex-rag" in str(file):
+            os.environ["IS_TESTING"] = "1"
+            from llama_index.core import Settings
+            from llama_index.core.embeddings import MockEmbedding
+            from llama_index.core.llms import MockLLM
+
+            Settings.embed_model = MockEmbedding(embed_dim=16)
+            Settings.llm = MockLLM(max_tokens=12)
+            Settings.tokenizer = lambda s: s.split()
+        if sys.argv[1] == "cold":
+            from livetxt.core.runner import execute
+
+            req, prior, model.frames = payload
+            coro = execute(file, req, prior)
+        else:
+            coro = reference(file, payload, model)
+        result = asyncio.run(asyncio.wait_for(coro, 15))
+        assert not model.frames and not model.missing, (
+            "frames",
+            model.frames,
+            model.missing,
+        )
+        print("\nGATE " + json.dumps(result), flush=True)
+        os._exit(0)

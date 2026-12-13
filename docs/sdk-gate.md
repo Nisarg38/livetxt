@@ -1,0 +1,74 @@
+# SDK release evidence
+
+**Gate open.** On 13 December 2026, both SDKs matched on 8 of 18 upstream examples (44%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
+
+The fixture is the same [LiveKit Agents examples archive](https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a) for both SDKs. The list is frozen in [gate.py](../tests/core/gate.py) and includes all 18 text candidates from the 29 entrypoints. Eleven media-only entrypoints were excluded before testing. A later discovery of a realtime or telephony dependency stays in the denominator. The current SDK was resolved from [PyPI](https://pypi.org/project/livekit-agents/1.9.2/).
+
+| Unmodified example | 1.8.11 | 1.9.2 |
+| --- | --- | --- |
+| data_capture_sim | Timeout | Timeout |
+| drive_thru | Background audio refused | Background audio refused |
+| expressive_agent | Pass | Pass |
+| frontdesk | FakeCalendar userdata | FakeCalendar userdata |
+| healthcare | FakeDatabase userdata | FakeDatabase userdata |
+| homepage | Pass | Pass |
+| hotel_receptionist | HotelDB userdata | HotelDB userdata |
+| inference | Pass | Pass |
+| survey | Suspended AgentTask | Suspended AgentTask |
+| voice_agents/basic_agent | Pass | Pass |
+| voice_agents/gpt_live_decisions | Realtime refused | Realtime refused |
+| voice_agents/llamaindex-rag/chat_engine | Pass | Pass |
+| voice_agents/llamaindex-rag/query_engine | Pass | Pass |
+| voice_agents/llamaindex-rag/retrieval | Pass | Pass |
+| voice_agents/mcp/mcp-agent | Pass | Pass |
+| voice_agents/otel_trace | Realtime refused | Realtime refused |
+| warm-transfer/twilio_connector_warm_transfer | Phone transfer unavailable | Phone transfer unavailable |
+| warm-transfer/warm_transfer | Phone transfer unavailable | Phone transfer unavailable |
+| **Matched** | **8/18** | **8/18** |
+| Additional state_tracking example | Pass | Pass |
+
+The harness verifies archive SHA-256 before extraction and rechecks all 83 Python files afterward. A fresh interpreter handles each candidate turn. An independent host runs one continuous SDK session per comparison. We compare ordered messages, tool calls and parsed arguments, outputs and error flags, handoffs, active class, projected userdata, and text history. Generated IDs, timestamps, SDK config updates and metrics are excluded. We also check same-ID responses with returned state, changed retries and cross-user state rejection. Two concurrent basic-agent conversations have separate continuous references. HTTP tests separately exercise simultaneous same-ID submissions, a restarted ASGI server, a cross-class handoff and tool errors.
+
+A pass is scoped to this scripted path. It does not cover every branch, the exact prompt on the inference wire, live speech or provider quality. Blocked candidates can fail before the reference is invoked. The RAG cases use local test embeddings and test inference. MCP runs the example's local SSE server with MCP 1.x alongside the SDK's MCP 2.x client. The 1.9.2 RAG/MCP subset was rerun with missing test dependencies installed. Both warm-transfer scripts originally returned failed tool outputs. Direct transfer constructors now fail preflight.
+
+## Reproduce
+
+Use a separate Python 3.12 virtual environment for each VERSION. Supply the pinned archive and the example file from the README. Keep external network access disabled during testing. The unmodified MCP server binds a local test port.
+
+```sh
+VERSION=1.8.11  # repeat with 1.9.2
+python -m pip install -e '.[corpus]' "livekit-agents[mcp]==$VERSION" "livekit-plugins-openai==$VERSION" 'mcp==2.3.0' uvicorn packaging httpx pytest jsonschema
+python -m pip install --target .livetxt/mcp-server 'mcp==1.30.0' uvicorn
+export MCP_SERVER_LIB="$PWD/.livetxt/mcp-server"
+export LIVETXT_STATE_EXAMPLE="$PWD/state_tracking.py"
+python -m pytest -q tests/core
+python tests/core/gate.py agents-1.8.11.tar.gz
+```
+
+The gate exits nonzero if any selected example fails. Append path substrings to select a subset. The source hash for the supplemental example is checked separately.
+
+## Container measurement
+
+Measured locally on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+
+| Metric | Result |
+| --- | ---: |
+| Docker launch to healthy, local image | 1,032 ms |
+| Server process launch to healthy | 567 ms |
+| First turn after health | 2,374 ms |
+| Warm p50, turns 2–20 | 2,327 ms |
+| Warm p95, turns 2–20 | 2,413 ms |
+| Peak sampled aggregate RSS | 567,272 KiB |
+
+RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
+
+```text
+2230 2956 3814 4670 5523 6380 7236 8093 8948 9808
+10666 11525 12384 13243 14099 14958 15814 16672 17529 18386
+```
+
+Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
+
+## Size
+
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 393 lines, SDK compatibility 266, ASGI 84, CLI and Cloudflare packaging 243. Total 986 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

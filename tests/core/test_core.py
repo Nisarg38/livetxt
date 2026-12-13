@@ -1,0 +1,204 @@
+"""Black-box release tests using the actual CLI, processes and SDK, offline."""
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+
+from livetxt.core.cli import package, preflight
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKER = ROOT / "worker.py"
+
+
+@contextmanager
+def server(worker):
+    cmd = [sys.executable, "-m", "livetxt.cli", "dev", str(worker), "--port", "0"]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "LIVETXT_TOKEN",
+            "LIVEKIT_API_KEY",
+            "LIVEKIT_API_SECRET",
+            "OPENAI_API_KEY",
+        )
+    }
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=env, text=True)
+    try:
+        line = proc.stdout.readline()
+        assert line.startswith("LiveKit SDK | http://127.0.0.1:"), line
+        url = line.strip().split(" | ")[1]
+
+        def send(request, status=200):
+            response = httpx.post(url, json=request, trust_env=False, timeout=100)
+            assert response.status_code == status, response.text[:500]
+            result = response.json()
+            if status != 200:
+                assert "state" not in result
+            return result
+
+        yield send
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_cli_cold_restart_concurrency_handoff(monkeypatch):
+    monkeypatch.setenv("LIVETXT_KEY", secrets.token_hex(32))
+    original = WORKER.read_bytes()
+    alice = dict(conversation="Alice", id="one", input="add 2")
+    bob = dict(alice, conversation="Bob", input="add 8")
+    with server(WORKER) as send, ThreadPoolExecutor(3) as pool:
+        a, b, duplicate = pool.map(send, [alice, bob, alice])
+        assert a == duplicate
+        assert a["messages"] == ["Welcome to the shop", "Result 2"]
+        assert b["messages"] == ["Welcome to the shop", "Result 8"]
+        send(dict(alice, input="add 3"), 409)
+    with server(WORKER) as send:
+        assert send(dict(alice, state=a["state"])) == a
+        send(dict(bob, state=a["state"]), 409)
+        tampered = json.loads(json.dumps(a["state"]))
+        tampered["memory"]["userdata"]["count"] = 999
+        send(dict(alice, state=tampered), 409)
+        failure = send(dict(alice, id="failed", input="fail", state=a["state"]), 500)
+        assert failure["error"] == "Agent failed"
+        error = send(dict(alice, id="two", input="add -1", state=a["state"]))
+        assert error["messages"] == ["Result Negative amount"]
+        assert any(e.get("error") for e in error["events"])
+        handoff = send(dict(alice, id="three", input="account", state=error["state"]))
+        assert handoff["messages"] == ["Specialist joined"]
+        assert any(
+            e["type"] == "handoff" and e["agent"] == "specialist"
+            for e in handoff["events"]
+        )
+    with server(WORKER) as send:
+        last = send(dict(alice, id="four", input="check", state=handoff["state"]))
+        assert last["messages"] == ["Account for Alice"]
+        assert last["state"]["memory"]["userdata"]["count"] == 2
+        assert last["state"]["memory"]["agent"].endswith(":Specialist")
+    assert original == WORKER.read_bytes()
+
+
+def test_request_id_and_process_boundary(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIVETXT_KEY", secrets.token_hex(32))
+    file = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    file.write_text(
+        source.replace(
+            "return ctx.userdata.count",
+            '''import os, livetxt
+        assert "LIVETXT_KEY" not in os.environ
+        assert "livetxt.runtime" not in __import__("sys").modules
+        return f"{livetxt.request_id()}/{os.getpid()}"''',
+        ).replace("-> int:", "-> str:")
+    )
+    with server(file) as send:
+        first = send(dict(conversation="a", id="r1", input="hi"))
+        second = send(
+            dict(conversation="a", id="r2", input="again", state=first["state"])
+        )
+    x, y = [
+        next(e["output"] for e in row["events"] if e["type"] == "tool_output")
+        for row in (first, second)
+    ]
+    assert (
+        x.startswith("r1/")
+        and y.startswith("r2/")
+        and x.split("/")[1] != y.split("/")[1]
+    )
+
+
+def test_build_boundary(tmp_path):
+    worker = tmp_path / "appsrc/agent.py"
+    worker.parent.mkdir()
+    worker.write_text("from pkg import Router\n")
+    (worker.parent / "pkg.py").write_text("class Router: pass")
+    (worker.parent / ".env").write_text("SECRET=no")
+    root = tmp_path / "bundle"
+    root.mkdir()
+    package(worker, root)
+    assert (root / "app/pkg.py").exists() and not (root / "app/.env").exists()
+    assert sorted(p.name for p in (root / "livetxt/core").iterdir()) == [
+        "__init__.py",
+        "api.py",
+        "compat.py",
+        "http.py",
+        "policy.py",
+        "runner.py",
+        "state.py",
+    ]
+    assert "livekit-agents==1.8.11" in (root / "requirements.txt").read_text()
+    assert (
+        json.loads((root / "wrangler.jsonc").read_text())["containers"][0]["class_name"]
+        == "LiveTxt"
+    )
+    worker.write_text("model = openai.realtime.RealtimeModel()")
+    with pytest.raises(ValueError, match="Realtime"):
+        preflight(worker)
+
+
+@pytest.mark.parametrize(
+    "source,reason",
+    [
+        ("rtc.AudioStream(stream)", "audio"),
+        ("ctx.api.sip.transfer_sip_participant(request)", "SIP"),
+        ("session.start(agent=a,record=True)", "Recording"),
+        ("WarmTransferTask(sip_call_to='')", "SIP"),
+        ("RealtimeModel()", "Realtime"),
+    ],
+)
+def test_media_refusal(tmp_path, source, reason):
+    from livetxt.core import run_turn, TurnError
+
+    path = tmp_path / "worker.py"
+    path.write_text(source)
+    with pytest.raises(TurnError, match=reason) as err:
+        run_turn(
+            path,
+            dict(conversation="Demo", id="1", input="hi"),
+            key=secrets.token_bytes(32),
+        )
+    assert err.value.status == 422
+
+
+def test_v1_schema_and_state_version():
+    import jsonschema
+    from livetxt.core import run_turn, TurnError
+
+    schema = json.loads((ROOT / "docs/v1-run.schema.json").read_bytes())
+    key = secrets.token_bytes(32)
+    req = dict(conversation="Demo", id="1", input="add 3")
+    result = run_turn(WORKER, req, key=key)
+    retry = dict(req, state=result["state"])
+    assert result["state"]["version"] == 1
+    for payload in (req, result, retry, {"error": "test"}):
+        jsonschema.validate(payload, schema)
+    assert result == run_turn(WORKER, retry, key=key)
+    retry["state"]["version"] = 2
+    with pytest.raises(TurnError, match="version") as err:
+        run_turn(WORKER, retry, key=key)
+    assert err.value.status == 409
+
+
+def test_optional_dataclass_roundtrip():
+    from dataclasses import dataclass, field
+    from livetxt.core.state import userdata
+
+    @dataclass
+    class Child:
+        n: int = 1
+
+    @dataclass
+    class Parent:
+        child: Child | None = field(default_factory=Child)
+
+    assert userdata(Parent(), userdata(Parent(None))).child is None

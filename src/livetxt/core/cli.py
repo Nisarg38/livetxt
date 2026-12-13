@@ -1,0 +1,220 @@
+import argparse
+import ast
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .http import serve
+from .policy import preflight
+
+
+def package(worker, root):
+    # Use a fresh allowlisted context so project secrets and old builds stay out.
+    package = Path(__file__).parent
+    app = root / "app"
+    app.mkdir()
+    pending = [worker]
+    copied = set()
+    while pending:
+        file = pending.pop()
+        if file in copied:
+            continue
+        copied.add(file)
+        rel = file.relative_to(worker.parent)
+        if any(
+            p.startswith(".") or p in ("node_modules", "venv", "__pycache__")
+            for p in rel.parts
+        ):
+            continue
+        if file.suffix not in (".py", ".md") or not file.is_file():
+            continue
+        if file.resolve() != file:
+            raise ValueError(f"Unsupported symlink {rel}")
+        if file.suffix == ".py":
+            for node in ast.walk(ast.parse(file.read_bytes())):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif (
+                    isinstance(node, ast.ImportFrom) and node.module and not node.level
+                ):
+                    names = [node.module]
+                for name in names:
+                    base = worker.parent / name.split(".")[0]
+                    if base.is_dir() and base not in copied:
+                        copied.add(base)
+                        pending.extend(base.rglob("*.py"))
+                    elif base.with_suffix(".py").is_file():
+                        pending.append(base.with_suffix(".py"))
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value.endswith(".md")
+                    and Path(node.value).name == node.value
+                ):
+                    pending.append(file.parent / node.value)
+        (app / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, app / rel)
+    (root / "livetxt/core").mkdir(parents=True)
+    for file in [
+        package.parent / "__init__.py",
+        package / "__init__.py",
+        package / "runner.py",
+        package / "state.py",
+        package / "compat.py",
+        package / "api.py",
+        package / "policy.py",
+        package / "http.py",
+    ]:
+        shutil.copyfile(file, root / file.relative_to(package.parent.parent))
+    deps = worker.parent / "requirements.txt"
+    (root / "requirements.txt").write_text(
+        "livekit-agents==1.8.11\npython-dotenv\nuvicorn>=0.30\n"
+        + (deps.read_text() if deps.exists() else "")
+    )
+    (root / "Dockerfile").write_text(
+        """FROM python:3.12-slim-trixie
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11
+ENV PYTHONPATH=/opt
+WORKDIR /opt
+COPY requirements.txt .
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt && pip check
+COPY --chown=65534:65534 livetxt livetxt
+COPY --chown=65534:65534 app app
+USER 65534:65534
+EXPOSE 8080
+"""
+        + "CMD "
+        + json.dumps(
+            [
+                "python",
+                "-c",
+                "from livetxt.core.http import serve; serve("
+                + repr("app/" + worker.name)
+                + ",8080,False)",
+            ]
+        )
+        + "\n"
+    )
+    (root / "edge.js").write_text(EDGE)
+    config = dict(
+        name="livetxt",
+        main="edge.js",
+        compatibility_date="2026-06-01",
+        containers=[
+            dict(
+                class_name="LiveTxt",
+                scheduling_policy="durable_object",
+                images={"base": {"dockerfile": "./Dockerfile"}},
+            )
+        ],
+        durable_objects=dict(bindings=[dict(name="RUNTIME", class_name="LiveTxt")]),
+        migrations=[dict(tag="v1", new_sqlite_classes=["LiveTxt"])],
+    )
+    (root / "wrangler.jsonc").write_text(json.dumps(config))
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run an unchanged LiveKit worker as a roomless text API"
+    )
+    parser.add_argument("command", choices=["dev", "deploy", "package"])
+    parser.add_argument("worker", type=Path)
+    parser.add_argument("--out", type=Path, default=Path(".livetxt/sdk"))
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Always enabled for deploy"
+    )
+    args = parser.parse_args()
+    worker = args.worker.resolve()
+    if not worker.is_file():
+        parser.error("Worker file not found")
+    try:
+        preflight(worker)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.command == "dev":
+        return serve(worker, args.port, True)
+    if args.command == "package":
+        if args.out.exists():
+            parser.error("Select a new --out directory")
+        args.out.mkdir(parents=True)
+        package(worker, args.out)
+        print(f"Container context in {args.out}")
+        return
+    wrangler = shutil.which("wrangler") or next(
+        (
+            str(p / "node_modules/.bin/wrangler")
+            for p in (Path.cwd(), *Path(__file__).parents)
+            if (p / "node_modules/.bin/wrangler").exists()
+        ),
+        None,
+    )
+    if not wrangler:
+        parser.error("Install Wrangler 4.173.1 locally to check the Cloudflare bundle")
+    with tempfile.TemporaryDirectory() as tmp:
+        package(worker, Path(tmp))
+        print(
+            "SDK container plan + Wrangler edge dry run. No image build or upload.",
+            flush=True,
+        )
+        subprocess.run(
+            [wrangler, "deploy", "--dry-run", "--containers-rollout", "none"],
+            cwd=tmp,
+            check=True,
+            env={**os.environ, "WRANGLER_SEND_METRICS": "false"},
+        )
+
+
+EDGE = """
+import { DurableObject } from 'cloudflare:workers';
+const keys = ["LIVETXT_KEY","LIVETXT_TOKEN","OPENAI_API_KEY","LIVEKIT_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"];
+export class LiveTxt extends DurableObject {
+  async fetch(request) {
+    const container = this.ctx.container;
+    if (!container.running) {
+      const env = Object.fromEntries(keys.filter(k => typeof this.env[k] === "string").map(k => [k,this.env[k]]));
+      container.start({image:container.images.base, instance:"standard-1", enableInternet:true, env});
+    }
+    container.setInactivityTimeout(120000);
+    const port = container.getTcpPort(8080);
+    // Probe safe GETs only. Never retry a turn after forwarding it.
+    const deadline = Date.now() + 30000;
+    for (let backoff = 50; Date.now() < deadline; backoff = Math.min(1000,backoff*2)) {
+      let ready = false;
+      try {
+        const health = await port.fetch("http://container/health",{signal:AbortSignal.timeout(2000)});
+        ready = health.ok;
+        await health.body?.cancel();
+      } catch {}
+      if (ready) {
+        const url = new URL(request.url);
+        return port.fetch(new Request("http://container"+url.pathname+url.search,request));
+      }
+      if (!container.running) break;
+      await scheduler.wait(backoff);
+    }
+    return new Response("Container unavailable",{status:503});
+  }
+}
+export default {
+  async fetch(request,env) {
+    const path = new URL(request.url).pathname;
+    if (path === "/health") return Response.json({runtime:"cloudflare-edge"});
+    if (!["/v1/run"].includes(path)) return new Response("Not found",{status:404});
+    if (request.method !== "POST") return new Response("POST required",{status:405});
+    if (!env.LIVETXT_TOKEN || !env.LIVETXT_KEY) return new Response("Missing bindings",{status:503});
+    const encode = new TextEncoder();
+    const actual = encode.encode(request.headers.get("Authorization") || "");
+    const expected = encode.encode("Bearer " + env.LIVETXT_TOKEN);
+    if (actual.length !== expected.length || !crypto.subtle.timingSafeEqual(actual,expected)) return new Response("Unauthorized",{status:401});
+    const instance=env.RUNTIME.getByName("sdk");
+    return instance.fetch(request);
+  }
+};
+"""

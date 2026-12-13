@@ -1,0 +1,266 @@
+"""All SDK host adaptations. This module is loaded only in a disposable child."""
+
+import asyncio
+import importlib
+import inspect
+import json
+import os
+import sys
+import warnings
+from types import ModuleType
+from types import SimpleNamespace as NS
+from typing import TypeVar
+
+from livekit import agents
+from livekit.agents import llm
+
+from .state import Unsupported, data_of, name, userdata
+
+
+async def noop(*args, **kwargs):
+    pass
+
+
+async def restore(initial, data, state):
+    saved = state["userdata"]
+    if saved is not None:
+        if data is None:
+            raise Unsupported("Missing userdata initializer")
+        data = userdata(data, saved)
+    agent = initial
+    if name(agent) != state["agent"]:
+        module, symbol = state["agent"].split(":")
+        cls = vars(importlib.import_module(module)).get(symbol)
+        if not inspect.isclass(cls) or not issubclass(cls, agents.Agent):
+            raise Unsupported("Handoff needs an importable Agent class")
+        values = saved if isinstance(saved, dict) else {}
+        kwargs = {}
+        for param in inspect.signature(cls).parameters.values():
+            if param.name == "userdata":
+                kwargs[param.name] = data
+            elif param.default is param.empty and param.kind in (
+                param.KEYWORD_ONLY,
+                param.POSITIONAL_OR_KEYWORD,
+            ):
+                if param.name not in values:
+                    raise Unsupported(
+                        f"Cannot restore agent argument {param.name} from userdata"
+                    )
+                kwargs[param.name] = (
+                    data[param.name]
+                    if isinstance(data, dict)
+                    else getattr(data, param.name)
+                )
+        agent = cls(**kwargs)
+    await agent.update_chat_ctx(
+        llm.ChatContext.from_dict(state["chat_ctx"]),
+        exclude_invalid_function_calls=False,
+    )
+    instructions = state["instructions"]
+    await agent.update_instructions(
+        llm.chat_context.Instructions(**instructions)
+        if isinstance(instructions, dict)
+        else instructions
+    )
+    return agent, data
+
+
+class RequireModel(llm.LLM):
+    """A custom llm_node may implement every reply without calling a model."""
+
+    def chat(self, **kwargs):
+        raise Unsupported("Configure credentials for the worker's inference model")
+
+
+class Media:
+    """Accept unused voice construction without loading a speech model."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    @classmethod
+    def from_model_string(cls, *args, **kwargs):
+        return cls()
+
+    @classmethod
+    def load(cls, *args, **kwargs):
+        return cls()
+
+    async def start(self, **kwargs):
+        raise Unsupported("Background audio requires a live room")
+
+
+async def open_worker(file, request, prior=None, model=None):
+    # These bindings exist only inside this single-request child process.
+    os.environ["LIVETXT_REQUEST_ID"] = request["id"]
+    captured = []
+    sessions = []
+    handles = []
+    errors = []
+    booting = True
+
+    class Unavailable:
+        def __getattr__(self, operation):
+            reason = "SIP, room control and recording require a live room: " + operation
+            errors.append(reason)
+            raise Unsupported(reason)
+
+    class TextSession(agents.AgentSession[TypeVar("T")]):
+        def __init__(self, **kwargs):
+            if any(k in kwargs for k in ("tts", "stt", "vad")):
+                warnings.warn(
+                    "Text mode ignores speech configuration. No audio input or synthesis is available.",
+                    stacklevel=2,
+                )
+            for key in (
+                "stt",
+                "tts",
+                "vad",
+                "turn_detection",
+                "turn_handling",
+                "stt_context_options",
+                "expressive",
+            ):
+                kwargs.pop(key, None)
+            self.unconfigured = isinstance(kwargs.get("llm"), str) and not os.getenv(
+                "LIVEKIT_API_KEY"
+            )
+            if self.unconfigured:
+                kwargs["llm"] = RequireModel()
+            super().__init__(**kwargs)
+            self.on("error", lambda e: errors.append(type(e.error).__name__))
+
+        async def _update_activity(self, agent, **kw):
+            if (
+                self.unconfigured
+                and type(agent).llm_node is agents.Agent.llm_node
+                and agent.llm is agents.NOT_GIVEN
+            ):
+                raise Unsupported(
+                    "Configure LiveKit inference credentials for the worker's model"
+                )
+            agent._stt = agent._tts = agent._vad = agents.NOT_GIVEN
+            return await super()._update_activity(agent, **kw)
+
+        async def start(self, agent, **options):
+            if options.get("record") is True:
+                raise Unsupported("Recording requires a live room")
+            if sessions:
+                raise Unsupported("Expected exactly one AgentSession")
+            sessions.append(self)
+            if prior:
+                try:
+                    agent, self.userdata = await restore(agent, data_of(self), prior)
+                except (KeyError, ValueError, TypeError, ImportError) as exc:
+                    raise Unsupported(
+                        "Cannot restore agent or userdata from state"
+                    ) from exc
+                enter = agent.on_enter
+                agent.on_enter = noop
+            result = await super().start(agent=agent, capture_run=True, record=False)
+            if result is not None:
+                await result
+            if prior:
+                agent.on_enter = enter
+            return result if options.get("capture_run") else None
+
+        def _speech(self, method, *args, **kwargs):
+            if prior and booting:
+                done = asyncio.get_running_loop().create_future()
+                done.set_result(None)
+                return done
+            handle = method(*args, **kwargs)
+            handles.append(handle)
+            return handle
+
+        def say(self, *args, **kwargs):
+            if kwargs.get("audio") is not None:
+                errors.append("Audio output requires a live room")
+                raise Unsupported(errors[-1])
+            return self._speech(super().say, *args, **kwargs)
+
+        def generate_reply(self, **kwargs):
+            return self._speech(super().generate_reply, **kwargs)
+
+    if model is not None:
+        agents.inference.LLM = lambda **kw: model
+    agents.AgentSession = agents.voice.AgentSession = (
+        agents.voice.agent_session.AgentSession
+    ) = TextSession
+    agents.cli.run_app = lambda server, **kw: captured.append(server)
+    agents.inference.STT = agents.inference.TTS = agents.BackgroundAudioPlayer = Media
+    agents.get_job_context = agents.job.get_job_context = lambda required=True: (
+        ctx if required else None
+    )
+    if importlib.util.find_spec("livekit.plugins") is None:
+        # The base SDK has no plugins namespace until the first plugin is installed.
+        import livekit
+
+        plugins = ModuleType("livekit.plugins")
+        plugins.__path__ = []
+        sys.modules[plugins.__name__] = livekit.plugins = plugins
+    else:
+        from livekit import plugins
+    if importlib.util.find_spec("livekit.plugins.ai_coustics") is None:
+        plugins.ai_coustics = NS(
+            audio_enhancement=Media, EnhancerModel=NS(QUAIL_VF_S="")
+        )
+    for plugin in ("deepgram", "silero", "cartesia", "noise_cancellation"):
+        if importlib.util.find_spec("livekit.plugins." + plugin) is None:
+            setattr(
+                plugins, plugin, NS(STT=Media, VAD=Media, TTS=Media, BVCTelephony=Media)
+            )
+    sys.path.insert(0, str(file.parent))
+    # Retain the worker module for restoring top-level agent classes.
+    app = sys.modules["__main__"] = ModuleType("__main__")
+    app.__file__ = str(file)
+    sys.argv[:] = [str(file)]
+    code = compile(file.read_bytes(), str(file), "exec")
+    exec(code, vars(app))
+    if len(captured) != 1:
+        raise Unsupported("Expected one cli.run_app registration")
+    server = captured[0]
+    entry = getattr(server, "_entrypoint_fnc", None) or getattr(
+        server, "entrypoint_fnc", None
+    )
+    if entry is None:
+        raise Unsupported("Missing LiveKit entrypoint")
+    proc = NS(userdata={})
+    prewarm = getattr(server, "setup_fnc", None) or getattr(server, "prewarm_fnc", None)
+    if prewarm:
+        prewarm(proc)
+    metadata = json.dumps(request.get("metadata", {}))
+    sender = NS(identity=request.get("from") or request["conversation"], attributes={})
+    local = NS(set_attributes=noop, register_rpc_method=lambda *a, **k: lambda fn: fn)
+    room = NS(
+        name=request["conversation"],
+        metadata=metadata,
+        local_participant=local,
+        remote_participants={sender.identity: sender},
+        on=lambda *a: lambda fn: fn,
+    )
+
+    async def participant(*args, **kwargs):
+        return sender
+
+    ctx = NS(
+        log_context_fields={},
+        room=room,
+        api=Unavailable(),
+        job=NS(metadata=metadata, room=room, id=request["id"]),
+        proc=proc,
+        connect=noop,
+        wait_for_participant=participant,
+        simulation_context=lambda: None,
+        add_shutdown_callback=lambda fn: None,
+    )
+    await entry(ctx)
+    if not sessions:
+        raise Unsupported("Entrypoint did not start an AgentSession")
+    for handle in handles:
+        await handle
+    booting = False
+    session = sessions[0]
+    session.text_errors = errors
+    session.text_handles = handles
+    return session

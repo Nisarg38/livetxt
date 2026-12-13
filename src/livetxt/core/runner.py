@@ -1,0 +1,46 @@
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+from .compat import open_worker
+from .state import Unsupported, events, snapshot
+
+
+async def execute(file, request, prior=None, model=None):
+    session = await open_worker(file, request, prior, model)
+    seen = {i.id for i in session.history.items} if prior else set()
+    if request["input"]:
+        await session.run(user_input=request["input"])
+    for handle in session.text_handles:
+        await handle
+    if session.text_errors:
+        raise Unsupported(session.text_errors[0])
+    result = snapshot(session)
+    changes = list(events(session, seen))
+    return dict(
+        memory=result,
+        events=changes,
+        messages=[
+            e["text"]
+            for e in changes
+            if e["type"] == "message" and e["role"] == "assistant"
+        ],
+    )
+
+
+def main():
+    file, request, prior = json.load(sys.stdin)
+    try:
+        result = asyncio.run(execute(Path(file), request, prior))
+        raw = json.dumps(result, allow_nan=False)
+    except Exception as exc:
+        raw = json.dumps({"failure": type(exc).__name__, "detail": str(exc)[:360]})
+    sys.__stdout__.write("\nLIVETXT " + raw + "\n")
+    sys.__stdout__.flush()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
