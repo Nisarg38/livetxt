@@ -90,16 +90,14 @@
         "hold_music.py:102: unsupported text operation rtc.AudioFrame",
         "agent.py:107: unsupported text operation lemonslice.AvatarSession",
         "agent.py:106: unsupported text operation tavus.AvatarSession",
-        "actions.py:11: unrecorded I/O dependency aiohttp",
-        "actions.py:91: unrecorded nondeterminism time.monotonic",
-        "actions.py:127: unrecorded nondeterminism time.monotonic"
+        "actions.py:11: unrecorded I/O dependency aiohttp"
       ],
       "sdk_warnings": [
         "actions.py:11: install external dependency aiohttp on server",
+        "actions.py:91: time.monotonic is saved in signed replay state",
+        "actions.py:127: time.monotonic is saved in signed replay state",
         "hold_music.py:5: install external dependency numpy on server",
-        "actions.py:11: unrecorded I/O dependency aiohttp",
-        "actions.py:91: unrecorded nondeterminism time.monotonic",
-        "actions.py:127: unrecorded nondeterminism time.monotonic"
+        "actions.py:11: unrecorded I/O dependency aiohttp"
       ]
     },
     "avatar/inference_agent.py": {
@@ -163,8 +161,7 @@
         "agent.py:537: unrecorded operation asyncio.gather"
       ],
       "sdk_errors": [
-        "order.py:17: unrecorded nondeterminism secrets.choice",
-        "agent.py:537: unrecorded operation asyncio.gather"
+        "order.py:17: unrecorded nondeterminism secrets.choice"
       ],
       "sdk_warnings": [
         "order.py:10: install external dependency pydantic on server",
@@ -172,9 +169,9 @@
         "database.py:6: install external dependency pydantic on server",
         "agent.py:22: install external dependency pydantic on server",
         "agent.py:551: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "agent.py:537: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409",
         "agent.py:575: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
-        "order.py:17: unrecorded nondeterminism secrets.choice",
-        "agent.py:537: unrecorded operation asyncio.gather"
+        "order.py:17: unrecorded nondeterminism secrets.choice"
       ],
       "e2e": "offline-sdk",
       "policy": "--offline-sdk with simulated inference and local state only",
@@ -374,19 +371,19 @@
         "verify_booking.py:82: runtime tool registration"
       ],
       "sdk_errors": [
-        "fake_data/seed.py:304: unrecorded operation db_path.write_bytes",
         "run_artifacts.py:34: unrecorded operation open",
-        "run_artifacts.py:45: unrecorded operation open",
-        "suggested_replies.py:126: finally spanning await may run on suspension",
-        "agent.py:105: finally spanning await may run on suspension"
+        "run_artifacts.py:45: unrecorded operation open"
       ],
       "sdk_warnings": [
         "benchmark.py:20: install external dependency apsw on server",
         "hotel_db.py:12: install external dependency apsw on server",
+        "fake_data/seed.py:303: db_path.parent.mkdir will reject the turn with HTTP 409 in text mode",
+        "fake_data/seed.py:304: db_path.write_bytes will reject the turn with HTTP 409 in text mode",
         "policies/__init__.py:31: runtime tool registration",
         "policies/__init__.py:27: review dynamic code or resource path.read_text",
         "run_artifacts.py:34: review dynamic code or resource open",
         "run_artifacts.py:45: review dynamic code or resource open",
+        "suggested_replies.py:126: SDK finally blocks can run again during replay",
         "suggested_replies.py:106: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "book_restaurant.py:9: install external dependency pydantic on server",
         "book_restaurant.py:70: runtime tool registration",
@@ -422,7 +419,8 @@
         "verify_booking.py:67: runtime tool registration",
         "verify_booking.py:82: runtime tool registration",
         "tools_services.py:20: install external dependency pydantic on server",
-        "ui_view.py:8: install external dependency apsw on server"
+        "ui_view.py:8: install external dependency apsw on server",
+        "agent.py:105: SDK finally blocks can run again during replay"
       ],
       "e2e": "offline-sdk",
       "policy": "--offline-sdk with simulated inference and local state only",
@@ -459,13 +457,12 @@
         "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
       ],
       "sdk_errors": [
-        "Live media required: per-participant audio transcription. This entrypoint cannot run as stateless text.",
-        "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
+        "Live media required: per-participant audio transcription. This entrypoint cannot run as stateless text."
       ],
       "sdk_warnings": [
         "multi-user-transcriber.py:68: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-transcriber.py:84: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
-        "multi-user-transcriber.py:58: unrecorded operation asyncio.gather"
+        "multi-user-transcriber.py:58: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409"
       ]
     },
     "other/translation/multi-user-translator.py": {
@@ -500,19 +497,18 @@
       "sdk_errors": [
         "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "multi-user-translator.py:108: unsupported text operation rtc.AudioResampler",
-        "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track",
-        "multi-user-translator.py:118: unrecorded operation asyncio.gather"
+        "multi-user-translator.py:333: unsupported text operation rtc.AudioStream.from_track"
       ],
       "sdk_warnings": [
         "multi-user-translator.py:111: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-translator.py:112: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-translator.py:113: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
+        "multi-user-translator.py:118: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409",
         "multi-user-translator.py:236: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-translator.py:237: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-translator.py:238: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
         "multi-user-translator.py:275: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
-        "multi-user-translator.py:423: asyncio.create_task may diverge on replay. Avoid writes in background tasks.",
-        "multi-user-translator.py:118: unrecorded operation asyncio.gather"
+        "multi-user-translator.py:423: asyncio.create_task may diverge on replay. Avoid writes in background tasks."
       ]
     },
     "primitives/echo-agent.py": {
@@ -535,13 +531,11 @@
         "Live media required: live audio stream. This entrypoint cannot run as stateless text.",
         "echo-agent.py:34: unsupported text operation rtc.AudioStream.from_participant",
         "echo-agent.py:45: unsupported text operation rtc.AudioSource",
-        "echo-agent.py:46: unsupported text operation rtc.LocalAudioTrack.create_audio_track",
-        "echo-agent.py:101: unrecorded operation asyncio.gather",
-        "echo-agent.py:91: finally spanning await may run on suspension"
+        "echo-agent.py:46: unsupported text operation rtc.LocalAudioTrack.create_audio_track"
       ],
       "sdk_warnings": [
-        "echo-agent.py:101: unrecorded operation asyncio.gather",
-        "echo-agent.py:91: finally spanning await may run on suspension"
+        "echo-agent.py:101: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409",
+        "echo-agent.py:91: SDK finally blocks can run again during replay"
       ]
     },
     "primitives/room_stats.py": {
@@ -622,11 +616,11 @@
       ],
       "sdk_errors": [
         "Live media required: answering machine detection. This entrypoint cannot run as stateless text.",
-        "amd.py:75: unsupported text operation AMD",
-        "amd.py:84: unsupported text operation ctx.api.sip.create_sip_participant"
+        "amd.py:75: unsupported text operation AMD"
       ],
       "sdk_warnings": [
-        "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation"
+        "amd.py:54: ctx.api.room.delete_room cannot execute as a voice operation",
+        "amd.py:84: ctx.api.sip.create_sip_participant will reject the turn with HTTP 409 in text mode"
       ]
     },
     "telephony/bank-ivr/ivr_navigator_agent.py": {
