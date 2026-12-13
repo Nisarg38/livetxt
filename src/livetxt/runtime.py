@@ -1653,14 +1653,14 @@ def http_adapter(turn, *, mcp=False):
                 turn.setup_index += 1
                 if turn.restore_setup:
                     if n >= len(turn.setup) or turn.setup[n][0] != key:
-                        raise Failure("Setup HTTP replay diverged", 409)
+                        turn.reject(Failure("Setup HTTP replay diverged", 409))
                     return restore(turn.setup[n][1])
             elif tape.replaying:
                 return restore(tape.record("http", key))
             elif turn.booting and turn.previous:
-                raise Failure("Unexpected post-start HTTP during resume", 409)
+                turn.reject(Failure("Unexpected post-start HTTP during resume", 409))
             elif turn.suspended:
-                raise Failure("HTTP after task suspension is not replayable", 409)
+                turn.reject(Failure("HTTP after task suspension is not replayable", 409))
             else:
                 n = tape.cursor
             # Sign only fresh calls. A rotated key must not change the replay key.
@@ -1763,7 +1763,8 @@ class Waiting(BaseException):
 class Journal:
     """Re-run just the interval since the last restorable graph."""
 
-    def __init__(self, data, previous):
+    def __init__(self, data, previous, reject):
+        self.reject = reject
         old = (previous or {}).get("journal")
         self.base = (
             old["base"]
@@ -1803,7 +1804,7 @@ class Journal:
         key = digest([kind, payload])
         if self.replaying:
             if self.cursor >= len(records) or records[self.cursor][0] != key:
-                raise Failure("Replay diverged at " + kind, 409)
+                self.reject(Failure("Replay diverged at " + kind, 409))
             value = records[self.cursor][1]
         else:
             records.append([key, value])
@@ -1814,7 +1815,7 @@ class Journal:
         if not self.replaying:
             return False
         if self.cursor != len(self.steps[self.index]["records"]):
-            raise Failure("Replay diverged before next input", 409)
+            self.reject(Failure("Replay diverged before next input", 409))
         self.index += 1
         self.cursor = 0
         self.consumed = False
@@ -1822,7 +1823,7 @@ class Journal:
 
     def save(self):
         if self.replaying:
-            raise Failure("Replay ended before reaching current input", 409)
+            self.reject(Failure("Replay ended before reaching current input", 409))
         return {"base": self.base, "steps": self.steps}
 
 
@@ -2467,7 +2468,7 @@ class Turn:
         self.setup_index = 0
         self.scheduled_depth = 0
         self.suspended = False
-        self.journal = Journal(data, previous)
+        self.journal = Journal(data, previous, self.reject)
         self.previous = self.journal.base
         self.data = self.journal.request
         self.events, self.callbacks, self.modules = [], [], {}
@@ -3001,7 +3002,7 @@ class Turn:
                     turn.setup_index += 1
                     if turn.restore_setup:
                         if index >= len(turn.setup) or turn.setup[index][0] != key:
-                            raise Failure("Setup random draw diverged", 409)
+                            turn.reject(Failure("Setup random draw diverged", 409))
                         return turn.setup[index][1]
                     value = (source or getattr(rng, name))(*args, **kwargs)
                     turn.setup.append([key, value])
