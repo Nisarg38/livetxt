@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-The first full comparison at `db8310f` added the Kelly text route. The realtime constructor check then moved to the SDK base classes. The final comparison uses an isolated copy of the `4052323` runtime, gate and scripted model, checked byte for byte against the checkout.
+Both full runs used the runtime and scripts at `4bc6bb8` in network-disabled, read-only containers. Each returned status 1 for eight expected refusals and reported zero unexpected failures. After separating configured lookup failures from default refusals in the test reporter, the healthcare check was repeated on both versions.
 
 The fixture is the same [LiveKit Agents examples archive](https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a) for both SDKs. The list is frozen in [gate.py](../tests/core/gate.py) and includes all 18 text candidates from the 29 entrypoints. Eleven media-only entrypoints were excluded before testing. A later discovery of a realtime or telephony dependency stays in the denominator. The current SDK was resolved from [PyPI](https://pypi.org/project/livekit-agents/1.9.2/).
 
@@ -31,7 +31,7 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 
 ### Separate configured lookup
 
-The unmodified healthcare example still receives 422 at preflight by default. On both SDKs a separate library-only test supplied a [45-line codec](../tests/core/healthcare_codec.py) for the public synthetic database and enabled [deferred transfer refusal](limits.md#dormant-transfer-tools). The worker called `retrieve_available_doctors` twice, once per cold process. The test compared both calls with a continuous SDK session, including model input containing the doctor records. Random balances must remain constant within each conversation. Their initial values differ across independent runs and are excluded from the cross-run comparison. A third input selecting the transfer tool returned 422. No credentials or live SIP calls were used.
+The unmodified healthcare example still receives 422 at preflight by default. On both SDKs a separate library-only test supplied a [45-line codec](../tests/core/healthcare_codec.py) for the public synthetic database and enabled [deferred transfer refusal](limits.md#dormant-transfer-tools). The worker called `retrieve_available_doctors` twice, once per cold process. The test compared both calls with a continuous SDK session, including model input containing the doctor records. Random balances must remain constant within each conversation. Their initial values differ across independent runs and are excluded from the cross-run comparison. A third input selecting the transfer tool returned 422. No credentials or live SIP calls were used. A separate 1.8.11 run with dummy trunk and supervisor settings reached the constructor guard and returned 422 even though the tool caught the exception.
 
 This covers only the unauthenticated directory lookup. It earns no additional baseline credit. Authenticated profiles, payments and appointments involve suspended tasks or dynamic tools. Never use this synthetic fixture codec with real patient data.
 
@@ -71,11 +71,11 @@ A run exits 0 when all selected examples match, 1 when only known refusals remai
 
 ## Fresh-install and request checks
 
-A local clone of `533e2f4` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
+A local clone of `4bc6bb8` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
 
-All 49 focused checks at `db8310f` passed on both SDKs. At `4052323`, 12 focused checks passed on each SDK. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
+All 55 focused checks at `4bc6bb8` passed on each SDK. The custom codec checks cover state binding, malformed output, inexact round trips and rejection of client-specified code. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
 
 ### Repeated initialization after session start
 
@@ -117,30 +117,30 @@ python tests/core/mixed_image.py livetxt-sdk:otel
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `533e2f4`, all six fresh containers passed. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
+At `4bc6bb8`, all six fresh containers passed. A second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
 
 ## Container measurement
 
-Measured at local revision `533e2f4` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `4bc6bb8` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,058 ms |
-| Server process launch to healthy | 580 ms |
-| First turn after health | 2,126 ms |
-| Warm p50, turns 2–20 | 2,115 ms |
-| Warm p95, turns 2–20 | 2,149 ms |
-| Peak sampled aggregate RSS | 154,260 KiB |
+| Docker launch to healthy, local image | 1,009 ms |
+| Server process launch to healthy | 561 ms |
+| First turn after health | 2,166 ms |
+| Warm p50, turns 2–20 | 2,100 ms |
+| Warm p95, turns 2–20 | 2,134 ms |
+| Peak sampled aggregate RSS | 154,800 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-2773 3510 4376 5244 6113 6980 7847 8715 9584 10457
-11326 12197 13067 13936 14806 15677 16547 17413 18282 19151
+2773 3510 4377 5247 6117 6986 7852 8717 9586 10461
+11332 12203 13074 13943 14813 15683 16553 17423 18294 19163
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 860 lines, SDK compatibility 481, ASGI 97, CLI and Cloudflare packaging 285. Total 1,723 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 859 lines, SDK compatibility 481, ASGI 97, CLI and Cloudflare packaging 286. Total 1,723 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

@@ -752,14 +752,6 @@ def gate(archive, select):
                 )
             except TurnError as exc:
                 if exc.status == 422 and key in REFUSALS and REFUSALS[key] in str(exc):
-                    if key.startswith("healthcare"):
-                        exercise(
-                            file, key, Path(__file__).with_name("healthcare_codec.py")
-                        )
-                        print(
-                            "Additional configured healthcare lookup matched, transfer refused",
-                            flush=True,
-                        )
                     refused.append(key)
                     print(key, "refused", exc.status, str(exc), flush=True)
                 else:
@@ -778,6 +770,22 @@ def gate(archive, select):
                 if server is not None:
                     server.terminate()
                     server.wait(timeout=10)
+            if key == "healthcare/agent.py":
+                try:
+                    exercise(file, key, Path(__file__).with_name("healthcare_codec.py"))
+                except Exception as exc:
+                    failures.append("configured healthcare")
+                    print(
+                        "Configured healthcare failure",
+                        type(exc).__name__,
+                        str(exc)[:200],
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "Additional configured healthcare lookup matched, transfer refused",
+                        flush=True,
+                    )
         assert all(
             hashlib.sha256(f.read_bytes()).digest() == h for f, h in original.items()
         )
