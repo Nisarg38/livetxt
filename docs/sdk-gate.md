@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full runs used the SDK adapter and comparison script at `e439eca` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
+The latest full runs used the SDK adapter and comparison script at `47b7e16` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -54,6 +54,22 @@ docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp \
   -i livetxt-sdk:transfer sh -ec 'cat >/tmp/demo.py && python /tmp/demo.py app/agent_transfer.py' < demo.py
 ```
 
+### Configured front desk
+
+Both SDKs matched three completed text turns using the unchanged front desk plus the [49-line test codec](../tests/core/frontdesk_codec.py). The default worker still refuses opaque calendar state. This configured check adds no baseline credit.
+
+The first turn listed a month of available slots. The second listed two weeks. The third returned the original tool error for an unknown ID. For the continuous SDK comparison, the harness supplied the randomly generated availability from the first process as a common calendar input. The reference built its own offer map. The comparison includes slot IDs, tool outputs, offered ID order, model inputs and both histories.
+
+On turn four the model selected a slot present only in the first listing. The continuous session entered `GetEmailTask`. The cold worker reached the same two model inputs and returned 422 without next state because email collection suspended. **No appointment was booked.** The optional Playground UI catches a participant RPC error in text mode. Calendar times follow the wall clock, so crossing a date or time boundary can affect relative labels during a run.
+
+The codec accepts only an unbooked local `FakeCalendar`. The state includes the synthetic availability in plaintext. Do not set `CAL_API_KEY` or use real records. The [Docker check](../tests/core/frontdesk_image.py) used the generated 1.8.11 image and a deterministic model factory inside three independent network-disabled containers. It checked both searches and a selection from the earlier listing. Wrangler dry run also passed. To repeat with the extracted upstream archive, run from the project root.
+
+```sh
+livetxt package /path/to/examples/frontdesk/agent.py --userdata-codec tests/core/frontdesk_codec.py --out .livetxt/frontdesk
+docker build -t livetxt-sdk:frontdesk .livetxt/frontdesk
+python tests/core/frontdesk_image.py livetxt-sdk:frontdesk
+```
+
 ### Separate configured lookup
 
 The unmodified healthcare example still receives 422 at preflight by default. On both SDKs a separate library-only test supplied a [45-line codec](../tests/core/healthcare_codec.py) for the public synthetic database and enabled [deferred transfer refusal](limits.md#dormant-transfer-tools). The worker called `retrieve_available_doctors` twice, once per cold process. The test compared both calls with a continuous SDK session, including model input containing the doctor records. Random balances must remain constant within each conversation. Their initial values differ across independent runs and are excluded from the cross-run comparison. A third input selecting the transfer tool returned 422. No credentials or live SIP calls were used. A separate 1.8.11 run with dummy trunk and supervisor settings reached the constructor guard and returned 422 even though the tool caught the exception.
@@ -97,7 +113,7 @@ A run exits 0 when all selected examples match, 1 when only known refusals remai
 
 ## Fresh-install and request checks
 
-At `e439eca`, all 64 tests under `tests/core` passed on each SDK with both upstream examples supplied. A fresh local clone at `10d4d26` with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
+At `47b7e16`, all 66 tests under `tests/core` passed on each SDK with both upstream examples supplied. A fresh local clone at `10d4d26` with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
 
 A local clone of `4bc6bb8` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 
@@ -226,4 +242,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 937 lines, SDK compatibility 493, ASGI 97, CLI and Cloudflare packaging 294. Total 1,821 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 950 lines, SDK compatibility 507, ASGI 97, CLI and Cloudflare packaging 294. Total 1,848 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

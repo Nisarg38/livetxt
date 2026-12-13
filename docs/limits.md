@@ -11,7 +11,8 @@ The supported unit is a completed text turn. The runtime snapshots the active ag
 | Suspended AgentTask, running timer, open stream | An AgentTask can finish within a turn. An active AgentTask at the end of startup or a run returns 422 without state. Other waits for future input may time out. Background activity cannot survive the process. |
 | SDK handles, database or service instances in userdata | Unsupported types return 422. A dataclass field with synchronous `serialize() -> bytes` and a `from_bytes` constructor can be rebound read-only. See below. |
 | Local participant attributes | Changes are readable by the running agent for this turn. They do not propagate to RTC or the next request. |
-| Private agent attributes, closures, non-field dataclass attributes, or untyped nested Python objects | Outside the state contract. Values can reset or lose type information. Dynamic state belongs in typed userdata. A newly constructed callback is not a saved closure. |
+| Private agent attributes, closures, non-field dataclass attributes, or untyped nested Python objects | Outside the default state contract. Values can reset or lose type information. Dynamic state belongs in typed userdata. A newly constructed callback is not a saved closure. |
+| Participant RPC | Calling `perform_rpc` raises a live-room error. Workers that catch it can continue without delivering UI updates. |
 | Room events, subscription and shutdown callbacks | Registration is possible for startup compatibility. Live room notifications and shutdown delivery are unavailable. |
 | Constructor dependencies or setup mutations | The original entrypoint, prewarm and constructors run each turn. Repeated external writes must be deduplicated. An unsupported handoff can fail at the turn boundary or on restore. |
 
@@ -88,6 +89,19 @@ def restore(data, saved):
 Pass the file as `userdata_codec=path` to `run_turn` or `application`, or use `--userdata-codec path` with `dev`, `package` or `deploy`. The HTTP request cannot select a codec. The child executes the same source bytes that the parent bound to the signed state and cache. Even a comment change requires a new conversation. Package imports and dependency versions are outside the digest. The build copies only the named codec file alongside the normal worker bundle.
 
 The codec takes responsibility for **all** userdata, including resources that the default serializer treats as immutable. Return a fresh JSON value from `dump`. Preserve existing objects and shared references in `restore`, mutate them in place and return None. Restoration must reproduce the signed JSON exactly. Invalid codecs and failed round trips return 422. A round trip cannot detect a field that `dump` omitted. JSON object order can change in transit. Reconstruct any necessary ordering before passing a value into a prompt.
+
+An optional pair of synchronous functions in the same codec file can preserve selected data on the active agent. Here the agent stores object references to entries in an existing `data.items` dictionary.
+
+```python
+def dump_agent(agent, data):
+    return list(agent.offered)
+
+def restore_agent(agent, data, saved):
+    agent.offered.clear()
+    agent.offered.update((key, data.items[key]) for key in saved)
+```
+
+Define both functions or omit both. The host first restores userdata, rebuilds the current agent and verifies its identity. It then calls `restore_agent` before SDK activation. Restore in place, return None and reproduce the signed JSON on the next dump. Mutations to the serialized userdata or public scalar settings during this step fail with 422. The existing constructor, tool and scalar checks still apply. Handle each possible active class explicitly. Suspended tasks, inactive agent instances and room handles remain outside this contract. See the [test-only front-desk codec](../tests/core/frontdesk_codec.py) for an example that rejects remote calendars.
 
 The state is readable by its holder. Keep it in the authenticated backend. Never include credentials or sensitive records in a codec. Prefer opaque backend references for shared data. A codec runs as trusted worker code and cannot resume a coroutine, recreate a room or make a write idempotent.
 

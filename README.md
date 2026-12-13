@@ -114,7 +114,7 @@ LiveTxt runs the entrypoint and prewarm anew on each turn. It captures one SDK s
 
 Set `LIVETXT_KEY` to a random secret of at least 32 characters for continuity across restarts. Development otherwise generates a temporary key. Set a separate `LIVETXT_TOKEN` to require bearer authentication. The container requires both. State is HMAC-signed, readable, and bound to the entrypoint file digest and conversation identifiers. Keep it private, use a distinct signing key per application, and authenticate the user in your backend.
 
-If your worker keeps a custom object in userdata, a trusted backend can supply an [in-place userdata codec](docs/limits.md#custom-userdata) without editing the agent. The codec controls which fields enter the caller-readable state.
+If your worker keeps a custom object in userdata, a trusted backend can supply an [in-place userdata codec](docs/limits.md#custom-userdata) without editing the agent. The codec controls which fields enter the caller-readable state. It can also preserve selected data on the active agent, such as the [slot IDs previously offered to a customer](docs/sdk-gate.md#configured-front-desk).
 
 ## Retries and writes
 
