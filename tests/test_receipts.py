@@ -366,3 +366,38 @@ def test_mcp_business_intent_ignores_transport_id(tmp_path):
     assert attempt(1, 3) == attempt(2, 3) == {"booking": 1}
     with pytest.raises(ActionConflict):
         attempt(3, 4)
+
+
+def test_mcp_query_has_no_write_privileges(tmp_path):
+    from livetxt.action_protocol import _mcp_body
+    from livetxt.receipts import TextBinding, query_mcp
+
+    db = tmp_path / "customer #1.db"
+    key, sid = secrets.token_hex(32), secrets.token_hex(16)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE inventory(sku)")
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "stock", "arguments": {}},
+        }
+    ).encode()
+    headers = action_headers(key, dict(REQUEST, _text_session=sid), _mcp_body(body))
+
+    def attempt(tool, sql):
+        return query_mcp(
+            db,
+            key,
+            headers,
+            body,
+            tool=tool,
+            authorize=lambda *_: TextBinding("A", sid),
+            read=lambda con, *_: con.execute(sql).fetchall(),
+        )
+
+    assert attempt("stock", "SELECT name FROM sqlite_master") == [("inventory",)]
+    with pytest.raises(ActionDenied):
+        attempt("orders", "SELECT 1")
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        attempt("stock", "INSERT INTO inventory VALUES(1)")

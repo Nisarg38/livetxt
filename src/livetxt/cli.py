@@ -40,8 +40,27 @@ def stdio_blocker(project):
     names = ", ".join(sorted(project.local_stdio))
     return (
         f"Direct Python MCP subprocess ({names}) needs a replay-safe server binding. "
-        "Use dev --target python --engine sdk --simulate for isolated local testing."
+        "Use dev --target python --engine sdk --simulate for isolated local testing. For one equivalent stateless HTTP service, use --mcp-http MODULE."
     )
+
+
+def check_http_binding(project, module):
+    if not module or project.local_stdio != {module}:
+        raise ValueError(
+            "--mcp-http requires exactly one matching local MCP server module"
+        )
+    if project.stdio_overrides:
+        raise ValueError(
+            "--mcp-http cannot preserve child environment or cwd overrides"
+        )
+    if project.engine != "sdk" or project.target not in (
+        "python",
+        "cloudflare",
+        "docker",
+        "aws-image",
+    ):
+        raise ValueError("--mcp-http needs a Python SDK or SDK container target")
+    return f"{module} mapped to a caller-owned stateless MCP server via LIVETXT_MCP_RECEIPT_URL (no child process or environment forwarding)"
 
 
 def append_blockers(project, binding):
@@ -71,6 +90,7 @@ def build(
     stdio_action=None,
     stdio_reads=(),
     stdio_service=None,
+    mcp_http=None,
     stdio_flags=(),
     stdio_unset=(),
 ):
@@ -229,7 +249,26 @@ def build(
                 ", ".join(overrides),
                 file=sys.stderr,
             )
-    if project.local_stdio and not fixture_source:
+    if mcp_http is not None:
+        if (
+            fixture_source
+            or offline_sdk
+            or stdio_action
+            or services
+            or reads
+            or overrides
+        ):
+            raise ValueError(
+                "--mcp-http cannot be combined with local MCP flags, fixtures or offline execution"
+            )
+        print(check_http_binding(project, mcp_http), file=sys.stderr)
+        runtime = (
+            f"MCP_HTTP_MODULE={mcp_http!r}\n"
+            + Path(__file__).with_name("mcp_http.py").read_text()
+            + "\n"
+            + runtime
+        )
+    elif project.local_stdio and not fixture_source:
         if not (dev and simulate and engine == "sdk"):
             raise ValueError(stdio_blocker(project))
         if offline_sdk:
@@ -404,8 +443,10 @@ def select_cloudflare(args):
         for warning in portable.realtime:
             if warning in portable.warnings:
                 print("Warning:", warning, file=sys.stderr)
+    mapping = getattr(args, "mcp_http", None)
     if (
-        not portable.errors
+        mapping is None
+        and not portable.errors
         and not portable.legacy_sse
         and not args.requirements
         and not args.append_event
@@ -428,14 +469,22 @@ def select_cloudflare(args):
         for warning in sdk.runtime_guards:
             print("Guard:", warning, file=sys.stderr)
     blockers = list(dict.fromkeys(sdk.errors + sdk.replay_risks))
-    if sdk.local_stdio:
+    if mapping is not None:
+        check_http_binding(sdk, mapping)
+    elif sdk.local_stdio:
         blockers.append(stdio_blocker(sdk))
     if args.plan and (incompatible or blockers):
         explain_blockers("Workers", portable.errors)
         explain_blockers("SDK container", blockers)
     if incompatible:
         raise ValueError(portable.errors[0])
-    if args.requirements:
+    if mapping is not None:
+        reason = check_http_binding(sdk, mapping)
+        if args.requirements:
+            if not args.requirements.is_file():
+                raise ValueError("Missing --requirements file")
+            reason += " with explicit requirements"
+    elif args.requirements:
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
         reason = "explicit requirements"
@@ -457,6 +506,8 @@ def select_cloudflare(args):
         raise ValueError(f"Workers: {reason}. SDK container blocked: {blockers[0]}")
     args.target, args.engine = "cloudflare", "sdk"
     external = sdk.external - {"pydantic", "opentelemetry"}
+    if sdk.mcp_client:
+        external.discard("mcp")
     if external and not args.requirements:
         path = sdk.root / "requirements.txt"
         if not path.is_file() or path.is_symlink():
@@ -583,6 +634,11 @@ def main():
         help="Simulated SDK dev only. Remove an application variable from one local MCP child.",
     )
     parser.add_argument(
+        "--mcp-http",
+        metavar="MODULE",
+        help="Replace one Python MCP child with a caller-owned signed stateless Streamable HTTP service on the SDK engine.",
+    )
+    parser.add_argument(
         "--stdio-read",
         action="append",
         default=[],
@@ -628,6 +684,13 @@ def main():
         except (ValueError, OSError, SyntaxError) as exc:
             parser.error(str(exc))
         print(f"Selected {args.target} / {args.engine}: {reason}", flush=True)
+    if args.mcp_http is not None:
+        if args.action in ("test", "play") or args.fixture or args.offline_sdk:
+            parser.error(
+                "--mcp-http requires check, build, dev or deploy without fixtures or offline execution"
+            )
+        args.target = args.target or "python"
+        args.engine = args.engine or "sdk"
     args.target = args.target or "workers"
     args.engine = args.engine or "portable"
     dev = args.action == "dev"
@@ -750,7 +813,9 @@ def main():
                 )
             if args.shared_append is not None:
                 bind_append(project, args.shared_append)
-            if project.local_stdio:
+            if args.mcp_http is not None:
+                project.warnings.append(check_http_binding(project, args.mcp_http))
+            elif project.local_stdio:
                 project.errors.append(stdio_blocker(project))
             project.errors.extend(append_blockers(project, args.shared_append))
             report = project.report()
@@ -777,6 +842,7 @@ def main():
             stdio_action=args.stdio_action,
             stdio_reads=args.stdio_read,
             stdio_service=args.stdio_service,
+            mcp_http=args.mcp_http,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             offline_sdk=args.offline_sdk,

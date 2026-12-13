@@ -200,3 +200,43 @@ async def purchase(product):
 The build embeds this file (up to 16 KiB) and includes it in the revision. Keep secrets out of it. The isolated child loads the adapter only for that module and supplies `submit_action`. The parent signs a JSON object with `module`, `service`, `name` and `arguments`. The last field is the validated payload sent by the adapter. Set up the same signed text session, loopback action endpoint and transaction handler described above. The service must independently validate all four fields and return the receipt expected by the application. The parent records that response for replay.
 
 This requires a discovered public tool, a signed turn and one active call per child. The action frame including its JSON wrapper is capped at 65536 bytes. Other HTTP requests still require explicit GET bindings. It cannot be combined with `--stdio-action`, which replaces an entire tool. This is an explicit dependency substitution in a trusted test environment. It does not verify a production service, replace application authorization, or make raw subprocesses deployable.
+
+## Map a Python MCP client to an HTTP service
+
+Use this when the worker imports the Python MCP client's `stdio_client` and declares a single local server with `StdioServerParameters(command=sys.executable, args=["-m", "shop.server"])`. The caller must already operate the same tools over stateless Streamable HTTP. Compare validation, error messages, tool results and state with the original server before switching.
+
+```sh
+livetxt check worker.py --mcp-http shop.server
+livetxt dev worker.py --mcp-http shop.server --simulate
+livetxt deploy worker.py --mcp-http shop.server --plan
+livetxt deploy worker.py --mcp-http shop.server --dry-run
+```
+
+The mapping selects the SDK engine. Automatic Cloudflare deployment uses a container. Local development requires the SDK and MCP extras. The generated runtime keeps the real MCP ClientSession and replaces its stream connection. It refuses application subprocess launches, child environment and working-directory overrides, and combinations with simulation-only child bindings. The local server is never started by the mapping. Put backend credentials on the service.
+
+- Set `LIVETXT_MCP_RECEIPT_URL` to the exact endpoint over HTTPS or IP loopback HTTP. Use a separate endpoint from `LIVETXT_ACTION_URL`. Leave `LIVETXT_MCP_URL` unset. Redirects and server-assigned MCP session IDs are rejected.
+- Configure distinct state, bearer, action and session secrets. Follow [signed text turns](#bind-text-turns-to-an-authenticated-customer), including in simulation. The mapping makes real requests even with scripted model frames. Use isolated test services.
+- Initialization, ping and tool discovery are unsigned. Keep discovery public and free of private data. Every tool call requires a signed turn after session startup. Validate private reads on the server. Use [transactional MCP receipts](#signed-mcp-mutations) for writes. Only one distinct write may commit per input ID. If business validation fails, raise an application exception inside the transaction to roll it back. Translate it outside the transaction into an MCP tool error so the model can correct its arguments. Returning an error as a committed receipt consumes the ID.
+- The bridge checks the current catalog and input schema before dispatch. It supports a matching negotiated protocol version and rejects interactive extensions such as progress callbacks. It journals responses for cold replay. A retry after a lost acknowledgment still needs the service's atomic receipt and the same request ID.
+- The service owns any state previously held by the child, such as pending offers. The mapping does not migrate that state. Use the authenticated session and principal to isolate it. Keep signed state private because it can include tool results. A successful build alone cannot establish equivalence with the original server.
+
+### Private reads in the same turn as a write
+
+A service can verify a signed lookup without spending the turn's write receipt. Route a fixed read-only method to `query_mcp`. This example uses the active grant lookup from the mutation handler.
+
+```python
+from livetxt.receipts import query_mcp
+
+def read_orders(db, principal, payload):
+    count = db.execute(
+        "SELECT COUNT(*) FROM orders WHERE owner=?", (principal,)
+    ).fetchone()[0]
+    return {"content": [{"type": "text", "text": str(count)}]}
+
+result = query_mcp(
+    "orders.db", action_key, scope["headers"], raw_body,
+    tool="order_count", authorize=lookup, read=read_orders,
+)
+```
+
+The signature covers the exact MCP call including the tool name. The server chooses the fixed name and callback. Keep read and write names disjoint. The helper checks the grant on each live request and opens the existing SQLite database read-only. The callback must have no external effects. It can run again after a crash. Historical replay returns recorded results, so the caller must also enforce current access before serving stored state or duplicate responses.

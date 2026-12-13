@@ -115,6 +115,8 @@ class Project:
         self.legacy_sse = False
         self.mcp_client = False
         self.local_stdio = set()
+        self.stdio_import = False
+        self.stdio_overrides = False
         self.dependencies = set()
         self.external = set()
         self.external_paths = set()
@@ -128,6 +130,10 @@ class Project:
             "__main__", self.entry, ".".join(self.entry.parent.relative_to(root).parts)
         )
 
+        if self.engine == "sdk" and self.stdio_import and not self.local_stdio:
+            self.errors.append(
+                "Raw MCP stdio requires a literal local Python server declaration"
+            )
         self.errors[:0] = [r for r in self.realtime if r not in self.warnings]
         if text_model and not self.replacements and not self.realtime:
             self.errors.append(
@@ -344,6 +350,12 @@ class Project:
         return replace_expressions(source, replacements)
 
     def check_import(self, where, path):
+        if path in (
+            "mcp.client.stdio",
+            "mcp.client.stdio.stdio_client",
+            "mcp.stdio_client",
+        ):
+            self.stdio_import = True
         if path == "livekit.agents.beta.workflows" or path.startswith(
             "livekit.agents.beta.workflows."
         ):
@@ -760,9 +772,18 @@ class Project:
                         and self.location(argv.elts[1].value)
                     ):
                         self.local_stdio.add(argv.elts[1].value)
+                        if any(
+                            k in params and ast.unparse(params[k]) not in ("None", "{}")
+                            for k in ("env", "cwd")
+                        ):
+                            self.stdio_overrides = True
                         self.mcp_client = True
                         self.warnings.append(
-                            f"{where}: local MCP module requires isolated SDK simulation"
+                            f"{where}: local MCP module requires isolated SDK simulation or an explicit --mcp-http binding"
+                        )
+                    elif self.engine == "sdk":
+                        self.errors.append(
+                            f"{where}: unsupported MCP launch. Use sys.executable and literal ['-m', 'package.module'] for a local module"
                         )
                 if resolved.split(".")[-1] in (
                     "MCPToolset",

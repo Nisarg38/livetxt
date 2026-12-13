@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 
 from .action_protocol import _action_signature, _mcp_body, conversation_scope
 
@@ -15,6 +16,7 @@ __all__ = [
     "ActionDenied",
     "TextBinding",
     "conversation_scope",
+    "query_mcp",
     "transact",
     "transact_mcp",
 ]
@@ -86,8 +88,40 @@ def transact_mcp(database, secret, headers, body, *, authorize, apply, intent_ke
     )
 
 
+def query_mcp(database, secret, headers, body, *, tool, authorize, read):
+    """Authorize one named, signed MCP query without consuming a write receipt.
+
+    Bind tool to a fixed name on the server. The signed payload includes that
+    name. read(db, principal, payload) must be side-effect free and may repeat.
+    """
+    if not isinstance(tool, str) or not tool:
+        raise ValueError("Declare a read-only MCP tool")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize,
+        read,
+        True,
+        True,
+        None,
+        read_tool=tool,
+    )
+
+
 def _transaction(
-    database, secret, headers, body, authorize, apply, mcp, require_session, intent_key
+    database,
+    secret,
+    headers,
+    body,
+    authorize,
+    apply,
+    mcp,
+    require_session,
+    intent_key,
+    *,
+    read_tool=None,
 ):
     h = {}
     if hasattr(headers, "multi_items"):
@@ -151,8 +185,19 @@ def _transaction(
             ).encode()
         )
     content = hashlib.sha256(body).hexdigest()
-    with closing(sqlite3.connect(database, timeout=10)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    if read_tool is not None:
+        if payload["name"] != read_tool:
+            raise ActionDenied()
+        database = Path(database).resolve().as_uri() + "?mode=ro"
+    with (
+        closing(sqlite3.connect(database, timeout=10, uri=read_tool is not None)) as db,
+        db,
+    ):
+        if read_tool is not None:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+        else:
+            db.execute("BEGIN IMMEDIATE")
         principal = (
             authorize(db, scope, session) if require_session else authorize(db, scope)
         )
@@ -172,6 +217,8 @@ def _transaction(
             raise ActionDenied()
         if not isinstance(principal, str) or not principal:
             raise ActionDenied()
+        if read_tool is not None:
+            return apply(db, principal, payload)
         db.execute("""CREATE TABLE IF NOT EXISTS livetxt_receipts(
             operation TEXT PRIMARY KEY, principal TEXT NOT NULL,
             request TEXT NOT NULL, content TEXT NOT NULL, result TEXT NOT NULL)""")

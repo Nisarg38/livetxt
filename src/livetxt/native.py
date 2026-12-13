@@ -75,11 +75,7 @@ except Exception as exc:
 """
 
 
-def local_stdio_modules(turn, proxy):
-    from contextlib import asynccontextmanager
-    import mcp.client.stdio as stdio
-    import mcp
-
+def track_mcp_tasks(turn):
     # App-created tasks can finish an MCP request concurrently with inference.
     # Keep their recorded effects on the same side of the model/turn boundary
     # across cold processes. SDK and transport housekeeping run independently.
@@ -108,6 +104,12 @@ def local_stdio_modules(turn, proxy):
 
     turn.settle_children = settle_children
     turn.modules["asyncio"].create_task = schedule
+
+
+def local_stdio_modules(turn, proxy):
+    from contextlib import asynccontextmanager
+    import mcp.client.stdio as stdio
+    import mcp
 
     sources = {}
 
@@ -393,6 +395,12 @@ def sdk_modules(turn):
             os.environ["OPENAI_API_KEY"],
         )
     turn.override_provider = bool(custom)
+    if custom:
+        # OpenAI builds its user agent lazily. Cache Python's platform probe
+        # (which may run uname) before installing the project process guard.
+        import platform
+
+        platform.platform()
 
     # This process executes exactly one trusted project request. The audit
     # hook lives only until _exit and does not modify the HTTP server.
@@ -401,6 +409,7 @@ def sdk_modules(turn):
     offline = globals().get("OFFLINE_SDK", False)
 
     local_stdio = "LOCAL_STDIO" in globals()
+    mapped_stdio = "MCP_HTTP_MODULE" in globals()
     if local_stdio:
         turn.stdio_commands = {
             name: (
@@ -416,6 +425,15 @@ def sdk_modules(turn):
         }
 
     def replay_guard(event, args):
+        if mapped_stdio and event in {
+            "subprocess.Popen",
+            "os.system",
+            "os.exec",
+            "os.posix_spawn",
+        }:
+            turn.reject(
+                Failure("Subprocess unavailable for HTTP-bound MCP agents", 409)
+            )
         if local_stdio and event == "subprocess.Popen":
             if (
                 args[0] == sys.executable
@@ -484,6 +502,7 @@ def sdk_modules(turn):
         or fixture
         or offline
         or local_stdio
+        or mapped_stdio
         or "SESSION_SQLITE" in globals()
     ):
         sys.addaudithook(replay_guard)
@@ -506,7 +525,7 @@ def sdk_modules(turn):
             if turn.fault or getattr(turn, "abort_generation", False):
                 return
             try:
-                if local_stdio:
+                if local_stdio or mapped_stdio:
                     await turn.settle_children()
                 context = [
                     [
@@ -1091,7 +1110,11 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
-    if local_stdio:
+    if local_stdio or mapped_stdio:
+        track_mcp_tasks(turn)
+    if mapped_stdio:
+        install_mcp_http(turn, proxy)
+    elif local_stdio:
         local_stdio_modules(turn, proxy)
     if "APPEND_EVENT" in globals():
         turn.modules["aiofiles"] = append_adapter(turn, APPEND_EVENT)

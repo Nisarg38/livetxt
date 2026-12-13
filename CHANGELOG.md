@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `--mcp-http MODULE` for SDK agents whose raw Python MCP client can use an equivalent caller-managed stateless HTTP service. Keep the generated container entrypoint readable by the runtime user under restrictive build permissions.
+
 - Add optional business keys for caller-owned HTTP and MCP receipts across message IDs. Exercise original raw MCP tool validation with a local SDK service adapter.
 
 - Replay local GET fixtures, UUIDs and clock readings for raw MCP children during SDK simulation with `--stdio-read`.

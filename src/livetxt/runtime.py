@@ -2073,6 +2073,59 @@ def mcp_payload(resp, number, updates=None):
     return matches[0]
 
 
+def mcp_rpc(turn, client, url, headers):
+    async def rpc(method, params, number, updates=None):
+        body = dict(jsonrpc="2.0", method=method, params=params)
+        if number is not None:
+            body["id"] = number
+        signed = method == "tools/call" and validate_mcp_endpoint(turn, url)
+        try:
+            resp = await client.post(
+                url,
+                headers=headers,
+                json=body,
+                follow_redirects=False,
+            )
+        except HTTPToolFailure:
+            if signed:
+                turn.reject(
+                    Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                )
+            raise
+        except Failure as exc:
+            turn.reject(exc)
+        except Exception:
+            if signed:
+                turn.reject(
+                    Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                )
+            raise
+        if signed:
+            check_mcp_status(turn, resp.status_code)
+        if not resp.is_success or "mcp-session-id" in resp.headers:
+            turn.reject(Failure("Expected a stateless MCP HTTP endpoint", 502))
+        if number is None:
+            return
+        try:
+            payload = mcp_payload(resp, number, updates)
+            if (
+                payload["jsonrpc"] != "2.0"
+                or type(payload["id"]) is not int
+                or payload["id"] != number
+                or not isinstance(payload["result"], dict)
+            ):
+                raise ValueError()
+            return payload["result"]
+        except (ValueError, TypeError, KeyError):
+            if signed:
+                turn.reject(
+                    Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                )
+            turn.reject(Failure("Invalid MCP JSON-RPC response", 502))
+
+    return rpc
+
+
 class MCPToolset:
     def __init__(self, *, id, mcp_server, tool_options=None):
         self.server = mcp_server
@@ -2114,54 +2167,7 @@ class MCPToolset:
         headers = {**server.headers, "accept": "application/json, text/event-stream"}
         client = http_adapter(turn, mcp=True).AsyncClient(timeout=server.timeout)
 
-        async def rpc(method, params, number, updates=None):
-            body = dict(jsonrpc="2.0", method=method, params=params)
-            if number is not None:
-                body["id"] = number
-            signed = method == "tools/call" and validate_mcp_endpoint(turn, url)
-            try:
-                resp = await client.post(
-                    url,
-                    headers=headers,
-                    json=body,
-                    follow_redirects=False,
-                )
-            except HTTPToolFailure:
-                if signed:
-                    turn.reject(
-                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
-                    )
-                raise
-            except Failure as exc:
-                turn.reject(exc)
-            except Exception:
-                if signed:
-                    turn.reject(
-                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
-                    )
-                raise
-            if signed:
-                check_mcp_status(turn, resp.status_code)
-            if not resp.is_success or "mcp-session-id" in resp.headers:
-                turn.reject(Failure("Expected a stateless MCP HTTP endpoint", 502))
-            if number is None:
-                return
-            try:
-                payload = mcp_payload(resp, number, updates)
-                if (
-                    payload["jsonrpc"] != "2.0"
-                    or type(payload["id"]) is not int
-                    or payload["id"] != number
-                    or not isinstance(payload["result"], dict)
-                ):
-                    raise ValueError()
-                return payload["result"]
-            except (ValueError, TypeError, KeyError):
-                if signed:
-                    turn.reject(
-                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
-                    )
-                turn.reject(Failure("Invalid MCP JSON-RPC response", 502))
+        rpc = mcp_rpc(turn, client, url, headers)
 
         init = await rpc(
             "initialize",
@@ -3609,6 +3615,8 @@ class Default(WorkerEntrypoint):
             except (ValueError, OverflowError):
                 raise Failure("Invalid JSON number", 400)
             session_key = getattr(self.env, "LIVETXT_SESSION_KEY", None)
+            if "MCP_HTTP_MODULE" in globals() and session_key is None:
+                raise Failure("Configure a dedicated text session key", 503)
             proof = request.headers.get("X-Livetxt-Session")
             session = None
             if session_key is not None:

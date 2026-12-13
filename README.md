@@ -82,6 +82,8 @@ Run `livetxt deploy worker.py --plan` to see the automatic choice and its reason
 
 [MCP tools](docs/reference.md#mcp-connections-and-handoffs) can belong to a session, an individual agent or a nested task. For legacy SSE, stdio and session-based MCP, install `uv pip install -e '.[sdk,mcp]'` and run `livetxt dev worker.py --target python --engine sdk`.
 
+If your worker directly launches a Python MCP module and you already host equivalent tools over stateless Streamable HTTP, preview the [explicit service mapping](docs/actions.md#map-a-python-mcp-client-to-an-http-service) with `livetxt deploy worker.py --mcp-http shop.server --plan`. This selects the SDK container and keeps the agent source unchanged.
+
 For agents that read a prepared index or export CSV, see [bundled files and caller-owned output events](docs/reference.md#sdk-data-files-and-output-events).
 
 For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]'` and add `--engine sdk`. The SDK runner starts a fresh interpreter per turn. A direct Worker uses the portable engine. See [state and deployment details](docs/stateless.md) for requirements and tradeoffs.

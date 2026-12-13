@@ -130,6 +130,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
     if args.engine == "sdk":
         dockerfile += "RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11\n"
         dockerfile += "RUN pip install --no-cache-dir livekit-plugins-openai==1.8.11 && pip check\n"
+        if getattr(args, "mcp_http", None):
+            dockerfile += "RUN pip install --no-cache-dir mcp==2.3.0 && pip check\n"
     if args.requirements:
         # Only an explicitly supplied container dependency list goes into the context.
         (root / "requirements.txt").write_bytes(args.requirements.read_bytes())
@@ -170,16 +172,16 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 COPY --from=builder /wheels /usr/local/lib/python3.12/site-packages/
 """
-    dockerfile += """COPY main.py ./
+    dockerfile += """COPY --chmod=0444 main.py ./
 USER 65534:65534
 EXPOSE 8080
 CMD ["python","main.py","8080"]
 """
     if args.target == "aws-image":
         dockerfile = (
-            dockerfile.split("COPY main.py ./")[0]
+            dockerfile.split("COPY --chmod=0444 main.py ./")[0]
             + """RUN pip install --no-cache-dir awslambdaric==4.2.3 && pip check
-COPY main.py ./
+COPY --chmod=0444 main.py ./
 USER 65534:65534
 ENTRYPOINT ["python","-m","awslambdaric"]
 CMD ["main.handler"]

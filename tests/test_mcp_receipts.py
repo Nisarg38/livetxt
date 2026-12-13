@@ -14,7 +14,13 @@ from mcp.server.mcpserver import MCPServer
 from test_mcp_handoff import runner
 
 from livetxt.action_protocol import conversation_scope, session_headers
-from livetxt.receipts import ActionConflict, ActionDenied, TextBinding, transact_mcp
+from livetxt.receipts import (
+    ActionConflict,
+    ActionDenied,
+    TextBinding,
+    query_mcp,
+    transact_mcp,
+)
 
 SOURCE = """
 import os
@@ -32,7 +38,7 @@ if __name__=="__main__":
 
 
 @contextmanager
-def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None):
+def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None, private=False):
     service = MCPServer("shop")
     writes = []
     reads = []
@@ -90,6 +96,43 @@ def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None):
             )
             return await send({"type": "http.response.body", "body": b""})
         headers = httpx.Headers(scope["headers"])
+        if (
+            private
+            and msg["method"] == "tools/call"
+            and msg["params"]["name"] == "lookup"
+        ):
+
+            def read(conn, owner, payload):
+                reads.append((owner, payload["arguments"]["query"]))
+                return {
+                    "content": [{"type": "text", "text": owner}],
+                    "structuredContent": {"result": owner},
+                }
+
+            try:
+                result = query_mcp(
+                    db,
+                    secret,
+                    scope["headers"],
+                    body,
+                    tool="lookup",
+                    authorize=authorize,
+                    read=read,
+                )
+                data = json.dumps(
+                    {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+                ).encode()
+                status = 200
+            except ActionDenied:
+                status, data = 403, b""
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": status,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            return await send({"type": "http.response.body", "body": data})
         if msg["method"] != "tools/call" or msg["params"]["name"] == "lookup":
             if msg["method"] != "tools/call":
                 assert "x-livetxt-signature" not in headers
