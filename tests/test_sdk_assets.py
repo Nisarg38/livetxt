@@ -335,3 +335,53 @@ def test_container_manifest_refuses_local_paths(tmp_path, monkeypatch, capsys, o
     with pytest.raises(SystemExit):
         main()
     assert "local path" in capsys.readouterr().err
+
+
+def test_dynamic_package_assets_from_cold_child(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "worker.py"
+    prompt = tmp_path / "support" / "prompts" / "nested" / "facts.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("immutable facts")
+    worker.write_text("""
+from importlib.resources import files
+from livekit.agents import Agent,AgentServer,AgentSession,cli
+server=AgentServer()
+def read(package):
+    return (files(package)/"prompts"/"nested"/"facts.md").read_text()
+@server.rtc_session()
+async def entry(ctx):
+    session=AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=Agent(instructions="test"))
+    await session.say(read("support"))
+if __name__=="__main__":
+    cli.run_app(server)
+""")
+    cmd = [
+        Path(sys.executable).parent / "livetxt",
+        "dev",
+        worker,
+        "--target",
+        "python",
+        "--engine",
+        "sdk",
+        "--simulate",
+        "--asset",
+        prompt,
+    ]
+    with serve(cmd, tmp_path) as host:
+        prompt.unlink()
+        body = {
+            "conversation": "case",
+            "id": "1",
+            "input": "help",
+            "model_frames": ["done"],
+        }
+        r = httpx.post(host + "/v1/run", json=body, timeout=90)
+        assert r.status_code == 200 and r.json()["messages"] == [
+            "immutable facts",
+            "done",
+        ], r.text[:160]
+        body.update(state=r.json()["state"], id="2")
+        r = httpx.post(host + "/v1/run", json=body, timeout=90)
+        assert r.status_code == 200 and r.json()["messages"] == ["done"], r.text[:160]

@@ -343,3 +343,5 @@ Read-only built-in `open()` calls in bundled source are restricted to files supp
 ### Mixed audio and text imports
 
 The portable engine accepts Hume TTS and VoiceById, AssemblyAI STT, MiniMax TTS and the ElevenLabs pronunciation dictionary configuration as voice settings. Audio is elided. SDK simulation also accepts AWS and Baseten LLM constructors for scripted turns. Real text model plugins still require their dependencies. SDK startup reports an uncaught missing module as HTTP 503, with the module name in development. A name used only for type checking can stay unresolved in a dataclass. An annotation needed to validate a tool must still resolve at runtime.
+
+For SDK templates, repeat `--asset support/prompts/nested/facts.md` for each file in the template tree. A dynamic `importlib.resources.files("support")` resolves to the package directory in the fresh child process when it contains declared assets. Nested templates can be loaded by path, including through a Jinja filesystem loader. Include every template dependency explicitly. The build does not copy surrounding directories.

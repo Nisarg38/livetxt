@@ -3048,6 +3048,25 @@ class Turn:
         local_importlib = ModuleType("importlib")
         vars(local_importlib).update(vars(importlib))
         local_importlib.import_module = import_module
+        if ENGINE == "sdk" and "SDK_ASSETS" in globals():
+            from pathlib import Path
+            asset_root = Path.cwd()
+            resources = ModuleType("importlib.resources")
+            vars(resources).update(vars(importlib.resources))
+
+            def package_files(package):
+                name = package if isinstance(package, str) else package.__name__
+                if not name or not all(part.isidentifier() for part in name.split(".")):
+                    self.reject(Failure("Invalid SDK resource package", 409))
+                prefix = name.replace(".", "/") + "/"
+                if any(path.startswith(prefix) for path in SDK_ASSETS):
+                    return asset_root / prefix
+                if name in PACKAGES:
+                    self.reject(Failure("No SDK assets for package. Use --asset", 409))
+                return importlib.resources.files(package)
+
+            resources.files = package_files
+            local_importlib.resources = resources
         self.modules["importlib"] = local_importlib
 
         def imports(name, globals=None, locals=None, fromlist=(), level=0):
