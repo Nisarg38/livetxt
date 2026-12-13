@@ -1,5 +1,6 @@
 """Offline comparison of a continuous SDK session with disposable SDK turns."""
 
+import ast
 import asyncio
 import dataclasses
 import hashlib
@@ -33,7 +34,42 @@ FILES = [
     "warm-transfer/twilio_connector_warm_transfer.py",
     "warm-transfer/warm_transfer.py",
 ]
-assert len(FILES) == 18
+EXCLUDED = {
+    "avatar/agent.py": "live avatar session",
+    "avatar/inference_agent.py": "live avatar session",
+    "browser_agent.py": "browser playback and room tracks",
+    "other/transcription/multi-user-transcriber.py": "participant audio transcription",
+    "other/translation/multi-user-translator.py": "participant audio translation",
+    "primitives/echo-agent.py": "echoes audio frames",
+    "primitives/room_stats.py": "realtime model and RTC stats",
+    "telephony/amd.py": "SIP answering machine detection",
+    "telephony/bank-ivr/ivr_navigator_agent.py": "IVR keypad navigation",
+    "telephony/bank-ivr/ivr_system_agent.py": "IVR keypad input",
+    "telephony/basic_dtmf_agent.py": "DTMF input",
+}
+
+
+def inventory(base):
+    """Account for every run_app worker in the hash-pinned examples tree."""
+    files = list(base.rglob("*.py"))
+    workers = {
+        path.relative_to(base).as_posix()
+        for path in files
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_app"
+            for node in ast.walk(ast.parse(path.read_bytes()))
+        )
+    }
+    expected = set(FILES) | set(EXCLUDED)
+    assert len(files) == 83 and len(workers) == 29
+    assert len(set(FILES)) == len(FILES) == 18 and not set(FILES).intersection(EXCLUDED)
+    assert workers == expected, sorted(workers ^ expected)
+    print(
+        f"Inventory: {len(files)} Python files, {len(workers)} workers, "
+        f"{len(FILES)} candidates, {len(EXCLUDED)} excluded"
+    )
 
 
 def tool(fn, **args):
@@ -811,6 +847,13 @@ def gate(archive, select):
                     file = base.joinpath(*bits[2:])
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_bytes(src.extractfile(m).read())
+        inventory(base)
+        if select == ["--inventory"]:
+            for key in FILES:
+                print("candidate", key)
+            for key, reason in EXCLUDED.items():
+                print("excluded", key, reason)
+            return
         extras = {
             "state_tracking.py": (
                 os.getenv("LIVETXT_STATE_EXAMPLE"),

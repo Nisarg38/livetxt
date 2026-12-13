@@ -34,7 +34,9 @@ The signed state carries the agent ID and ordered top-level tool IDs. Duplicate 
 
 At activation, LiveTxt records a conversation-specific HMAC of public instance fields whose values are plain strings, integers, finite floats, booleans or `None`. It checks the original values on turn completion and the reconstructed values before accepting the next input. A changed environment setting can therefore require a new conversation. The fingerprint does not add the field values themselves to state. Instructions, history and userdata remain visible. The single-turn worker receives a derived configuration key, never the parent state signing key.
 
-These checks cannot establish equivalence of tool implementations with the same IDs, nested toolsets, slots, private fields, closures or mutable objects. For example, appending to a list stored only on `self` can still silently lose data. Store the list in typed userdata instead.
+The default check also fingerprints public fields that are plain lists, dictionaries or tuples. It includes their contents, iteration order and shared references. For example, appending an item to a new list stored only on `self.cart` fails the turn with 422. If `self.cart` refers to `session.userdata.cart`, the check tracks that reference and the items travel in userdata. This works through nested containers. Opaque elements outside userdata require an agent codec. States issued before this check for agents with public containers can require a new conversation.
+
+When you supply both agent codec functions, they take responsibility for all agent containers. Decide explicitly what to save. The scalar, tool and constructor checks still run. Neither path can establish equivalence of same-ID tool implementations, nested toolsets, slot attributes, private fields, closures or arbitrary objects. For example, a private list kept only on `self._cart` can still silently lose data.
 
 ## Entrypoint code after start
 
