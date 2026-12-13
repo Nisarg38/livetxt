@@ -147,3 +147,50 @@ def local(queue):
         project = Project(worker, "python", engine)
         assert len(project.state_warnings) == 2
         assert all("isolates conversations" in w for w in project.state_warnings)
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_generated_import_fallback(engine):
+    from agent_harness import run_agent
+
+    source = """
+from livekit.agents import Agent, AgentServer, AgentSession, cli
+from stamp import tag
+server = AgentServer()
+@server.rtc_session()
+async def entry(ctx):
+    session = AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=Agent(instructions="hello"))
+    await session.say(tag)
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    files = {
+        "stamp/__init__.py": """
+try:
+    from .generated import tag
+except (ImportError, ValueError):
+    tag = "local"
+"""
+    }
+    for expected in ("local", "published"):
+        [(status, body)] = run_agent(
+            source,
+            engine=engine,
+            extra_files=files,
+            turns=[{"input": "hello", "model_frames": ["ok"]}],
+        )
+        assert status == 200 and body["messages"] == [expected, "ok"], body
+        files["stamp/generated.py"] = "tag='published'"
+
+
+def test_unhandled_generated_import_remains_a_build_error(tmp_path):
+    worker = tmp_path / "agent.py"
+    worker.write_text("import stamp")
+    module = tmp_path / "stamp"
+    module.mkdir()
+    (module / "__init__.py").write_text(
+        "try:\n    from .generated import tag\nexcept ValueError:\n    pass"
+    )
+    with pytest.raises(ValueError, match="missing local module stamp.generated"):
+        collect(worker)

@@ -664,6 +664,36 @@ class Project:
             for parent in ast.walk(tree)
             for child in ast.iter_child_nodes(parent)
         }
+
+        def include_import(module, statement, where):
+            # A project may supply its own fallback for generated modules
+            # that only exist in a distribution built by CI. Never suppress
+            # checks for an installed dependency or an existing source file.
+            parent = parents.get(statement)
+            root, dot, _ = module.partition(".")
+            if (
+                dot
+                and isinstance(parent, ast.Try)
+                and statement in parent.body
+                and (self.root / root / "__init__.py").is_file()
+                and not self.location(module)
+                and not self.root.joinpath(*module.split(".")).is_dir()
+            ):
+                for handler in parent.handlers:
+                    caught = handler.type
+                    types = caught.elts if isinstance(caught, ast.Tuple) else [caught]
+                    if any(
+                        isinstance(t, ast.Name)
+                        and t.id in ("ImportError", "ModuleNotFoundError")
+                        for t in types
+                    ):
+                        self.include(root, where)
+                        self.warnings.append(
+                            f"{where}: missing optional local module {module}. The application's import handler will run."
+                        )
+                        return
+            self.include(module, where)
+
         for node in ast.walk(tree):
             where = (
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name
@@ -702,7 +732,7 @@ class Project:
             if isinstance(node, ast.Import):
                 for a in node.names:
                     self.check_import(where, a.name)
-                    self.include(a.name, where)
+                    include_import(a.name, node, where)
             elif isinstance(node, ast.ImportFrom):
                 try:
                     module = importlib.util.resolve_name(
@@ -717,7 +747,7 @@ class Project:
                     and any(a.name == "gather" for a in node.names)
                 ):
                     self.replay_risks.append(f"{where}: unrecorded asyncio task")
-                self.include(module, where)
+                include_import(module, node, where)
                 for a in node.names:
                     self.check_import(where, module + "." + a.name)
                     self.include(module + "." + a.name, where, True)

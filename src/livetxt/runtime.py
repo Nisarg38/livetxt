@@ -3034,6 +3034,10 @@ class Turn:
                     if child in PROGRAMS and not hasattr(obj, part):
                         execute(child)
                 return obj if fromlist else self.modules[root]
+            if root in PROGRAMS:
+                # Missing package members must trigger the same import handler
+                # as CPython, even if the package is still being initialized.
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
             if ENGINE == "sdk" and (
                 name == "livekit.plugins" or name.startswith("livekit.plugins.")
             ):
