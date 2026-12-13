@@ -2,7 +2,17 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full comparisons ran at `37b29af` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The latest full comparisons used the gate at `a5170de` and runtime at `37b29af` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+
+The [machine-readable results](sdk-matrix.json) agree across versions. Each archive run recorded 20 matched turns, 34 scripted model calls, six tool calls and one expected tool error. The two supplemental examples exercise handoffs separately.
+
+| First request outcome | Examples per SDK | Interpretation |
+| --- | ---: | --- |
+| Matched through the final turn | 10 | Seven used the offline model factory alone. Three also used retrieval doubles. |
+| Required media refusal | 4 | One background audio player, one realtime model and two phone transfers. Returning success would fail the comparison. |
+| Compatibility gap | 4 | Two workers suspend tasks across messages. Front desk needs a calendar codec. Healthcare needs application state and an explicit policy for its transfer tool. |
+
+The configured lookup results stay outside the ten matches. Booking still suspends a task and a transfer still needs live media. All six tests of refusal classification and event counting passed on each SDK.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -130,12 +140,21 @@ export LIVETXT_STATE_EXAMPLE="$PWD/state_tracking.py"
 export LIVETXT_TRANSFER_EXAMPLE="$PWD/agent_transfer.py"
 python -m pytest -q tests/core
 python tests/core/gate.py agents-1.8.11.tar.gz --inventory
-python tests/core/gate.py agents-1.8.11.tar.gz
+python tests/core/gate.py agents-1.8.11.tar.gz > "gate-$VERSION.log"
 ```
+
+Keep the stdout log from each environment, including the final `GATE_REPORT` record. Check the exit status before combining results. To reproduce the [JSON matrix](sdk-matrix.json), run the following in the same checkout with both logs present.
+
+```sh
+python tests/core/matrix.py gate-1.8.11.log gate-1.9.2.log > matrix.json
+diff -u docs/sdk-matrix.json matrix.json
+```
+
+The matrix includes only the main scripted turns for each example. Additional concurrent users, retries and negative probes do not increase those counts. Handoffs exclude the initial agent selection. The generator rejects partial runs, unexpected failures, mismatched archives, a different harness revision and duplicate versions.
 
 The inventory command verifies the archive SHA-256 and parses all 83 example files before running any worker. It lists every `run_app` entrypoint and checks that each appears exactly once in the two lists. The 11 exclusions cover two live avatars, browser playback, two multi-user audio services, audio echo, RTC statistics and four telephony workflows. Inventory mode does not run a conversation.
 
-A comparison exits 0 when all selected examples match, 1 when only known refusals remain, and 2 for unexpected failures or divergences. Each known refusal requires HTTP-equivalent status 422 and a specific reason. A 500 or timeout never counts as an expected refusal. Append path substrings to select a subset. Each supplemental example is hash-checked and counted separately from the SDK archive. Select only the two supplemental workers by appending `state_tracking agent_transfer`.
+A comparison exits 0 when all selected examples match, 1 when only known refusals remain, and 2 for unexpected failures or divergences. Each known refusal requires HTTP-equivalent status 422 and a specific reason. Only the first unconfigured request can qualify. An error during a retry or a later turn, a 500 or a timeout fails the comparison. A successful text response from any of the four required media refusals also fails the comparison. Append path substrings to select a subset. Each supplemental example is hash-checked and counted separately from the SDK archive. Select only the two supplemental workers by appending `state_tracking agent_transfer`.
 
 ## Fresh-install and request checks
 
@@ -256,22 +275,22 @@ At `4669d93`, all six fresh containers passed. At `4bc6bb8`, a second image pack
 
 ## Container measurement
 
-Measured at local revision `4669d93` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `37b29af` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,068 ms |
-| Server process launch to healthy | 573 ms |
-| First turn after health | 2,124 ms |
-| Warm p50, turns 2–20 | 2,098 ms |
-| Warm p95, turns 2–20 | 2,133 ms |
-| Peak sampled aggregate RSS | 155,264 KiB |
+| Docker launch to healthy, local image | 993 ms |
+| Server process launch to healthy | 547 ms |
+| First turn after health | 2,103 ms |
+| Warm p50, turns 2–20 | 2,081 ms |
+| Warm p95, turns 2–20 | 2,215 ms |
+| Peak sampled aggregate RSS | 155,584 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-3016 3805 4725 5643 6562 7483 8402 9319 10238 11165
-12088 13009 13931 14850 15772 16689 17610 18530 19451 20371
+3016 3803 4720 5638 6558 7477 8396 9315 10231 11157
+12080 13002 13918 14838 15760 16680 17600 18519 19440 20362
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.

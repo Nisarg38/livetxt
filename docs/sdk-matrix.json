@@ -1,0 +1,362 @@
+[
+  {
+    "archive": {
+      "data_capture_sim/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "suspended AgentTask",
+        "status": 422
+      },
+      "drive_thru/agent.py": {
+        "outcome": "required_media_refusal",
+        "reason": "Background audio",
+        "status": 422
+      },
+      "expressive_agent/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "frontdesk/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "FakeCalendar",
+        "status": 422
+      },
+      "healthcare/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "WarmTransferTask",
+        "status": 422
+      },
+      "homepage/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "hotel_receptionist/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 7,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "inference/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "survey/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "suspended AgentTask",
+        "status": 422
+      },
+      "voice_agents/basic_agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 5,
+        "tool_errors": 1,
+        "tools": 2,
+        "turns": 2
+      },
+      "voice_agents/gpt_live_decisions.py": {
+        "outcome": "required_media_refusal",
+        "reason": "Realtime model",
+        "status": 422
+      },
+      "voice_agents/llamaindex-rag/chat_engine.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 0,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "voice_agents/llamaindex-rag/query_engine.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "voice_agents/llamaindex-rag/retrieval.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 2,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "voice_agents/mcp/mcp-agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "voice_agents/otel_trace.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "warm-transfer/twilio_connector_warm_transfer.py": {
+        "outcome": "required_media_refusal",
+        "reason": "TwilioConnectorWarmTransferTask",
+        "status": 422
+      },
+      "warm-transfer/warm_transfer.py": {
+        "outcome": "required_media_refusal",
+        "reason": "WarmTransferTask",
+        "status": 422
+      }
+    },
+    "archive_sha256": "558a416d9eedbf2dc108882fac79c8314c89aececc517f6ea721b7b418b9159b",
+    "configured": {
+      "frontdesk/agent.py": {
+        "codec_sha256": "8cb8ee3fdd7e9354582f8a852fc94ed4d7606457a1edf23508e3d0b33f8dbd97",
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 7,
+        "tool_errors": 1,
+        "tools": 3,
+        "turns": 3
+      },
+      "healthcare/agent.py": {
+        "codec_sha256": "8e605104a849253329b51c0a5779d74d8eb2e97c65e72ff4120c3865b379a1de",
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 5,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 2
+      }
+    },
+    "gate_sha256": "513695a9ff3db4fc94c74ea3724afc8e42b82c4a422212b932ab13ccdb7002a0",
+    "sdk": "1.8.11",
+    "supplemental": {
+      "agent_transfer.py": {
+        "handoffs_after_start": 2,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 4
+      },
+      "state_tracking.py": {
+        "handoffs_after_start": 1,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 6,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 3
+      }
+    },
+    "unexpected_failures": []
+  },
+  {
+    "archive": {
+      "data_capture_sim/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "suspended AgentTask",
+        "status": 422
+      },
+      "drive_thru/agent.py": {
+        "outcome": "required_media_refusal",
+        "reason": "Background audio",
+        "status": 422
+      },
+      "expressive_agent/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "frontdesk/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "FakeCalendar",
+        "status": 422
+      },
+      "healthcare/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "WarmTransferTask",
+        "status": 422
+      },
+      "homepage/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "hotel_receptionist/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 7,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "inference/agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "survey/agent.py": {
+        "outcome": "compatibility_gap",
+        "reason": "suspended AgentTask",
+        "status": 422
+      },
+      "voice_agents/basic_agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 5,
+        "tool_errors": 1,
+        "tools": 2,
+        "turns": 2
+      },
+      "voice_agents/gpt_live_decisions.py": {
+        "outcome": "required_media_refusal",
+        "reason": "Realtime model",
+        "status": 422
+      },
+      "voice_agents/llamaindex-rag/chat_engine.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 0,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "voice_agents/llamaindex-rag/query_engine.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 3,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "voice_agents/llamaindex-rag/retrieval.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": true,
+        "scripted_calls": 2,
+        "tool_errors": 0,
+        "tools": 0,
+        "turns": 2
+      },
+      "voice_agents/mcp/mcp-agent.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "voice_agents/otel_trace.py": {
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 1,
+        "turns": 2
+      },
+      "warm-transfer/twilio_connector_warm_transfer.py": {
+        "outcome": "required_media_refusal",
+        "reason": "TwilioConnectorWarmTransferTask",
+        "status": 422
+      },
+      "warm-transfer/warm_transfer.py": {
+        "outcome": "required_media_refusal",
+        "reason": "WarmTransferTask",
+        "status": 422
+      }
+    },
+    "archive_sha256": "558a416d9eedbf2dc108882fac79c8314c89aececc517f6ea721b7b418b9159b",
+    "configured": {
+      "frontdesk/agent.py": {
+        "codec_sha256": "8cb8ee3fdd7e9354582f8a852fc94ed4d7606457a1edf23508e3d0b33f8dbd97",
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 7,
+        "tool_errors": 1,
+        "tools": 3,
+        "turns": 3
+      },
+      "healthcare/agent.py": {
+        "codec_sha256": "8e605104a849253329b51c0a5779d74d8eb2e97c65e72ff4120c3865b379a1de",
+        "handoffs_after_start": 0,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 5,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 2
+      }
+    },
+    "gate_sha256": "513695a9ff3db4fc94c74ea3724afc8e42b82c4a422212b932ab13ccdb7002a0",
+    "sdk": "1.9.2",
+    "supplemental": {
+      "agent_transfer.py": {
+        "handoffs_after_start": 2,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 4,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 4
+      },
+      "state_tracking.py": {
+        "handoffs_after_start": 1,
+        "outcome": "matched",
+        "rag_doubles": false,
+        "scripted_calls": 6,
+        "tool_errors": 0,
+        "tools": 2,
+        "turns": 3
+      }
+    },
+    "unexpected_failures": []
+  }
+]
