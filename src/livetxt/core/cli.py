@@ -18,6 +18,7 @@ def package(worker, root):
     app.mkdir()
     pending = [worker]
     copied = set()
+    needs_openai = False
     while pending:
         file = pending.pop()
         if file in copied:
@@ -42,6 +43,14 @@ def package(worker, root):
                     isinstance(node, ast.ImportFrom) and node.module and not node.level
                 ):
                     names = [node.module]
+                    if node.module == "livekit.plugins":
+                        names.extend(f"{node.module}.{a.name}" for a in node.names)
+                if any(
+                    n == "livekit.plugins.openai"
+                    or n.startswith("livekit.plugins.openai.")
+                    for n in names
+                ):
+                    needs_openai = True
                 for name in names:
                     base = worker.parent / name.split(".")[0]
                     if base.is_dir() and base not in copied:
@@ -80,9 +89,10 @@ def package(worker, root):
     ]:
         shutil.copyfile(file, root / file.relative_to(package.parent.parent))
     deps = worker.parent / "requirements.txt"
+    extra = "livekit-plugins-openai==1.8.11\n" if needs_openai else ""
     (root / "requirements.txt").write_text(
         "livekit-agents==1.8.11\npython-dotenv\nuvicorn>=0.30\n"
-        + (deps.read_text() if deps.exists() else "")
+        + (deps.read_text() if deps.exists() else extra)
     )
     (root / "Dockerfile").write_text(
         """FROM python:3.12-slim-trixie

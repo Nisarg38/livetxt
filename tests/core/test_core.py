@@ -935,3 +935,21 @@ async def job(ctx):
     worker.write_text(source.replace("llm=openai.realtime.", "llm=plugin."))
     with pytest.raises(ValueError, match="Realtime model"):
         preflight(worker)
+
+
+def test_package_openai_agent_dependency(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("from livekit.plugins import openai\n")
+    for name, requirement in [
+        ("auto", "livekit-plugins-openai==1.8.11"),
+        ("custom", "livekit-plugins-openai>=1.8.11"),
+    ]:
+        if name == "custom":
+            (tmp_path / "requirements.txt").write_text(requirement + "\n")
+        out = tmp_path / name
+        out.mkdir()
+        package(worker, out)
+        lines = (out / "requirements.txt").read_text().splitlines()
+        assert [s for s in lines if s.startswith("livekit-plugins-openai")] == [
+            requirement
+        ]
