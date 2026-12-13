@@ -50,6 +50,14 @@ def steps(key):
             "Sunny",
         ]
         second = [tool("lookup_weather", location="Bad"), "Missing coordinates"]
+    if key.endswith("otel_trace.py"):
+        return [
+            [
+                "Weather in Paris?",
+                ["Welcome", tool("lookup_weather", location="Paris"), "Sunny"],
+            ],
+            ["What was the temperature?", ["70 degrees."]],
+        ]
     if key.startswith("drive_thru"):
         first = [tool("order_regular_item", item_id="fries", size="M"), "Added"]
         second = [tool("list_order_items"), "Cart"]
@@ -234,7 +242,10 @@ async def reference(file, seq, model):
     async def noop(*a, **kw):
         pass
 
-    agents.inference.STT = agents.inference.TTS = lambda *a, **kw: None
+    if file.name == "otel_trace.py":
+        os.environ["LIVEKIT_API_KEY"] = os.environ["LIVEKIT_API_SECRET"] = "local"
+    else:
+        agents.inference.STT = agents.inference.TTS = lambda *a, **kw: None
 
     class Detector:
         def __init__(self, **kwargs):
@@ -465,9 +476,10 @@ def exercise(file, key):
             return
         raise AssertionError("Changed retry or foreign state accepted")
 
-    def cold(req):
+    def cold(req, frames=None):
         validator.validate(req)
-        frames = seq[int(req["id"])][1]
+        if frames is None:
+            frames = seq[int(req["id"])][1]
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "script.json").write_text(json.dumps([key, frames]))
@@ -544,6 +556,28 @@ def exercise(file, key):
         )
         assert any(e[0] == "output" and e[2] == policy for e in rows[0]["events"])
         assert rows[0]["userdata"]["db"] == rows[1]["userdata"]["db"]
+    if key.endswith("otel_trace.py"):
+        assert all(row["agent"] == "Kelly" for row in rows)
+        assert any(
+            e[:3]
+            == ["output", "lookup_weather", "sunny with a temperature of 70 degrees."]
+            for e in rows[0]["events"]
+        )
+        try:
+            cold(
+                dict(
+                    input="Transfer me to Alloy",
+                    id="2",
+                    conversation="test",
+                    state=state,
+                ),
+                [tool("transfer_to_alloy"), "Transfer failed"],
+            )
+        except TurnError as exc:
+            assert exc.status == 422 and "Realtime model unavailable" in str(exc), exc
+            print("Realtime handoff refused before initialization", flush=True)
+        else:
+            raise AssertionError("Realtime transfer unexpectedly succeeded")
     expected = continuous(file, seq)
     assert before == file.read_bytes()
     if key.startswith("drive_thru"):
@@ -577,7 +611,6 @@ REFUSALS = {
     "healthcare/agent.py": "WarmTransferTask",
     "survey/agent.py": "suspended AgentTask",
     "voice_agents/gpt_live_decisions.py": "Realtime model",
-    "voice_agents/otel_trace.py": "Realtime model",
     "warm-transfer/twilio_connector_warm_transfer.py": "TwilioConnectorWarmTransferTask",
     "warm-transfer/warm_transfer.py": "WarmTransferTask",
 }

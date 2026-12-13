@@ -1,5 +1,6 @@
 """All SDK host adaptations. This module is loaded only in a disposable child."""
 
+import ast
 import asyncio
 import importlib
 import inspect
@@ -15,7 +16,7 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
-from .policy import voice_model
+from .policy import mixed_models, voice_model
 from .state import (
     Unsupported,
     data_of,
@@ -162,7 +163,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
             ):
                 kwargs.pop(key, None)
             model = kwargs.get("llm")
-            if isinstance(model, str):
+            if isinstance(model, (str, llm.RealtimeModel)):
                 require_text(model)
             self.unconfigured = (
                 isinstance(model, str)
@@ -191,6 +192,8 @@ async def open_worker(file, request, prior, model_factory, config_key):
             super().emit(event, arg)
 
         async def _update_activity(self, agent, **kw):
+            if isinstance(agent.llm, llm.RealtimeModel):
+                require_text(agent.llm)
             if (
                 self.unconfigured
                 and type(agent).llm_node is agents.Agent.llm_node
@@ -294,7 +297,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
             return self._speech(super().generate_reply, **kwargs)
 
     def require_text(model):
-        if voice_model(model):
+        if isinstance(model, llm.RealtimeModel) or voice_model(model):
             reason = (
                 "Realtime, duplex or translation model detected. Select a text LLM."
             )
@@ -327,6 +330,25 @@ async def open_worker(file, request, prior, model_factory, config_key):
     agents.cli.run_app = lambda server, **kw: captured.append(server)
     agents.inference.STT = agents.inference.TTS = agents.inference.TurnDetector = Media
     agents.BackgroundAudioPlayer = Media
+
+    def speech_adapter(adapter, field):
+        class SpeechAdapter(adapter):
+            def __new__(cls, *args, **kwargs):
+                models = args[0] if args else kwargs.get(field, ())
+                if isinstance(models, (list, tuple)) and any(
+                    isinstance(m, Media) for m in models
+                ):
+                    warnings.warn(
+                        f"Text mode ignores {field} fallback configuration.",
+                        stacklevel=2,
+                    )
+                    return Media()
+                return super().__new__(cls)
+
+        return SpeechAdapter
+
+    agents.stt.FallbackAdapter = speech_adapter(agents.stt.FallbackAdapter, "stt")
+    agents.tts.FallbackAdapter = speech_adapter(agents.tts.FallbackAdapter, "tts")
     ctx = None
 
     def current_job(*, required=True):
@@ -358,7 +380,24 @@ async def open_worker(file, request, prior, model_factory, config_key):
     app = sys.modules["__main__"] = ModuleType("__main__")
     app.__file__ = str(file)
     sys.argv[:] = [str(file)]
-    code = compile(file.read_bytes(), str(file), "exec")
+    source = file.read_bytes()
+    if mixed_models(ast.parse(source)):
+        try:
+            from livekit.plugins import openai
+        except ImportError as exc:
+            raise Unsupported(
+                "Install livekit-plugins-openai for this mixed worker"
+            ) from exc
+
+        class UnsupportedRealtime(openai.realtime.RealtimeModel):
+            def __new__(cls, *args, **kwargs):
+                errors.append(
+                    "Realtime model unavailable in text mode. Select a text LLM."
+                )
+                raise Unsupported(errors[-1])
+
+        openai.realtime.RealtimeModel = UnsupportedRealtime
+    code = compile(source, str(file), "exec")
     exec(code, vars(app))
     if len(captured) != 1:
         raise Unsupported("Expected one cli.run_app registration")
@@ -404,6 +443,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
 
     ctx = NS(
         _telemetry_state=None,
+        _redaction_enabled=True,
         log_context_fields={},
         room=room,
         api=Unavailable(),

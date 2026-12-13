@@ -902,3 +902,36 @@ def test_sdk_error_recovery_and_fatal_failure(tmp_path):
         follow = dict(request, id="two", input="fatal", state=first["state"])
         assert send(follow, 500) == {"error": "Agent failed"}
         assert send(dict(follow, input="retry"))["messages"] == [first["messages"][-1]]
+
+
+def test_realtime_secondary_agent_warning_and_primary_refusal(tmp_path):
+    worker = tmp_path / "worker.py"
+    source = """
+from livekit.plugins import openai
+from livekit.agents import Agent
+
+class TextAgent(Agent):
+    pass
+
+class VoiceAgent(Agent):
+    def __init__(self):
+        super().__init__(instructions="Voice only", llm=openai.realtime.RealtimeModel())
+
+async def job(ctx):
+    await session.start(agent=TextAgent())
+"""
+    worker.write_text(source)
+    with pytest.warns(UserWarning, match="Realtime model on VoiceAgent"):
+        preflight(worker)
+    for startup in (
+        "agent=VoiceAgent()",
+        "agent=pick()",
+        "VoiceAgent()",
+        "agent=agent",
+    ):
+        worker.write_text(source.replace("agent=TextAgent()", startup))
+        with pytest.raises(ValueError, match="Realtime model"):
+            preflight(worker)
+    worker.write_text(source.replace("llm=openai.realtime.", "llm=plugin."))
+    with pytest.raises(ValueError, match="Realtime model"):
+        preflight(worker)
