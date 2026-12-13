@@ -96,6 +96,7 @@ class Project:
         self.target = target
         self.realtime = []
         self.state_warnings = []
+        self.runtime_guards = []
         self.imported_appends = set()
         self.media_requirements = set()
         self.workflows = False
@@ -561,6 +562,36 @@ class Project:
             if changes:
                 self.sources[name] = replace_expressions(self.sources[name], changes)
                 tree = ast.parse(self.sources[name], filename=str(file))
+        if self.engine == "sdk":
+            # Reject these paths before evaluating their arguments. Revisit the
+            # generated AST so diagnostics and line numbers stay aligned.
+            guards = []
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = canonical(node.func)
+                if not (
+                    fn == "os.open"
+                    or fn.endswith((".write_text", ".write_bytes", ".mkdir"))
+                    or (
+                        fn.endswith(".open")
+                        and len(node.args) == 1
+                        and isinstance(node.args[0], ast.Constant)
+                        and node.args[0].value in ("x", "xb")
+                    )
+                ):
+                    continue
+                if fn == "os.mkdir":
+                    continue
+                warning = f"{self.files[name]}:{node.lineno}: {fn} will reject the turn with HTTP 409 in text mode"
+                self.runtime_guards.append(warning)
+                self.warnings.append(warning)
+                if not any(node in ast.walk(existing) for existing, _ in guards):
+                    padding = b"\n" * (node.end_lineno - node.lineno)
+                    guards.append((node, b"__livetxt_deny_file__(" + padding + b")"))
+            if guards:
+                self.sources[name] = replace_expressions(self.sources[name], guards)
+                tree = ast.parse(self.sources[name], filename=str(file))
         adapted = bind_close_waits(tree, self.sources[name])
         if self.engine == "sdk":
             self.sources[name] = adapted
@@ -630,7 +661,11 @@ class Project:
                 except ImportError as e:
                     self.errors.append(f"{where}: {e}")
                     continue
-                if module == "asyncio" and any(a.name == "gather" for a in node.names):
+                if (
+                    self.engine != "sdk"
+                    and module == "asyncio"
+                    and any(a.name == "gather" for a in node.names)
+                ):
                     self.replay_risks.append(f"{where}: unrecorded asyncio task")
                 self.include(module, where)
                 for a in node.names:
@@ -641,9 +676,16 @@ class Project:
                 and node.finalbody
                 and any(isinstance(n, ast.Await) for n in ast.walk(node))
             ):
-                self.replay_risks.append(
-                    f"{where}: finally spanning await may run on suspension"
-                )
+                # The SDK child exits at the boundary without unwinding the
+                # suspended job. Portable suspension unwinds the coroutine.
+                if self.engine == "sdk":
+                    self.warnings.append(
+                        f"{where}: SDK finally blocks can run again during replay"
+                    )
+                else:
+                    self.replay_risks.append(
+                        f"{where}: finally spanning await may run on suspension"
+                    )
             elif isinstance(node, ast.ClassDef):
                 if any("AgentTask" in canonical(b) for b in node.bases):
                     self.tasks.append(name + "." + node.name)
@@ -830,6 +872,11 @@ class Project:
                             f"{where}: open restricted to bundled SDK assets"
                         )
                         continue
+                if self.engine == "sdk" and resolved == "asyncio.gather":
+                    msg = f"{where}: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409"
+                    self.runtime_guards.append(msg)
+                    self.warnings.append(msg)
+                    continue
                 if resolved in (
                     "os.remove",
                     "os.rename",
@@ -927,7 +974,20 @@ class Project:
                     self.warnings.append(
                         f"{where}: {call} cannot execute as a voice operation"
                     )
-                if call.split(".")[-1] in {
+                if self.engine == "sdk" and (
+                    resolved
+                    in ("livekit.api.LiveKitAPI", "livekit.api.livekit_api.LiveKitAPI")
+                    or call.endswith(
+                        (
+                            "ctx.api.sip.create_sip_participant",
+                            "ctx.api.sip.transfer_sip_participant",
+                        )
+                    )
+                ):
+                    msg = f"{where}: {call} will reject the turn with HTTP 409 in text mode"
+                    self.runtime_guards.append(msg)
+                    self.warnings.append(msg)
+                elif call.split(".")[-1] in {
                     "AvatarSession",
                     "GetDtmfTask",
                     "BrowserSession",

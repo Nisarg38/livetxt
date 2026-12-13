@@ -49,6 +49,8 @@ def build(
         text_model=text_model,
         sdk_assets=bool(assets),
     )
+    for warning in project.runtime_guards:
+        print("Guard:", warning, file=sys.stderr)
     for warning in project.state_warnings:
         if not shared_append or f"--shared-append {shared_append} " not in warning:
             print("Warning:", warning, file=sys.stderr)
@@ -266,6 +268,9 @@ def select_cloudflare(args):
         text_model=args.text_model,
         sdk_assets=bool(args.asset),
     )
+    if args.plan:
+        for warning in sdk.runtime_guards:
+            print("Guard:", warning, file=sys.stderr)
     blockers = list(dict.fromkeys(sdk.errors + sdk.replay_risks))
     if args.plan and (incompatible or blockers):
         explain_blockers("Workers", portable.errors)

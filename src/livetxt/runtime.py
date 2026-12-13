@@ -2359,6 +2359,12 @@ class Turn:
                 pass
             raise Failure("Collection record changed after append", 409)
 
+    def deny_file(self):
+        self.reject(Failure("Local file operation unavailable in text mode", 409))
+
+    def deny_sip(self, *args, **kw):
+        self.reject(Failure("SIP operations unavailable in text mode", 409))
+
     def reject(self, exc):
         # An application catching an adapter error cannot turn an ambiguous
         # external write or a denied tool binding into a successful turn.
@@ -2851,6 +2857,14 @@ class Turn:
 
         def import_module(name, package=None):
             resolved = resolve_name(name, package)
+            if ENGINE == "sdk" and resolved == "asyncio":
+                return self.modules["asyncio"]
+            if ENGINE == "sdk" and resolved in (
+                "livekit",
+                "livekit.api",
+                "livekit.api.livekit_api",
+            ):
+                return imports(resolved, fromlist=("*",))
             if resolved in PROGRAMS:
                 return execute(resolved)
             return importlib.import_module(name, package)
@@ -2985,6 +2999,7 @@ class Turn:
                 if "SDK_ASSETS" in globals():
                     module.__builtins__["open"] = sdk_asset_reader(self)
                 module.__livetxt_close_wait__ = self.wait_for_close
+                module.__livetxt_deny_file__ = self.deny_file
             module.__package__ = PACKAGES[name]
             module.__file__ = FILES[name]
             if PACKAGES[name] == name:
@@ -3138,9 +3153,13 @@ class Turn:
             log_context_fields={},
             proc=Options(userdata={}),
             api=NS(
+                sip=NS(
+                    create_sip_participant=self.deny_sip,
+                    transfer_sip_participant=self.deny_sip,
+                ),
                 room=NS(
                     delete_room=lambda *a, **kw: unsupported_room_delete(self, *a, **kw)
-                )
+                ),
             ),
             add_shutdown_callback=self.callbacks.append,
         )

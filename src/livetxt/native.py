@@ -611,7 +611,41 @@ def sdk_modules(turn):
         inference=inference,
         job=proxy(agents.job, get_job_context=lambda required=True: turn.ctx),
     )
-    turn.modules["livekit"] = proxy(livekit, agents=interface)
+    # Keep request types available to mixed voice/text projects. Never give
+    # application imports the client that can perform room or SIP operations.
+    from livekit import api
+
+    def deny_client(*args, **kwargs):
+        turn.reject(Failure("LiveKit server API unavailable in text mode", 409))
+
+    def gather(*items, return_exceptions=False):
+        # Joining already scheduled work introduces no new tasks. Permit
+        # asynchronous closers only for explicit best-effort cleanup.
+        def supported(item):
+            return isinstance(item, asyncio.Future) or (
+                return_exceptions is True
+                and inspect.iscoroutine(item)
+                and item.cr_code.co_name == "aclose"
+            )
+
+        if not all(map(supported, items)):
+            for item in items:
+                if (
+                    inspect.iscoroutine(item)
+                    and inspect.getcoroutinestate(item) == inspect.CORO_CREATED
+                ):
+                    item.close()
+            turn.reject(
+                Failure(
+                    "Concurrent coroutine scheduling unavailable in SDK replay", 409
+                )
+            )
+        return asyncio.gather(*items, return_exceptions=return_exceptions)
+
+    turn.modules["asyncio"] = proxy(asyncio, gather=gather)
+    api_view = proxy(api, LiveKitAPI=deny_client)
+    api_view.livekit_api = proxy(api.livekit_api, LiveKitAPI=deny_client)
+    turn.modules["livekit"] = proxy(livekit, agents=interface, api=api_view)
     # Only imports made by bundled application modules use this clock.
     # The SDK, network timeouts and event loop must keep real time.
     import datetime

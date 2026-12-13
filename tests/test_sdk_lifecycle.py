@@ -235,3 +235,129 @@ if __name__=="__main__":cli.run_app(server)
         assert next(e["output"] for e in body["events"] if e["type"] == "tool") == (
             "pending" if i else "fail"
         )
+
+
+def test_sdk_suspended_finally(tmp_path):
+    path = tmp_path / "worker.py"
+    source = ENTRY.replace(
+        'await closed.wait()\n    session.userdata["closed"]=True',
+        'try:\n        await closed.wait()\n    finally:\n        session.userdata["closed"]=True',
+    )
+    path.write_text(source)
+    assert any("finally" in r for r in Project(path).replay_risks)
+    rows = run_agent(
+        path,
+        engine="sdk",
+        turns=[
+            {"input": "one", "model_frames": ["welcome", "one"]},
+            {"input": "two", "model_frames": ["two"], "end": True},
+        ],
+    )
+    assert [status for status, _ in rows] == [200, 200], rows
+    assert [body["state"]["userdata"]["closed"] for _, body in rows] == [False, True]
+    assert path.read_text() == source
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "api.LiveKitAPI()",
+        "Client()",
+        "getattr(import_module('livekit.api'), 'LiveKitAPI')()",
+        "await ctx.api.sip.create_sip_participant(api.CreateSIPParticipantRequest())",
+        "await ctx.api.sip.transfer_sip_participant(api.TransferSIPParticipantRequest())",
+    ],
+)
+def test_sdk_dormant_voice_branch(tmp_path, operation):
+    path = tmp_path / "worker.py"
+    source = """
+from livekit import api
+from livekit.api import LiveKitAPI as Client
+from importlib import import_module
+from livekit.agents import AgentSession, Agent, AgentServer, cli, function_tool
+server = AgentServer()
+@server.rtc_session()
+async def job(ctx):
+    @function_tool
+    async def dial() -> str:
+        try:
+            OPERATION
+        except Exception:
+            return "caught"
+        return "connected"
+    await AgentSession(llm="openai/gpt-4o-mini").start(
+        agent=Agent(instructions="test", tools=[dial]))
+if __name__ == "__main__":
+    cli.run_app(server)
+""".replace("OPERATION", operation)
+    path.write_text(source)
+    rows = run_agent(
+        path,
+        engine="sdk",
+        turns=[
+            {"input": "hello", "model_frames": ["welcome"]},
+            {"input": "call", "model_frames": [{"name": "dial", "args": {}}, "ok"]},
+        ],
+    )
+    (status, first), (refused, second) = rows
+    assert status == 200 and first["messages"] == ["welcome"]
+    assert refused == 409 and "state" not in second and "events" not in second, second
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        'path.write_text("data")',
+        'path.open("xb")',
+        "os.open(path, os.O_CREAT | os.O_WRONLY)",
+        "await asyncio.gather(asyncio.sleep(0))",
+    ],
+)
+def test_sdk_guard_rejects_before_commit(tmp_path, operation):
+    marker = tmp_path / "marker"
+    path = tmp_path / "worker.py"
+    path.write_text(
+        ENTRY.replace(
+            "    await ctx.connect()",
+            f"""
+    from pathlib import Path
+    import os
+    path = Path({str(marker)!r})
+    try:
+        {operation}
+    except Exception:
+        pass
+    await ctx.connect()""",
+        )
+    )
+    [(status, body)] = run_agent(
+        path,
+        engine="sdk",
+        turns=[
+            {"input": "hi", "model_frames": ["welcome", "ok"]},
+        ],
+    )
+    assert status == 409 and "state" not in body and "events" not in body, body
+    assert not marker.exists()
+
+
+def test_sdk_join_existing_tasks(tmp_path):
+    path = tmp_path / "worker.py"
+    path.write_text(
+        ENTRY.replace(
+            "    await ctx.connect()",
+            """
+    from asyncio import gather as join
+    task = asyncio.create_task(ctx.connect())
+    assert await join(task, return_exceptions=True) == [None]""",
+        )
+    )
+    rows = run_agent(
+        path,
+        engine="sdk",
+        turns=[
+            {"input": "one", "model_frames": ["welcome", "one"]},
+            {"input": "two", "model_frames": ["two"], "end": True},
+        ],
+    )
+    assert [s for s, _ in rows] == [200, 200], rows
