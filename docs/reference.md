@@ -236,7 +236,7 @@ See [reproduction and compatibility](verification.md) and [optional hosted produ
 
 ### Mutable module collections
 
-The CLI warns when it recognizes a function mutating a module-level collection, including collections imported from a neighboring Python file. The analysis covers direct method calls on named list, set and dictionary literals. Aliasing, attribute assignment and dynamic loads can escape detection. LiveTxt isolates conversations. A module-global list used as an order ledger in a long-running process cannot coordinate different customers here. Store shared business records in a caller-owned service with idempotent writes. A diagnostic does not establish equivalent behavior.
+The CLI refuses detected direct appends to an empty list imported via `from module import name` unless the caller binds it with `--shared-append`. This prevents a worker from reporting a successful write that disappears after the request. For other collection mutations the CLI warns when it recognizes a function mutating a module-level collection, including collections imported from a neighboring Python file. The analysis covers direct method calls on named list, set and dictionary literals. Aliasing, attribute assignment and dynamic loads can escape detection. LiveTxt isolates conversations. A module-global list used as an order ledger in a long-running process cannot coordinate different customers here. Store shared business records in a caller-owned service with idempotent writes. A diagnostic does not establish equivalent behavior.
 
 ### Persist an append-only list
 

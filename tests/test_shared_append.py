@@ -208,3 +208,14 @@ os._exit(77)
             "SELECT count(DISTINCT conversation) FROM collection_records"
         ).fetchone() == (4,)
         assert db.execute("SELECT count(*) FROM outbox").fetchone() == (4,)
+
+
+@pytest.mark.parametrize("args", [["deploy", "--plan"], ["build"], ["check"]])
+def test_imported_append_needs_persistence(worker, monkeypatch, capsys, args):
+    monkeypatch.setattr(sys, "argv", ["livetxt", args[0], str(worker), *args[1:]])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code != 0
+    captured = capsys.readouterr()
+    assert "--shared-append records.ORDERS" in captured.out + captured.err
+    assert not (worker.parent / ".livetxt").exists()

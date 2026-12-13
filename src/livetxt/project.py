@@ -96,6 +96,7 @@ class Project:
         self.target = target
         self.realtime = []
         self.state_warnings = []
+        self.imported_appends = set()
         self.media_requirements = set()
         self.workflows = False
         self.legacy_sse = False
@@ -434,7 +435,7 @@ class Project:
 
         def collections(body):
             return {
-                target.id
+                target.id: stmt.value
                 for stmt in body
                 if isinstance(stmt, (ast.Assign, ast.AnnAssign))
                 and isinstance(stmt.value, (ast.List, ast.Dict, ast.Set))
@@ -444,7 +445,8 @@ class Project:
                 if isinstance(target, ast.Name)
             }
 
-        shared = collections(tree.body)
+        shared = set(collections(tree.body))
+        imported_empty_lists = set()
         bindings = {name: f"{source_name}.{name}" for name in shared}
         for stmt in tree.body:
             if not isinstance(stmt, ast.ImportFrom) or not stmt.module:
@@ -462,6 +464,9 @@ class Project:
                     if alias.name in names:
                         local_name = alias.asname or alias.name
                         shared.add(local_name)
+                        value = names[alias.name]
+                        if isinstance(value, ast.List) and not value.elts:
+                            imported_empty_lists.add(local_name)
                         bindings[local_name] = f"{module}.{alias.name}"
         if not shared:
             return
@@ -501,6 +506,8 @@ class Project:
                     "LiveTxt isolates conversations. Shared writes need a caller-owned store and idempotency keys."
                 )
                 if node.func.attr == "append":
+                    if obj.id in imported_empty_lists:
+                        self.imported_appends.add(bindings[obj.id])
                     warning += (
                         f" For a write-only list, consider --shared-append {bindings[obj.id]} "
                         "and commit collection_append events in the caller."

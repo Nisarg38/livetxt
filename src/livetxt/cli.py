@@ -17,6 +17,15 @@ import zipfile
 WRANGLER = "4.173.1"
 
 
+def append_blockers(project, binding):
+    return [
+        f"Unbound shared append to {name}. For a write-only list use "
+        f"--shared-append {name} and commit collection_append events in the caller. "
+        "Shared reads and edits require a caller-owned service."
+        for name in sorted(project.imported_appends - {binding})
+    ]
+
+
 def build(
     path,
     name,
@@ -101,6 +110,8 @@ def build(
             f"Caller must commit collection_append events for {shared_append}",
             file=sys.stderr,
         )
+    if problems := append_blockers(project, shared_append):
+        raise ValueError("\n".join(problems))
     if offline_sdk:
         runtime = "OFFLINE_SDK=True\n" + runtime
     if append_event:
@@ -213,6 +224,8 @@ def select_cloudflare(args):
     portable = Project(args.worker, text_model=args.text_model)
     if args.shared_append is not None:
         bind_append(portable, args.shared_append)
+    if problems := append_blockers(portable, args.shared_append):
+        raise ValueError("\n".join(problems))
     incompatible = portable.media_requirements or (
         portable.errors and portable.errors[0] in portable.realtime
     )
@@ -522,6 +535,7 @@ def main():
                 )
             if args.shared_append is not None:
                 bind_append(project, args.shared_append)
+            project.errors.extend(append_blockers(project, args.shared_append))
             report = project.report()
             if args.shared_append is not None:
                 report["shared_append"] = args.shared_append
