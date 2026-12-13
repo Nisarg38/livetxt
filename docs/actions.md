@@ -345,3 +345,59 @@ measurement can produce 409. Reconcile with the receipt ledger before
 continuing. For variable model output, prefer writing response events
 atomically with state at the caller. Do not use this append channel for
 business mutations.
+
+## Agents with multiple HTTP actions
+
+For a worker that already posts JSON to several URLs, configure
+`LIVETXT_ACTION_URLS` instead of `LIVETXT_ACTION_URL`. This mode requires
+signed text sessions. For example, a shop might use these bindings.
+
+```json
+[
+  "https://shop.example.org/orders",
+  "https://shop.example.org/returns",
+  {"url": "https://shop.example.org/customer/resolve", "slot": "customer"}
+]
+```
+
+Use one to 32 distinct exact URLs. Use HTTPS or explicit loopback HTTP
+for tests. Do not include credentials, queries, fragments, templates or
+percent escapes. Setup, events and MCP need separate endpoints. The
+application HTTP adapters reject undeclared writes in this mode. HTTPX
+works on both engines. The SDK engine also supports Requests and aiohttp.
+GET handlers must be read-only. This policy applies to these adapters,
+not to arbitrary networking inside installed packages.
+
+All plain URL entries use the same `default` slot. A retry that switches
+from orders to returns conflicts even if both POST bodies are identical.
+Only name another slot for an independent operation that is safe to
+commit separately. In this example, customer resolution can run alongside
+an order in one input. A slot is a lowercase letter followed by up to 31
+lowercase letters, digits, underscores or hyphens.
+
+Each receiver must pass its **own configured endpoint and slot** to
+`transact`. Derive neither from the incoming Host header, request body
+nor any other client input. Use a common receipt database and verify the
+session grant for each operation.
+
+```python
+receipt = transact(
+    database, action_key, raw_header_pairs, raw_body,
+    endpoint="https://shop.example.org/customer/resolve",
+    slot="customer", authorize_session=authorize_customer, apply=resolve_customer,
+)
+```
+
+The endpoint and slot are bound to the signature and stored content.
+The signed idempotency header identifies the inbound input across slots.
+The receiver checks the same principal, session, input and metadata in
+`livetxt_route_inputs` before deriving its slot-specific receipt key.
+Keep that table for the full receipt lifetime. Do not deduplicate different
+slots by the header alone. Do not rename slots or move operations between databases while
+retries are outstanding. Each receiver must commit its write and receipt
+together. There is no transaction across slots. A later failure can leave
+an earlier write committed. A retry can add a previously unused slot.
+Keep the caller's input lock, reuse the input ID and reconcile an uncertain
+outcome before continuing. Inspect business results independently of the
+HTTP status or the model's words. Never infer a voice call or permission
+to contact a customer from a channel label supplied by an agent.

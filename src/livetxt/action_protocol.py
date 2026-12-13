@@ -38,7 +38,27 @@ def _setup_body(endpoint, body):
     return b"livetxt.setup.v1\x00" + hashlib.sha256(endpoint.encode()).digest() + body
 
 
-def action_headers(secret, request, body, *, setup_endpoint=None):
+def _route_slot(slot):
+    import re
+
+    if not isinstance(slot, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,31}", slot):
+        raise ValueError("Invalid action slot")
+    return slot
+
+
+def _route_body(endpoint, body, slot):
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("Expected the trusted action endpoint")
+    return (
+        b"livetxt.route.v1\x00"
+        + bytes.fromhex(_action_hash(endpoint, _route_slot(slot)))
+        + body
+    )
+
+
+def action_headers(
+    secret, request, body, *, setup_endpoint=None, endpoint=None, slot="default"
+):
     scope = conversation_scope(
         request["channel"], request["conversation"], request["from"], request["to"]
     )
@@ -47,6 +67,16 @@ def action_headers(secret, request, body, *, setup_endpoint=None):
     operation = _action_hash("livetxt.write.v1", scope, request["id"])
     fingerprint = _action_hash(request["input"], request.get("metadata", {}))
     session = request.get("_text_session")
+    if endpoint is not None:
+        if not session or setup_endpoint is not None:
+            raise ValueError(
+                "Routed writes require a signed session and a distinct operation"
+            )
+        body = _route_body(endpoint, body, slot)
+        # All slots sign the same inbound operation. The receiver derives
+        # its own slot key only after checking the common request binding.
+    elif slot != "default":
+        raise ValueError("Action slots require an endpoint")
     if setup_endpoint is not None:
         if not session:
             raise ValueError("Session initialization requires a bound session")

@@ -52,6 +52,7 @@ def install_requests(turn):
                 not isinstance(json, dict)
                 or prepared.url
                 not in (
+                    *turn.action_routes,
                     turn.env.LIVETXT_ACTION_URL,
                     getattr(turn.env, "LIVETXT_SETUP_URL", None),
                 )

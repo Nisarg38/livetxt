@@ -131,3 +131,45 @@ def test_untracked_dependency_write_blocked_in_sdk_replay(tmp_path, monkeypatch)
     assert ledger.read_text() == "1"
     assert "Unrecorded I/O" in run(mod, 2, first["state"], ["Bye"], 409)["error"]
     assert ledger.read_text() == "1"
+
+
+@pytest.mark.parametrize("kind", ["sdk.model", "http"])
+def test_cached_result_preserves_pending_speech_order(tmp_path, monkeypatch, kind):
+    import asyncio
+
+    mod = bundle(tmp_path, monkeypatch, APPROVAL.read_text())
+
+    def reject(error):
+        raise error
+
+    live = mod.Journal({"id": "one"}, None, reject)
+    live.record("datetime.now", [], 10)
+    live.record("time.time", [], 11)
+    live.record(kind, "request", "reply")
+
+    async def check():
+        prior = {"journal": live.save()}
+        tape = mod.Journal({"id": "two"}, prior, reject)
+        waiting = asyncio.Event()
+
+        def pending():
+            waiting.set()
+            return True
+
+        tape.pending_speech = pending
+        result = asyncio.create_task(tape.replay_result(kind, "request"))
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        assert not result.done() and tape.cursor == 0
+        assert tape.record("datetime.now", []) == 10
+        assert tape.record("time.time", []) == 11
+        assert await result == "reply"
+        assert tape.advance()
+
+        for speech, payload in [(False, "request"), (True, "changed")]:
+            mismatch = mod.Journal({"id": "two"}, prior, reject)
+            mismatch.pending_speech = lambda speech=speech: speech
+            with pytest.raises(mod.Failure, match="Replay diverged"):
+                await mismatch.replay_result(kind, payload)
+            assert mismatch.cursor == 0
+
+    asyncio.run(check())

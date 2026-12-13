@@ -398,3 +398,37 @@ if __name__=="__main__":
     assert first["events"][4]["attributes"] == {"agent": "Greeter"}
     assert first["messages"] == ["Transferring", "Welcome"]
     assert [e["type"] for e in last["events"]] == ["message"]
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_caught_participant_removal_cannot_claim_hangup(engine):
+    source = """
+from livekit import agents, api
+
+async def entry(ctx):
+    @agents.function_tool
+    async def finish() -> str:
+        '''Finish the call.'''
+        try:
+            linked = session.room_io.linked_participant
+            assert linked is await ctx.wait_for_participant()
+            await ctx.api.room.remove_participant(
+                api.RoomParticipantIdentity(room=ctx.room.name, identity=linked.identity)
+            )
+        except Exception:
+            pass
+        return "Disconnected"
+
+    session = agents.AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=agents.Agent(instructions="test", tools=[finish]), room=ctx.room)
+
+if __name__=="__main__":
+    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entry))
+"""
+    [(code, result)] = run_agent(
+        source,
+        engine=engine,
+        turns=[{"input": "bye", "model_frames": [{"name": "finish", "args": {}}, "Done"]}],
+    )
+    assert code == 409 and "state" not in result, result
+    assert "participant removal" in result["error"]

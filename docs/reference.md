@@ -34,6 +34,10 @@ Use `livetxt dev worker.py --end-call close` to let the built-in tool end a text
 
 Both engines run the tool callbacks, use the resulting instructions for the farewell (unless the output is `None`), and run session cleanup. The default shutdown reason for this tool is `user_initiated`. Explicit job shutdown takes precedence. The response ends with a `closed` event and `state.closed=true`. No room deletion, SIP operation or carrier hangup is attempted, even with `delete_room=True`. A mixed batch containing this tool, a later tool request during farewell or an attempted handoff from its callbacks fails with HTTP 409.
 
+When `session.start(room=ctx.room, ...)` uses the virtual room, `session.room_io.linked_participant` refers to the same text sender as `await ctx.wait_for_participant()`. This exposes identity and attributes only. No media stream or telephone leg exists.
+
+The close policy only covers the built-in tool. Calling `ctx.api.room.remove_participant(...)` directly fails the turn with HTTP 409, including when a custom hangup tool catches the exception. Discard any provisional output after an error. Independently committed event or action receipts can still exist.
+
 Persist the returned state before delivering the farewell. Repeating the last request with that state returns a duplicate with no new output. A fresh message against a closed conversation returns HTTP 409. Retrying from older state can run callbacks again. Use durable idempotency keys for any external writes in cleanup or callbacks. Portable agents with custom callbacks can require bounded replay.
 
 An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx`, a list of tool names in `tools` and a first-generation `tool_choice`. An empty list offers no tools. The portable runtime honors `ToolFlag.IGNORE_ON_ENTER` for greeting generation. It accepts `ToolFlag.CANCELLABLE` but cannot interrupt an already executing synchronous tool. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
@@ -307,7 +311,7 @@ Successful responses contain `events`, ordered `messages`, `duplicate` and signe
 - Serialize turns per conversation, or atomically claim the inbound ID and compare the prior version before committing state and an outbox. [Example caller](../examples/caller.py) holds a SQLite write transaction across HTTP for simplicity. Use finer-grained locks in production. Never commit partial SSE output.
 - Concurrent stale snapshots, crashes before commit and external writes require downstream idempotency. Each portable tool gets a stable `context.idempotency_key` derived from identity, turn ID and journal position. Also validate operation and arguments at the write boundary. An arbitrary existing side effect cannot be made exactly-once by a stateless Worker.
 - [Authenticated text sessions](actions.md#bind-text-turns-to-an-authenticated-customer) bind the request, state and signed actions to a caller-controlled identity.
-- [Signed action receipts](actions.md) let a cooperating service commit one logical JSON write per inbound ID and reject conflicting retries even when tool order changes.
+- [Signed action receipts](actions.md) let a cooperating service commit one logical JSON write per inbound ID by default. With explicit routed actions each independent slot has its own receipt. These writes do not form a single transaction.
 - Choose at most one of `cancel:true` and `end:true`. `end:true` runs exit and shutdown callbacks and closes the state. `cancel:true` with prior state discards the incoming turn and commits the ID and a new state version. It cannot revoke an already running request or roll back a tool.
 
 See [reproduction and compatibility](verification.md) and [optional hosted product](hosting.md).
@@ -345,6 +349,8 @@ The local example serializes writers while waiting for the worker. For productio
 The SDK container plan lists guarded branches. Importing LiveKit API request types is allowed. Constructing a LiveKit server client or asking the virtual job context to create or transfer a SIP participant rejects the turn with HTTP 409. Catching the exception in a tool cannot commit the turn. Configure the supported warm transfer workflow separately to request a human handoff.
 
 The SDK child exits without unwinding suspended jobs. A finally block around a session close wait runs when the job actually exits. Code that completes before that point can execute again during replay. Keep business effects behind recorded adapters. Application calls to asyncio.gather can join scheduled tasks and futures, or gather aclose coroutines with return_exceptions=True. Local `--offline-sdk` simulation also permits a single coroutine with `return_exceptions=True`, for example a best-effort update for a virtual participant. Other coroutine batches are refused. Ordering of independently scheduled work can still vary.
+
+A cached SDK model or HTTP response can arrive before callbacks from an outstanding `session.say()`. When the exact response key appears later in the current turn, replay waits up to five seconds for the callbacks to consume the intervening journal entries in order. Missing or changed entries fail with HTTP 409. This does not make arbitrary background tasks deterministic.
 
 In SDK bundles the compiler replaces detected os.open, write_text, write_bytes, path mkdir and positional exclusive open calls with a refusal at the point of use. This keeps optional debug and voice branches dormant. The guard runs before evaluating call arguments. No file is created by the replaced expression. Some unrelated methods with these names can also be refused. Use declared assets for supported reads. This analysis covers direct calls in bundled application modules and is not a sandbox. A failed turn cannot roll back an external write that already completed.
 
@@ -390,3 +396,9 @@ application's `asyncio.create_task`, before its body runs. Direct awaits,
 other scheduling APIs and library tasks are outside this policy. Do not
 select callbacks that also deliver events, modify data or perform cleanup.
 Other tracked tasks still have to finish within the five-second drain window.
+
+When tracked application tasks exceed the drain window, SDK development
+responses include up to four module and coroutine names in `detail` when
+available. Task names and arguments are excluded. Review each identified
+coroutine before considering a timer exclusion. Production responses omit
+this diagnostic.

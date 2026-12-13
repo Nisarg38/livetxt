@@ -50,6 +50,7 @@ def install_aiohttp(turn):
             or "{" in event_url
             or "}" in event_url
             or canonical != event_url
+            or event_url in turn.action_routes
             or event_url
             in (
                 turn.env.LIVETXT_ACTION_URL,
@@ -323,6 +324,7 @@ def install_aiohttp(turn):
                 or str(target)
                 not in (
                     event_url,
+                    *turn.action_routes,
                     turn.env.LIVETXT_ACTION_URL,
                     getattr(turn.env, "LIVETXT_SETUP_URL", None),
                 )

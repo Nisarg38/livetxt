@@ -10,10 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .action_protocol import (
+    _action_hash,
     _action_signature,
     _discovery_body,
     _event_body,
     _mcp_body,
+    _route_body,
     _setup_body,
     conversation_scope,
 )
@@ -90,6 +92,8 @@ def transact(
     authorize_session=None,
     apply,
     intent_key=None,
+    endpoint=None,
+    slot="default",
 ):
     """Verify a POST, resolve its principal, then commit a JSON result once.
 
@@ -105,6 +109,10 @@ def transact(
     Validate permissions before returning a key. A reused key with changed
     action content raises ActionConflict.
     """
+    if endpoint is None and slot != "default":
+        raise ValueError("Action slots require an endpoint")
+    if endpoint is not None and authorize_session is None:
+        raise ValueError("Routed writes require authorize_session")
     if (authorize is None) == (authorize_session is None):
         raise ValueError("Supply exactly one authorization callback")
     return _transaction(
@@ -117,6 +125,8 @@ def transact(
         False,
         authorize_session is not None,
         intent_key,
+        route_endpoint=endpoint,
+        route_slot=slot,
     )
 
 
@@ -257,6 +267,8 @@ def _transaction(
     discovery_endpoint=None,
     read_tool=None,
     setup_endpoint=None,
+    route_endpoint=None,
+    route_slot="default",
     event_endpoint=None,
     timestamp_field=None,
 ):
@@ -302,6 +314,8 @@ def _transaction(
         signed = _discovery_body(discovery_endpoint, body)
     if setup_endpoint is not None:
         signed = _setup_body(setup_endpoint, body)
+    if route_endpoint is not None:
+        signed = _route_body(route_endpoint, body, route_slot)
     if event_endpoint is not None:
         signed = _event_body(event_endpoint, body)
     if not hmac.compare_digest(
@@ -343,7 +357,9 @@ def _transaction(
             ).encode()
         )
     # Setup binds the endpoint while MCP hashes its normalized invocation.
-    content = hashlib.sha256(signed if setup_endpoint is not None else body).hexdigest()
+    content = hashlib.sha256(
+        signed if setup_endpoint is not None or route_endpoint is not None else body
+    ).hexdigest()
     if event_endpoint is not None:
         normalized = dict(payload)
         if timestamp_field is not None and timestamp_field in normalized:
@@ -404,6 +420,24 @@ def _transaction(
         db.execute("""CREATE TABLE IF NOT EXISTS livetxt_receipts(
             operation TEXT PRIMARY KEY, principal TEXT NOT NULL,
             request TEXT NOT NULL, content TEXT NOT NULL, result TEXT NOT NULL)""")
+        if route_endpoint is not None:
+            # A lost response can leave only one slot committed. A later
+            # slot must still refer to the same input and session.
+            db.execute("""CREATE TABLE IF NOT EXISTS livetxt_route_inputs(
+                operation TEXT PRIMARY KEY, principal TEXT NOT NULL,
+                request TEXT NOT NULL)""")
+            db.execute(
+                "INSERT OR IGNORE INTO livetxt_route_inputs VALUES(?,?,?)",
+                (operation, principal, request),
+            )
+            binding = db.execute(
+                "SELECT principal,request FROM livetxt_route_inputs WHERE operation=?",
+                (operation,),
+            ).fetchone()
+            if binding != (principal, request):
+                raise ActionConflict()
+            if route_slot != "default":
+                operation = _action_hash("livetxt.write.slot.v1", operation, route_slot)
         row = db.execute(
             "SELECT principal,request,content,result FROM livetxt_receipts WHERE operation=?",
             (operation,),

@@ -248,3 +248,38 @@ def test_reject_invalid_endpoint_before_agent_start(endpoint):
     )
     assert status == 503 and "state" not in result, result
     assert "LIVETXT_EVENT_URL" in result["error"]
+
+
+def test_unselected_timer_identifies_bundled_coroutine():
+    source = """
+import asyncio
+from livekit import agents
+from timers import Media
+
+async def entry(ctx):
+    session = agents.AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=agents.Agent(instructions="hello"), room=ctx.room)
+    asyncio.create_task(Media().watch("private value"), name="private task")
+
+if __name__ == "__main__":
+    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entry))
+"""
+    timers = """
+import asyncio
+class Media:
+    async def watch(self, value):
+        await asyncio.sleep(600)
+    async def another(self):
+        await asyncio.sleep(600)
+"""
+    [(code, result)] = run_agent(
+        source,
+        engine="sdk",
+        extra_files={"timers.py": timers},
+        omit_voice_timers=["timers:Media.another"],
+        turns=[
+            {"conversation": "c", "id": "one", "input": "hi", "model_frames": ["ok"]}
+        ],
+    )
+    assert code == 409 and "state" not in result, result
+    assert result["detail"] == "Still running after 5 seconds: timers:Media.watch"

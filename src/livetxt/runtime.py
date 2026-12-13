@@ -604,6 +604,8 @@ class SessionBase(EventEmitter):
             self.tools = await session_tools(turn, self.tools, function_tool, ToolError)
         turn.session = self
         self.participant = await turn.ctx.wait_for_participant()
+        if kw.get("room") is turn.ctx.room:
+            self.room_io = NS(linked_participant=self.participant)
         if turn.previous:
             # Finish setup on disposable data. Apply the committed graph only
             # after the entrypoint returns, including its post-start assignments.
@@ -1524,8 +1526,64 @@ async def unsupported_room_delete(turn, *args, **kwargs):
     turn.reject(Failure("Voice room deletion unavailable", 409))
 
 
+def action_routes(env):
+    raw = getattr(env, "LIVETXT_ACTION_URLS", None)
+    if raw is None:
+        return {}
+    invalid = Failure(
+        "Configure distinct exact HTTPS or loopback LIVETXT_ACTION_URLS", 503
+    )
+    try:
+        urls = json.loads(raw)
+        if (
+            not isinstance(urls, list)
+            or not 1 <= len(urls) <= 32
+            or getattr(env, "LIVETXT_ACTION_URL", None)
+        ):
+            raise invalid
+        routes = {}
+        for item in urls:
+            if isinstance(item, dict) and set(item) == {"url", "slot"}:
+                url, slot = item["url"], _route_slot(item["slot"])
+            else:
+                url, slot = item, "default"
+            if not isinstance(url, str) or not url.isascii() or url in routes:
+                raise invalid
+            routes[url] = slot
+            parts = urlsplit(url)
+            if (
+                not parts.hostname
+                or parts.username is not None
+                or parts.password is not None
+                or parts.scheme not in ("https", "http")
+                or (
+                    parts.scheme == "http"
+                    and parts.hostname not in ("127.0.0.1", "::1")
+                )
+                or parts.port == 0
+                or any(c in url for c in ("?", "#", "%", "\\", "{", "}"))
+                or any(ord(c) <= 32 or ord(c) == 127 for c in url)
+                or not parts.path.startswith("/")
+                or "//" in parts.path
+                or any(s in (".", "..") for s in parts.path.split("/"))
+                or url
+                in (
+                    getattr(env, "LIVETXT_SETUP_URL", None),
+                    getattr(env, "LIVETXT_MCP_RECEIPT_URL", None),
+                    getattr(env, "LIVETXT_MCP_URL", None),
+                    getattr(env, "LIVETXT_EVENT_URL", None),
+                )
+            ):
+                raise invalid
+    except (ValueError, TypeError):
+        raise invalid from None
+    return routes
+
+
 def http_adapter(turn, *, mcp=False, discovery=False):
     """A request-scoped HTTPX subset. Replayed responses never call fetch."""
+    if not hasattr(turn, "action_routes"):
+        turn.action_routes = action_routes(turn.env)
 
     class HTTPError(HTTPToolFailure):
         pass
@@ -1682,7 +1740,14 @@ def http_adapter(turn, *, mcp=False, discovery=False):
             setup_action = method not in ("GET", "HEAD") and url == getattr(
                 turn.env, "LIVETXT_SETUP_URL", None
             )
-            action = setup_action or url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
+            routed = url in turn.action_routes
+            if routed:
+                if mcp or not tape.request.get("_text_session"):
+                    turn.reject(Failure("Routed writes require a signed text session", 403))
+                key = digest(["route.v1", turn.action_routes[url], key])
+            elif turn.action_routes and not (setup_action or mcp or method in ("GET", "HEAD")):
+                turn.reject(Failure("Undeclared HTTP write in routed action mode", 409))
+            action = routed or setup_action or url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
 
             def reject_action(message, status):
                 turn.reject(Failure(message, status))
@@ -1797,7 +1862,7 @@ def http_adapter(turn, *, mcp=False, discovery=False):
                         turn.reject(Failure("Setup HTTP replay diverged", 409))
                     return restore(entries[n][1])
             elif tape.replaying:
-                return restore(tape.record("http", key))
+                return restore(await tape.replay_result("http", key))
             elif turn.booting and turn.previous:
                 turn.reject(Failure("Unexpected post-start HTTP during resume", 409))
             elif turn.suspended:
@@ -1812,6 +1877,8 @@ def http_adapter(turn, *, mcp=False, discovery=False):
                         tape.request,
                         body.encode(),
                         setup_endpoint=url if setup_action else None,
+                        endpoint=url if routed else None,
+                        slot=turn.action_routes.get(url, "default"),
                     )
                 except ValueError:
                     reject_action("Configure a dedicated action signing key", 503)
@@ -1970,7 +2037,38 @@ class Journal:
         else:
             records.append([key, value])
         self.cursor += 1
+        if getattr(self, "_progress", None) is not None:
+            self._progress.set()
+            self._progress = None
         return value
+
+    async def replay_result(self, kind, payload):
+        # A recorded model/HTTP result is immediate on replay. If speech is
+        # still pending, its callbacks may need to consume earlier records
+        # first. Never skip a record or execute a fresh request to catch up.
+        import asyncio
+
+        pending = getattr(self, "pending_speech", None)
+        if self.replaying and pending and pending():
+            records = self.steps[self.index]["records"]
+            key = digest([kind, payload])
+            target = next(
+                (i for i in range(self.cursor, len(records)) if records[i][0] == key),
+                None,
+            )
+            if target is not None and target > self.cursor:
+                index = self.index
+                try:
+                    async with asyncio.timeout(5):
+                        while self.index == index and self.cursor < target:
+                            if getattr(self, "_progress", None) is None:
+                                self._progress = asyncio.Event()
+                            await self._progress.wait()
+                except TimeoutError:
+                    self.reject(Failure("Missing speech callbacks before " + kind, 409))
+                if self.index != index or self.cursor != target:
+                    self.reject(Failure("Speech callbacks crossed replay boundary", 409))
+        return self.record(kind, payload)
 
     def advance(self):
         if not self.replaying:
@@ -2631,6 +2729,7 @@ class Turn:
             previous,
             identity,
         )
+        self.action_routes = action_routes(env)
         self.restore_setup = previous is not None
         self.setup = (previous or {}).get("setup", [])
         self.setup_index = 0
@@ -2693,6 +2792,9 @@ class Turn:
 
     def deny_realtime(self):
         self.reject(Failure("Realtime model activated. Select the application's text model.", 409))
+
+    def deny_participant_removal(self, *args, **kwargs):
+        self.reject(Failure("Voice participant removal unavailable", 409))
 
     def deny_sip(self, *args, **kw):
         self.reject(Failure("SIP operations unavailable in text mode", 409))
@@ -3161,7 +3263,7 @@ class Turn:
             httpx=http_adapter(self),
             livekit=NS(
                 agents=agents,
-                api=NS(DeleteRoomRequest=Options),
+                api=NS(DeleteRoomRequest=Options, RoomParticipantIdentity=Options),
                 plugins=plugins,
                 rtc=NS(
                     DisconnectReason=NS(UNKNOWN_REASON=0),
@@ -3683,7 +3785,8 @@ class Turn:
                     transfer_sip_participant=self.deny_sip,
                 ),
                 room=NS(
-                    delete_room=lambda *a, **kw: unsupported_room_delete(self, *a, **kw)
+                    remove_participant=self.deny_participant_removal,
+                    delete_room=lambda *a, **kw: unsupported_room_delete(self, *a, **kw),
                 ),
             ),
             add_shutdown_callback=self.callbacks.append,

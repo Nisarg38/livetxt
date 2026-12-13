@@ -103,7 +103,21 @@ def track_mcp_tasks(turn):
                 batch, timeout=max(0, deadline - asyncio.get_running_loop().time())
             )
             if unfinished:
-                turn.reject(Failure("SDK application tasks did not settle", 409))
+                failure = Failure("SDK application tasks did not settle", 409)
+                if DEV:
+                    # Use only bundle code names. Task reprs can expose arguments,
+                    # local paths or application-supplied secrets.
+                    modules = {path: name for name, path in FILES.items()}
+                    functions = set()
+                    for task in unfinished:
+                        code = getattr(task.get_coro(), "cr_code", None)
+                        if code and code.co_filename in modules:
+                            module = modules[code.co_filename]
+                            functions.add(f"{module}:{code.co_qualname}")
+                    if functions:
+                        names = ", ".join(sorted(functions)[:4])[:240]
+                        failure.detail = f"Still running after 5 seconds: {names}"
+                turn.reject(failure)
             pending.difference_update(done)
             for task in done:
                 if not task.cancelled() and task.exception() is not None:
@@ -408,12 +422,14 @@ def sdk_modules(turn):
         return await event.wait()
 
     turn.wait_for_close = wait_for_close
+    turn.env.LIVETXT_ACTION_URLS = os.environ.get("LIVETXT_ACTION_URLS")
     turn.env.LIVETXT_EVENT_URL = os.environ.get("LIVETXT_EVENT_URL")
     turn.env.LIVETXT_SETUP_URL = os.environ.get("LIVETXT_SETUP_URL")
     turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
     turn.env.LIVETXT_MCP_RECEIPT_URL = os.environ.get("LIVETXT_MCP_RECEIPT_URL")
     turn.env.LIVETXT_MCP_PROGRESS = os.environ.get("LIVETXT_MCP_PROGRESS")
     turn.env.LIVETXT_MCP_URL = os.environ.get("LIVETXT_MCP_URL")
+    turn.action_routes = action_routes(turn.env)
     turn.env.LIVETXT_WARM_TRANSFER = os.environ.get("LIVETXT_WARM_TRANSFER")
     custom = (
         None
@@ -587,7 +603,7 @@ def sdk_modules(turn):
                     ],
                 ]
                 if turn.journal.replaying:
-                    chunks = turn.journal.record("sdk.model", key)
+                    chunks = await turn.journal.replay_result("sdk.model", key)
                 elif DEV and SIMULATION:
                     frame = next(turn.frames, None)
                     if isinstance(frame, str):
@@ -835,6 +851,10 @@ def sdk_modules(turn):
             super().__init__(**options(kw, True))
             self._text_handles = []
             self._text_pending = []
+            self._pending_say = set()
+            turn.journal.pending_speech = lambda: any(
+                not h.done() for h in self._pending_say
+            )
             self._text_activations = {}
 
             @self.on("conversation_item_added")
@@ -892,6 +912,8 @@ def sdk_modules(turn):
 
                 text = capture(text)
             handle = super().say(text, **kwargs)
+            self._pending_say.add(handle)
+            handle.add_done_callback(self._pending_say.discard)
             self._text_handles.append(handle)
             if not kwargs.get("add_to_chat_ctx", True):
 
@@ -946,6 +968,12 @@ def sdk_modules(turn):
                     agent._text_bound = True
             return await super()._update_activity(agent, **kwargs)
 
+        @property
+        def room_io(self):
+            if hasattr(self, "_text_room_io"):
+                return self._text_room_io
+            return super().room_io
+
         async def start(self, agent, **kwargs):
             if hasattr(turn, "session"):
                 raise Failure("Multiple sessions per turn unsupported")
@@ -953,6 +981,10 @@ def sdk_modules(turn):
                 turn, self.tools, llm.function_tool, llm.ToolError
             )
             turn.verify_setup()
+            if kwargs.get("room") is turn.ctx.room:
+                self._text_room_io = NS(
+                    linked_participant=await turn.ctx.wait_for_participant()
+                )
             turn.session = self
 
             @self.on("error")
