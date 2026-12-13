@@ -389,6 +389,11 @@ class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
         result = run_turn(worker, request, key=key)
         assert result["state"]["memory"]["userdata"] == {"count": 1}
         assert result["messages"] == ["1. count"]
+        resumed = run_turn(
+            worker, dict(request, id="2", state=result["state"]), key=key
+        )
+        assert resumed["state"]["memory"]["userdata"] == {"count": 2}
+        assert resumed["messages"] == ["2. count"]
     assert (tmp_path / "followup").exists() is not suspend
 
 
@@ -874,3 +879,26 @@ def test_equal_nested_replacement_cannot_detach_handler(tmp_path):
     with pytest.raises(TurnError, match="references") as error:
         run_turn(worker, dict(req, id="two", state=state), key=key)
     assert error.value.status == 422
+
+
+def test_sdk_error_recovery_and_fatal_failure(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        WORKER.read_text().replace(
+            'if text == "fail":',
+            """if text in ("retry", "fatal"):
+            error = llm.LLMError(
+                timestamp=0, label="test", error=RuntimeError("sensitive detail"),
+                recoverable=text == "retry",
+            )
+            self.session.emit("error", agents.ErrorEvent(error=error, source=self))
+        if text == "fail":""",
+        )
+    )
+    with server(worker) as send:
+        request = {"conversation": "errors", "id": "one", "input": "retry"}
+        first = send(request)
+        assert first["messages"][-1].endswith("said retry")
+        follow = dict(request, id="two", input="fatal", state=first["state"])
+        assert send(follow, 500) == {"error": "Agent failed"}
+        assert send(dict(follow, input="retry"))["messages"] == [first["messages"][-1]]

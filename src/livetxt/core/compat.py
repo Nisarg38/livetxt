@@ -172,7 +172,12 @@ async def open_worker(file, request, prior, model_factory, config_key):
             if self.unconfigured:
                 kwargs["llm"] = RequireModel()
             super().__init__(turn_handling={"turn_detection": None}, **kwargs)
-            self.on("error", lambda e: errors.append(type(e.error).__name__))
+            self.provider_failed = False
+            self.on("error", self.observe_error)
+
+        def observe_error(self, event):
+            if getattr(event.error, "recoverable", False) is not True:
+                self.provider_failed = True
 
         def emit(self, event, arg):
             if (
@@ -204,6 +209,10 @@ async def open_worker(file, request, prior, model_factory, config_key):
             return await super()._update_activity(agent, **kw)
 
         def check_boundary(self):
+            if errors:
+                raise Unsupported(errors[0])
+            if self.provider_failed:
+                raise RuntimeError("Unrecoverable SDK error")
             # A nested task can switch agents while its parent speech is pending.
             if any(s.active and not s.until.done() for s in self._run_suspensions):
                 raise Unsupported(
@@ -413,8 +422,6 @@ async def open_worker(file, request, prior, model_factory, config_key):
         await handle
     session = sessions[0]
     session.check_boundary()
-    if errors:
-        raise Unsupported(errors[0])
     if prior:
         if verify_startup is None:
             raise Unsupported("Entrypoint did not finish restoring the session")
@@ -422,6 +429,5 @@ async def open_worker(file, request, prior, model_factory, config_key):
     else:
         session.text_defaults = defaults_tag(data_of(session), config_key)
     booting = False
-    session.text_errors = errors
     session.text_handles = handles
     return session

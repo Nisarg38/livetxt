@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from .compat import open_worker, run_once
-from .state import Unsupported, events, snapshot
+from .state import events, snapshot
 
 
 async def execute(file, request, prior, model_factory, config_key):
@@ -15,8 +15,7 @@ async def execute(file, request, prior, model_factory, config_key):
     session.check_boundary()
     for handle in session.text_handles:
         await handle
-    if session.text_errors:
-        raise Unsupported(session.text_errors[0])
+    session.check_boundary()
     result = snapshot(session)
     changes = list(events(session, seen))
     return dict(

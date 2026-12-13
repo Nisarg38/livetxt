@@ -70,8 +70,15 @@ def steps(key):
             tool("update_name", first_name="Ada", last_name="Example"),
             "Correct?",
         ]
+        return [
+            ["hello", first],
+            ["Ada Example", second],
+            ["yes", [tool("confirm_name"), "Captured"]],
+            ["thanks", ["OK"]],
+        ]
     if key.startswith("survey"):
         second = [tool("record_intro", name="Ada", intro_notes="Engineer"), "Email?"]
+        return [["hello", first], ["Ada, engineer", second]]
     if key.startswith("healthcare"):
         first = ["Welcome", tool("retrieve_available_doctors"), "Doctors"]
     if "/mcp/" in key:
@@ -408,10 +415,47 @@ def exercise(file, key):
     before = file.read_bytes()
     secret = secrets.token_bytes(32)
     seq = steps(key)
-    task = None
+    task_inputs = None
     if key.startswith(("survey/", "data_capture_sim/")):
-        task = continuous(file, seq[:1])[0]["agent"]
-        print(key, "SDK first turn", task, flush=True)
+        # A continuous SDK session can finish the suspended parent call later.
+        # Verify that path even when LiveTxt must refuse at the first boundary.
+        reference = continuous(file, seq)
+        agents = [row["agent"] for row in reference]
+        outputs = [
+            event
+            for row in reference
+            for event in row["events"]
+            if event[0] == "output"
+        ]
+        assert all(not event[3] for event in outputs), outputs
+        if key.startswith("survey/"):
+            assert agents == ["IntroTask", "GetEmailTask"], agents
+            assert [e[1] for e in outputs] == ["record_intro"], outputs
+            # Startup suspends before the first user message is fed to the SDK.
+            task_inputs = reference[0]["model_inputs"][:1]
+        else:
+            assert agents == ["GetNameTask"] * 2 + ["DataCaptureAgent"] * 2, agents
+            assert [e[1] for e in outputs] == [
+                "update_name",
+                "confirm_name",
+                "collect_name",
+            ], outputs
+            assert "Ada Example" in outputs[-1][2], outputs
+            assert "confirm_name" not in reference[0]["model_inputs"][-1]["tools"]
+            assert "confirm_name" in reference[2]["model_inputs"][0]["tools"]
+            # The parent call is only committed after the child completes.
+            for i, row in enumerate(reference):
+                parent = [
+                    item["type"]
+                    for item in row["session_history"]
+                    if item.get("name") == "collect_name"
+                ]
+                assert parent == (
+                    [] if i < 2 else ["function_call", "function_call_output"]
+                ), parent
+            task_inputs = reference[0]["model_inputs"]
+        assert task_inputs
+        print(key, "continuous SDK", " -> ".join(agents), flush=True)
 
     def conflict(req, factory):
         try:
@@ -436,8 +480,13 @@ def exercise(file, key):
             try:
                 body = run_turn(file, req, key=secret, model_factory=factory)
             except TurnError as exc:
-                if task and "suspended AgentTask" in str(exc):
-                    assert exc.status == 422 and task in ("IntroTask", "GetNameTask")
+                if task_inputs and "suspended AgentTask" in str(exc):
+                    assert exc.status == 422 and req["id"] == "0"
+                    inputs = json.loads((folder / "inputs.json").read_text())
+                    assert inputs == task_inputs, "divergence before task suspension"
+                    assert int((folder / "remaining").read_text()) == len(frames) - len(
+                        inputs
+                    )
                 raise
             validator.validate(body)
             inputs = json.loads((folder / "inputs.json").read_text())
