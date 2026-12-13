@@ -283,6 +283,10 @@ async def open_worker(
                 await agent.update_chat_ctx(
                     active, exclude_invalid_function_calls=False
                 )
+                # The SDK renders instructions again on update, recreating
+                # dynamic messages with a new timestamp. Resume the saved items.
+                if agent.chat_ctx.items != active.items:
+                    agent._chat_ctx.items[:] = active.items
                 self.history.items[:] = history
                 self.text_defaults = prior["chat_ctx"].get("defaults")
                 verify_startup = startup_guard(self)

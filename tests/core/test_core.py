@@ -1148,3 +1148,57 @@ def test_opaque_container_reuses_known_record_and_detects_detachment():
     assert userdata_tag(restored, key) == signed
     restored["b"] = Item(3)
     assert userdata_tag(restored, key) != signed
+
+
+def test_dynamic_instruction_age_survives_restart(tmp_path):
+    """The custom node reads stored context, not the model's per-call copy."""
+    import asyncio
+    import runpy
+
+    from livekit import agents
+
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "dynamic.py"
+    worker.write_text("""
+from livekit import agents
+from livekit.agents.llm.chat_context import Instructions
+
+class Offline(agents.llm.LLM):
+    def chat(self, **kwargs):
+        raise AssertionError("custom node only")
+
+class Local(agents.Agent):
+    def __init__(self):
+        super().__init__(instructions=Instructions("Help", dynamic="Current shift"))
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        item = next(i for i in self.chat_ctx.items
+                    if i.type == "message" and i.text_content == "Current shift")
+        yield str(item.created_at)
+
+async def entrypoint(ctx):
+    session = agents.AgentSession(llm=Offline())
+    await session.start(agent=Local())
+
+if __name__ == "__main__":
+    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entrypoint))
+""")
+    namespace = runpy.run_path(str(worker))
+
+    async def continuous():
+        async with agents.AgentSession(llm=namespace["Offline"]()) as session:
+            await session.start(agent=namespace["Local"](), record=False)
+            await session.run(user_input="one")
+            first = session.history.items[-1].text_content
+            await session.run(user_input="two")
+            assert first and first == session.history.items[-1].text_content
+
+    asyncio.run(continuous())
+    key = secrets.token_bytes(32)
+    req = dict(id="1", input="one", conversation="shift")
+    first = run_turn(worker, req, key=key)
+    second = run_turn(
+        worker, dict(req, id="2", input="two", state=first["state"]), key=key
+    )
+    assert first["messages"] and first["messages"] == second["messages"]
