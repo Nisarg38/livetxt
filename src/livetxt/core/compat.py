@@ -1,6 +1,7 @@
 """All SDK host adaptations. This module is loaded only in a disposable child."""
 
 import asyncio
+import hmac
 import importlib
 import inspect
 import json
@@ -467,6 +468,7 @@ async def open_worker(
         register_rpc_method=lambda *a, **k: lambda fn: fn,
     )
     room = NS(
+        isconnected=lambda: False,
         sid="",
         name=request["conversation"],
         metadata=metadata,
@@ -479,6 +481,13 @@ async def open_worker(
         return sender
 
     ctx = NS(
+        # SDK inference would otherwise send the caller's arbitrary Unicode
+        # request ID as an HTTP header. Keep job.id intact for application tools.
+        inference_headers={
+            "X-LiveKit-Job-ID": hmac.digest(
+                config_key, b"inference:" + request["id"].encode(), "sha256"
+            ).hex()
+        },
         _telemetry_state=None,
         _redaction_enabled=True,
         log_context_fields={},

@@ -54,6 +54,16 @@ python demo.py agent_transfer.py
 
 The first turn calls `change_agent`. The next process resumes `LongAgent` and answers a question about the ocean. The third turn calls the same tool to return to `ShortAgent`. The final process answers “Blue.” The demo verifies the active class on every turn. Add `--voice-check`, `--voice` or `--provider` with the corresponding setup above. The hosted provider may choose different wording or decline a transfer.
 
+### Verify the worker’s own inference client
+
+With `.[voice]` installed and the pinned transfer file above, run the following offline check.
+
+```sh
+python tests/core/cli_inference.py agent_transfer.py
+```
+
+This starts a fresh `livetxt dev` process per turn. LiveKit’s own Inference client sends requests to a local streaming fixture with temporary credentials. The test checks the complete request bodies and conversation history against one continuous SDK session. See [the SDK gate](docs/sdk-gate.md#cli-and-container-inference) to repeat this against a packaged image.
+
 ### Compare voice and text offline
 
 With `.[voice]` installed and an FFmpeg build that includes the Flite filter, run either pinned example without a microphone or provider credentials.

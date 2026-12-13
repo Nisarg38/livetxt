@@ -99,6 +99,9 @@ def test_request_id_and_process_boundary(tmp_path, monkeypatch):
         from livekit.agents import get_job_context
         job=get_job_context(required=False)
         assert job is get_job_context() and job.job.id==livetxt.request_id()
+        assert not job.room.isconnected()
+        header=job.inference_headers["X-LiveKit-Job-ID"]
+        assert len(header)==64 and header.isascii() and job.job.id not in header
         local=job.room.local_participant
         await local.set_attributes({"role":"tester"})
         assert local.attributes["role"]=="tester"
@@ -108,17 +111,17 @@ def test_request_id_and_process_boundary(tmp_path, monkeypatch):
         ).replace("-> int:", "-> str:")
     )
     with server(file) as send:
-        first = send(dict(conversation="a", id="r1", input="hi"))
+        first = send(dict(conversation="a", id="r1-λ", input="hi"))
         second = send(
-            dict(conversation="a", id="r2", input="again", state=first["state"])
+            dict(conversation="a", id="r2-λ", input="again", state=first["state"])
         )
     x, y = [
         next(e["output"] for e in row["events"] if e["type"] == "tool_output")
         for row in (first, second)
     ]
     assert (
-        x.startswith("r1/")
-        and y.startswith("r2/")
+        x.startswith("r1-λ/")
+        and y.startswith("r2-λ/")
         and x.split("/")[1] != y.split("/")[1]
     )
 
