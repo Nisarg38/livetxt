@@ -4,7 +4,8 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .runtime import Failure  # noqa: TC004
+    from .action_protocol import event_headers  # noqa: TC004
+    from .runtime import Failure, digest, encode, fetch  # noqa: TC004
 
 
 def install_aiohttp(turn):
@@ -20,6 +21,180 @@ def install_aiohttp(turn):
     http = turn.modules["httpx"]
     if not hasattr(turn, "http_slot"):
         turn.http_slot = threading.Lock()
+
+    template = turn.env.LIVETXT_EVENT_URL
+    event_url = None
+    if template:
+        from urllib.parse import urlsplit
+
+        participant = "txtp_" + digest([turn.identity, "participant"])[:24]
+        event_url = template.replace("{participant}", participant)
+        try:
+            parsed = urlsplit(event_url)
+            canonical = str(URL(event_url))
+        except ValueError:
+            turn.reject(Failure("Invalid LIVETXT_EVENT_URL", 503))
+        if (
+            not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.scheme not in ("http", "https")
+            or (parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "::1"))
+            or (
+                "{participant}" in template
+                and "{participant}" not in urlsplit(template).path.split("/")
+            )
+            or template.count("{participant}") > 1
+            or "{" in event_url
+            or "}" in event_url
+            or canonical != event_url
+            or event_url
+            in (
+                turn.env.LIVETXT_ACTION_URL,
+                turn.env.LIVETXT_SETUP_URL,
+                turn.env.LIVETXT_MCP_RECEIPT_URL,
+            )
+        ):
+            turn.reject(Failure("Invalid or overlapping LIVETXT_EVENT_URL", 503))
+
+        # Callback writes can race model generation. Keep their ordering within
+        # the input, independent of the timing of model and tool completions.
+        delivery_lock = asyncio.Lock()
+        counts = {}
+        turn.event_clock = {}
+
+        def check_clock(task):
+            samples, cursor = turn.event_clock.pop(task)
+            if len(samples) != cursor:
+                turn.reject(Failure("Incomplete event clock replay", 409))
+
+        def sample_event_clock(task, kind, args, generate):
+            samples, cursor = turn.event_clock[task]
+            marker = digest([kind, args])
+            if turn.journal.replaying:
+                if cursor >= len(samples) or samples[cursor][0] != marker:
+                    turn.reject(Failure("Event clock replay diverged", 409))
+            else:
+                samples.append([marker, generate()])
+            turn.event_clock[task][1] += 1
+            return samples[cursor][1]
+
+        turn.sample_event_clock = sample_event_clock
+
+        async def finish_events():
+            async with delivery_lock:
+                if turn.fault:
+                    raise turn.fault
+                for task in list(turn.event_clock):
+                    check_clock(task)
+                tape = turn.journal
+                if counts.get(tape.index, 0) != len(
+                    tape.steps[tape.index].get("deliveries", ())
+                ):
+                    turn.reject(Failure("Event history incomplete", 409))
+
+        turn.finish_events = finish_events
+
+        async def deliver(payload, headers, timeout):
+            tape = turn.journal
+            index = tape.index
+            if not tape.request.get("_text_session"):
+                turn.reject(Failure("Events require a signed text session", 403))
+            if turn.in_setup() or turn.suspended:
+                turn.reject(Failure("Events require an active text turn", 409))
+            if headers:
+                turn.reject(
+                    Failure("Event delivery does not forward custom headers", 409)
+                )
+            if not isinstance(timeout, (float, int)) or not 0 < timeout <= 300:
+                turn.reject(Failure("Invalid event timeout", 409))
+            body = encode(payload)
+            if len(body.encode()) > 100000:
+                turn.reject(Failure("Event exceeds delivery limit", 413))
+            async with delivery_lock:
+                if turn.fault:
+                    raise turn.fault
+                if index != tape.index:
+                    turn.reject(Failure("Event crossed a turn boundary", 409))
+                ordinal = counts.get(index, 0)
+                if ordinal >= 128:
+                    turn.reject(Failure("Too many events in one turn", 413))
+                counts[index] = ordinal + 1
+                key = digest([event_url, body])
+                entries = tape.steps[index].setdefault("deliveries", [])
+                if tape.replaying:
+                    if ordinal >= len(entries) or entries[ordinal][0] != key:
+                        turn.reject(Failure("Event replay diverged", 409))
+                    text = entries[ordinal][1]
+                else:
+                    try:
+                        signed = event_headers(
+                            turn.env.LIVETXT_ACTION_KEY,
+                            tape.request,
+                            body.encode(),
+                            endpoint=event_url,
+                            ordinal=ordinal,
+                        )
+                    except ValueError:
+                        turn.reject(
+                            Failure("Configure a dedicated action signing key", 503)
+                        )
+                    try:
+                        response = await fetch(
+                            event_url,
+                            method="POST",
+                            body=body,
+                            headers={"content-type": "application/json", **signed},
+                            timeout=timeout,
+                            redirect="manual",
+                        )
+                    except Exception:  # noqa: BLE001 - bind transport failures even if the app catches them
+                        turn.reject(
+                            Failure(
+                                "Event outcome unknown. Retry the same input ID.", 503
+                            )
+                        )
+                    if response.status in (401, 403):
+                        turn.reject(Failure("Event authorization denied", 403))
+                    if response.status == 409:
+                        turn.reject(
+                            Failure("Event conflicts with a committed operation", 409)
+                        )
+                    receipt = {k.lower(): v for k, v in response.headers.items()}
+                    if (
+                        response.status != 200
+                        or receipt.get("idempotency-key") != signed["idempotency-key"]
+                    ):
+                        turn.reject(
+                            Failure(
+                                "Missing event receipt. Retry the same input ID.", 503
+                            )
+                        )
+                    try:
+                        text = response.content.decode("utf-8")
+                        value = json.loads(text)
+                        if not isinstance(value, dict):
+                            raise TypeError()
+                        encode(value)
+                    except (ValueError, TypeError):
+                        turn.reject(
+                            Failure(
+                                "Invalid event receipt. Retry the same input ID.", 503
+                            )
+                        )
+                    entries.append([key, text, []])
+                # Callback timing after an acknowledgement must not depend on
+                # how fast the service replied relative to unrelated tasks.
+                task = asyncio.current_task()
+                if task in turn.background_tasks:
+                    if task in turn.event_clock:
+                        check_clock(task)
+                    turn.event_clock[task] = [entries[ordinal][2], 0]
+                return http.Response(
+                    200, text, {"content-type": "application/json"}, None
+                )
 
     def refuse(*args, **kw):
         turn.reject(Failure("Unsupported aiohttp operation in SDK replay", 409))
@@ -147,6 +322,7 @@ def install_aiohttp(turn):
                 not isinstance(json, dict)
                 or str(target)
                 not in (
+                    event_url,
                     turn.env.LIVETXT_ACTION_URL,
                     getattr(turn.env, "LIVETXT_SETUP_URL", None),
                 )
@@ -169,6 +345,20 @@ def install_aiohttp(turn):
                 if self.closed:
                     raise RuntimeError("Session is closed")
                 try:
+                    if method == "POST" and str(target) == event_url:
+                        try:
+                            reply = await deliver(
+                                json, combined, limit if limit is not None else 30
+                            )
+                        except asyncio.CancelledError:
+                            turn.reject(
+                                Failure("Event cancelled with unknown outcome", 503)
+                            )
+                        except Failure as exc:
+                            turn.reject(exc)
+                        except Exception:  # noqa: BLE001 - bind transport failures even if the app catches them
+                            turn.reject(Failure("Event delivery failed", 503))
+                        return Buffered(reply, method, target, combined)
                     reply = await http.AsyncClient().request(
                         method,
                         str(target),

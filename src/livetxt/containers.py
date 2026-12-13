@@ -9,7 +9,7 @@ import sys
 
 EDGE = """
 import { DurableObject } from 'cloudflare:workers';
-const keys = ["LIVETXT_MCP_RECEIPT_URL","LIVETXT_SESSION_KEY","LIVETXT_ACTION_KEY","LIVETXT_SETUP_URL","LIVETXT_ACTION_URL","LIVETXT_MCP_URL","LIVETXT_MCP_PROGRESS","LIVETXT_WARM_TRANSFER",
+const keys = ["LIVETXT_MCP_RECEIPT_URL","LIVETXT_SESSION_KEY","LIVETXT_ACTION_KEY","LIVETXT_SETUP_URL","LIVETXT_EVENT_URL","LIVETXT_ACTION_URL","LIVETXT_MCP_URL","LIVETXT_MCP_PROGRESS","LIVETXT_WARM_TRANSFER",
               "LIVETXT_KEY","LIVETXT_TOKEN","OPENAI_API_KEY","LIVETXT_BASE_URL",
               "LIVETXT_PROVIDER_KEY","LIVETXT_MODEL","LIVEKIT_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"];
 export class LiveTxt extends DurableObject {
@@ -79,6 +79,8 @@ def local_edge(root, args, name, wrangler):
         "--name",
         name,
     ]
+    for timer in getattr(args, "omit_voice_timer", ()):
+        command.extend(["--omit-voice-timer", timer])
     if getattr(args, "end_call", "refuse") == "close":
         command.extend(["--end-call", "close"])
     if getattr(args, "guard_io", False):
@@ -307,6 +309,7 @@ CMD ["main.handler"]
         "LIVETXT_MCP_RECEIPT_URL",
         "LIVETXT_ACTION_KEY",
         "LIVETXT_SETUP_URL",
+        "LIVETXT_EVENT_URL",
         "LIVETXT_ACTION_URL",
         "LIVETXT_MODEL",
         "OPENAI_API_KEY",
@@ -322,6 +325,7 @@ CMD ["main.handler"]
             in {
                 "LIVETXT_SESSION_KEY",
                 "LIVETXT_SETUP_URL",
+                "LIVETXT_EVENT_URL",
                 "LIVETXT_ACTION_URL",
                 "LIVETXT_ACTION_KEY",
                 "LIVETXT_MCP_RECEIPT_URL",

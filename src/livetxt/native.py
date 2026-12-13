@@ -82,6 +82,15 @@ def track_mcp_tasks(turn):
     pending = set()
 
     def schedule(coro, **kwargs):
+        code = getattr(coro, "cr_code", None)
+        if code and (
+            code.co_filename,
+            code.co_qualname,
+            code.co_firstlineno,
+        ) in globals().get("OMIT_VOICE_TIMERS", ()):
+            task = asyncio.create_task(coro, **kwargs)
+            task.cancel()
+            return task
         task = asyncio.create_task(coro, **kwargs)
         pending.add(task)
         return task
@@ -94,14 +103,15 @@ def track_mcp_tasks(turn):
                 batch, timeout=max(0, deadline - asyncio.get_running_loop().time())
             )
             if unfinished:
-                turn.reject(Failure("Local MCP application tasks did not settle", 409))
+                turn.reject(Failure("SDK application tasks did not settle", 409))
             pending.difference_update(done)
             for task in done:
                 if not task.cancelled() and task.exception() is not None:
                     if isinstance(task.exception(), Failure):
                         turn.reject(task.exception())
-                    turn.reject(Failure("Local MCP application task failed", 409))
+                    turn.reject(Failure("SDK application task failed", 409))
 
+    turn.background_tasks = pending
     turn.settle_children = settle_children
     turn.modules["asyncio"].create_task = schedule
 
@@ -398,6 +408,7 @@ def sdk_modules(turn):
         return await event.wait()
 
     turn.wait_for_close = wait_for_close
+    turn.env.LIVETXT_EVENT_URL = os.environ.get("LIVETXT_EVENT_URL")
     turn.env.LIVETXT_SETUP_URL = os.environ.get("LIVETXT_SETUP_URL")
     turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
     turn.env.LIVETXT_MCP_RECEIPT_URL = os.environ.get("LIVETXT_MCP_RECEIPT_URL")
@@ -835,6 +846,14 @@ def sdk_modules(turn):
 
             self._turn_context = None
 
+        def emit(self, event, arg):
+            if event == "tool_execution_updated" and hasattr(turn, "event_clock"):
+                # Application listeners can include SDK-generated timestamps in
+                # signed audit events. Restore them before dispatch to listeners.
+                stamp = sample("sdk.tool_time", lambda: arg.created_at, arg.update.type)
+                arg = arg.model_copy(update={"created_at": stamp})
+            return super().emit(event, arg)
+
         def generate_reply(self, **kwargs):
             if self._turn_context is not None:
                 kwargs.setdefault("chat_ctx", self._turn_context)
@@ -1100,6 +1119,13 @@ def sdk_modules(turn):
     import uuid
 
     def sample(kind, generate, *args):
+        if hasattr(turn, "event_clock") and kind in ("time.time", "datetime.now"):
+            try:
+                task = asyncio.current_task()
+            except RuntimeError:  # Synchronous application thread
+                task = None
+            if task in turn.event_clock:
+                return turn.sample_event_clock(task, kind, args, generate)
         try:
             return turn.journal.record(
                 kind, list(args), None if turn.journal.replaying else generate()
@@ -1111,7 +1137,7 @@ def sdk_modules(turn):
     offset = None
     reads = 0
 
-    def clock_read(monotonic):
+    def clock_read(monotonic, kind="time.monotonic"):
         nonlocal reads, last_tick, offset
         if not turn.journal.replaying:
             reads += 1
@@ -1132,11 +1158,18 @@ def sdk_modules(turn):
                     offset = previous + max(0.0, wall - at) - raw
             return [raw + offset, wall]
 
-        last_tick = sample("time.monotonic", live_tick)
+        last_tick = sample(kind, live_tick)
         return last_tick[0]
 
     turn.modules["time"] = proxy(
-        time, time=lambda: clock_read(False), monotonic=lambda: clock_read(True)
+        time,
+        time=lambda: clock_read(False),
+        monotonic=lambda: clock_read(True),
+        perf_counter=(
+            (lambda: clock_read(True, "time.perf_counter"))
+            if turn.env.LIVETXT_EVENT_URL
+            else time.perf_counter
+        ),
     )
 
     class Clock(datetime.datetime):
@@ -1255,7 +1288,7 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
-    if local_stdio or mapped_stdio or http_clients:
+    if local_stdio or mapped_stdio or http_clients or globals().get("OMIT_VOICE_TIMERS"):
         track_mcp_tasks(turn)
     if globals().get("GUARD_IO"):
 
@@ -1368,6 +1401,8 @@ async def sdk_finish(turn):
         userdata = public_data(getattr(session, "_userdata", None))
         if hasattr(turn, "sqlite_checkpoint"):
             turn.sqlite_checkpoint()
+        if hasattr(turn, "finish_events"):
+            await turn.finish_events()
         turn.journal.record("sdk.boundary", [agent, userdata, waiting])
         if not turn.journal.advance():
             break
@@ -1383,6 +1418,9 @@ async def sdk_finish(turn):
                 else cb()
             )
         userdata = public_data(getattr(session, "_userdata", None))
+        if hasattr(turn, "finish_events"):
+            await turn.settle_children()
+            await turn.finish_events()
         turn.event("closed")
     return dict(
         mode="replay",

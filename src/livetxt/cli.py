@@ -79,6 +79,44 @@ def append_blockers(project, binding):
     ]
 
 
+def voice_timers(project, names):
+    """Resolve only explicitly named asynchronous timer functions in this bundle."""
+    import inspect
+    from types import CodeType
+
+    def nested(code):
+        for child in code.co_consts:
+            if isinstance(child, CodeType):
+                yield child
+                yield from nested(child)
+
+    timers = []
+    for name in sorted(set(names)):
+        module, _, qualname = name.partition(":")
+        matches = []
+        if module in project.sources:
+            path = project.files[module]
+            code = compile(project.sources[module], path, "exec")
+            matches = [
+                (path, fn.co_qualname, fn.co_firstlineno)
+                for fn in nested(code)
+                if fn.co_qualname == qualname
+                and fn.co_flags & inspect.CO_COROUTINE
+                and "sleep" in fn.co_names
+            ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected one async voice timer containing sleep at {name}. "
+                "Use module:qualified_name, with __main__ for the entrypoint."
+            )
+        timers.extend(matches)
+        print(
+            f"Text policy cancels scheduled voice timer {name} before it runs.",
+            file=sys.stderr,
+        )
+    return timers
+
+
 def build(
     path,
     name,
@@ -104,6 +142,7 @@ def build(
     stdio_flags=(),
     stdio_unset=(),
     end_call="refuse",
+    omit_voice_timers=(),
 ):
     if end_call not in ("refuse", "close"):
         raise ValueError("Expected --end-call refuse or close")
@@ -362,6 +401,10 @@ def build(
                 "Assets require Python or Cloudflare SDK builds without fixtures"
             )
         runtime = f"SDK_ASSETS={read_assets(project, assets or [])!r}\n" + runtime
+    if omit_voice_timers:
+        if engine != "sdk" or fixture:
+            raise ValueError("--omit-voice-timer requires an SDK build without fixtures")
+        runtime = f"OMIT_VOICE_TIMERS={voice_timers(project, omit_voice_timers)!r}\n" + runtime
     if end_call == "close":
         runtime = "END_CALL_CLOSE = True\n" + runtime
     revision = hashlib.sha256(
@@ -483,6 +526,7 @@ def select_cloudflare(args):
         mapping is None
         and not guarded
         and not guard_io
+        and not getattr(args, "omit_voice_timer", None)
         and not portable.errors
         and not portable.legacy_sse
         and not args.requirements
@@ -504,6 +548,8 @@ def select_cloudflare(args):
         guard_realtime=guarded,
         guard_io=guard_io,
     )
+    if getattr(args, "omit_voice_timer", None):
+        voice_timers(sdk, args.omit_voice_timer)
     if args.plan:
         for warning in sdk.runtime_guards:
             print("Guard:", warning, file=sys.stderr)
@@ -527,6 +573,8 @@ def select_cloudflare(args):
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
         reason = "explicit requirements"
+    elif getattr(args, "omit_voice_timer", None):
+        reason = "explicit voice timer policy"
     elif guard_io:
         reason = "SDK runtime guards for dormant I/O"
     elif guarded:
@@ -610,6 +658,10 @@ def main():
         choices=["refuse", "close"],
         default="refuse",
         help="Map LiveKit EndCallTool to text closure without room deletion (default: refuse).",
+    )
+    parser.add_argument(
+        "--omit-voice-timer", action="append", default=[], metavar="MODULE:QUALNAME",
+        help="SDK only. Cancel this specific voice-only asyncio.create_task timer before it runs. Repeatable.",
     )
     parser.add_argument(
         "--guard-io",
@@ -783,7 +835,9 @@ def main():
             )
         args.target = args.target or "python"
         args.engine = args.engine or "sdk"
-    if args.guard_realtime or args.guard_io:
+    if args.omit_voice_timer and (args.action in ("test", "play") or args.fixture or args.engine == "portable"):
+        parser.error("--omit-voice-timer requires SDK check, build, dev or deploy without fixtures")
+    if args.guard_realtime or args.guard_io or args.omit_voice_timer:
         args.target = args.target or "python"
         args.engine = args.engine or "sdk"
     args.target = args.target or "workers"
@@ -932,6 +986,8 @@ def main():
             )
             if args.asset:
                 read_assets(project, args.asset)
+            if args.omit_voice_timer:
+                voice_timers(project, args.omit_voice_timer)
             if args.engine == "sdk":
                 from .fixture import review_id
 
@@ -980,6 +1036,7 @@ def main():
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             end_call=args.end_call,
+            omit_voice_timers=args.omit_voice_timer,
             offline_sdk=args.offline_sdk,
             text_model=args.text_model,
             assets=args.asset,

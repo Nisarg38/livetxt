@@ -300,3 +300,48 @@ ticket = transact_setup(
 Supply the configured URL from trusted service configuration. The signature covers this URL. The authorization callback receives the transaction, conversation scope and session ID. It must return an active `TextBinding` or deny access. The apply callback receives the transaction, principal and JSON object. It must commit no independent effects. Return the resulting JSON object as HTTP 200. Map denial to 403 and conflict to 409.
 
 Initialization has its own receipt per scope and session, separate from the normal tool write for that message. If a response is lost, retry with the original signed input and prior state. The same body recovers the stored result. A changed endpoint, first message ID, body, user input or metadata conflicts. A GET or HEAD to the same collection remains an ordinary unsigned read. Require independent authorization for private reads. Keep timestamps and random IDs out of the submitted body unless they remain stable across retries. Cold turns replay the stored response without consulting the service. Enforce revocation at ingress on **every** turn. A committed initialization survives later model or tool failures. It does not make the whole turn atomic.
+
+## Ordered callback events on the SDK engine
+
+For deterministic agents that already POST JSON objects with `aiohttp`, set
+`LIVETXT_EVENT_URL` to one HTTPS endpoint, for example
+`https://events.example.org/conversations/{participant}/events`. Plain HTTP
+is allowed on loopback IPs for testing. The optional literal `{participant}`
+occupies one path segment and resolves to the virtual participant ID. It
+identifies a text participant and grants no authority. Use a separate URL
+from setup, actions and MCP. Custom headers and redirects are unsupported.
+
+Configure signed text sessions and a dedicated action key. The receiver
+must derive the expected endpoint from trusted configuration and, when
+templated, the participant stored during authenticated setup. Never trust
+the incoming Host or path to select that identity. Use the same authorization
+callback as for setup and check the session and scope against current grants.
+
+```python
+from livetxt.receipts import transact_event
+
+receipt = transact_event(
+    database, action_key, raw_header_pairs, raw_body,
+    endpoint=expected_url, authorize=authorize_session, apply=append_event,
+)
+```
+
+Append using the supplied SQLite transaction and return a JSON object.
+Reply with HTTP 200, that object and the exact incoming `Idempotency-Key`
+header echoed back. Map ActionDenied to 403 and ActionConflict to 409.
+The optional receiver argument `timestamp_field="sent_at"` permits one
+top-level timezone-aware ISO timestamp to vary on a fresh attempt. The
+signature still covers every byte. Changing presence or any other field
+conflicts. Cold replay checks the entire payload, including timestamps,
+and returns the journaled acknowledgement without a network request.
+
+Events are serialized in POST arrival order after session start, with up
+to 128 positions per signed input. Use stable ordering. The receiver
+deduplicates each position independently. It cannot roll back a partial
+batch, detect a shorter retry or prevent a longer retry adding events.
+A missing acknowledgement gives 503 without state. Retry with the same
+input ID and identical effects. A regenerated reply, tool ID or timing
+measurement can produce 409. Reconcile with the receipt ledger before
+continuing. For variable model output, prefer writing response events
+atomically with state at the caller. Do not use this append channel for
+business mutations.

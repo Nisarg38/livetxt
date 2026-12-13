@@ -12,6 +12,7 @@ from pathlib import Path
 from .action_protocol import (
     _action_signature,
     _discovery_body,
+    _event_body,
     _mcp_body,
     _setup_body,
     conversation_scope,
@@ -27,6 +28,7 @@ __all__ = [
     "query_mcp",
     "sync_mcp",
     "transact",
+    "transact_event",
     "transact_mcp",
     "transact_setup",
 ]
@@ -115,6 +117,27 @@ def transact(
         False,
         authorize_session is not None,
         intent_key,
+    )
+
+
+def transact_event(
+    database, secret, headers, body, *, endpoint, authorize, apply, timestamp_field=None
+):
+    """Commit one authenticated event. Only an explicit delivery timestamp may vary."""
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("Declare an event endpoint")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize,
+        apply,
+        False,
+        True,
+        None,
+        event_endpoint=endpoint,
+        timestamp_field=timestamp_field,
     )
 
 
@@ -234,6 +257,8 @@ def _transaction(
     discovery_endpoint=None,
     read_tool=None,
     setup_endpoint=None,
+    event_endpoint=None,
+    timestamp_field=None,
 ):
     h = {}
     if hasattr(headers, "multi_items"):
@@ -277,6 +302,8 @@ def _transaction(
         signed = _discovery_body(discovery_endpoint, body)
     if setup_endpoint is not None:
         signed = _setup_body(setup_endpoint, body)
+    if event_endpoint is not None:
+        signed = _event_body(event_endpoint, body)
     if not hmac.compare_digest(
         signature, _action_signature(secret, scope, operation, request, signed, session)
     ):
@@ -317,6 +344,29 @@ def _transaction(
         )
     # Setup binds the endpoint while MCP hashes its normalized invocation.
     content = hashlib.sha256(signed if setup_endpoint is not None else body).hexdigest()
+    if event_endpoint is not None:
+        normalized = dict(payload)
+        if timestamp_field is not None and timestamp_field in normalized:
+            from datetime import datetime
+
+            stamp = normalized[timestamp_field]
+            try:
+                if (
+                    not isinstance(stamp, str)
+                    or datetime.fromisoformat(stamp).tzinfo is None
+                ):
+                    raise ActionDenied()
+            except ValueError:
+                raise ActionDenied() from None
+            normalized[timestamp_field] = None
+        content = hashlib.sha256(
+            _event_body(
+                event_endpoint,
+                json.dumps(
+                    normalized, sort_keys=True, allow_nan=False, separators=(",", ":")
+                ).encode(),
+            )
+        ).hexdigest()
     if readonly:
         if read_tool is not None and payload["name"] != read_tool:
             raise ActionDenied()
@@ -366,7 +416,9 @@ def _transaction(
         business_call = mcp and sync_tool is None
         # Both HTTP actions and MCP mutations claim the same inbound write slot.
         # An HTTP retry cannot replace an in-progress MCP correction.
-        if business_call or (not mcp and setup_endpoint is None):
+        if business_call or (
+            not mcp and setup_endpoint is None and event_endpoint is None
+        ):
             db.execute("""CREATE TABLE IF NOT EXISTS livetxt_rejections(
                 operation TEXT NOT NULL, principal TEXT NOT NULL, request TEXT NOT NULL,
                 content TEXT NOT NULL, result TEXT NOT NULL,

@@ -66,6 +66,33 @@ def action_headers(secret, request, body, *, setup_endpoint=None):
     }
 
 
+def _event_body(endpoint, body):
+    return b"livetxt.event.v1\x00" + hashlib.sha256(endpoint.encode()).digest() + body
+
+
+def event_headers(secret, request, body, *, endpoint, ordinal):
+    """Bind an ordered event to its authenticated session and input."""
+    if type(ordinal) is not int or not 0 <= ordinal < 128:
+        raise ValueError("Invalid event ordinal")
+    session = request.get("_text_session")
+    if not session:
+        raise ValueError("Events require a signed text session")
+    scope = conversation_scope(
+        request["channel"], request["conversation"], request["from"], request["to"]
+    )
+    operation = _action_hash("livetxt.event.v1", scope, session, request["id"], ordinal)
+    fingerprint = _action_hash(request["input"], request.get("metadata", {}))
+    return {
+        "x-livetxt-session-id": session,
+        "idempotency-key": operation,
+        "x-livetxt-scope": scope,
+        "x-livetxt-request": fingerprint,
+        "x-livetxt-signature": _action_signature(
+            secret, scope, operation, fingerprint, _event_body(endpoint, body), session
+        ),
+    }
+
+
 def _session_mac(secret, path, session, expires, request):
     import re
 
