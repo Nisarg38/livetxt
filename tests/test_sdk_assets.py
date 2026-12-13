@@ -76,6 +76,15 @@ def test_automatic_routes(tmp_path, monkeypatch, capsys):
     (tmp_path / "requirements.txt").write_text("llama-index-core==0.12.52.post1")
     with pytest.raises(SystemExit):
         plan()
+    worker.write_text("import yaml")
+    manifest = tmp_path / "requirements.txt"
+    for pin in ("PyYAML>=6", "ruamel.yaml==0.18.6"):
+        manifest.write_text(pin)
+        with pytest.raises(SystemExit):
+            plan("--asset", str(asset))
+    manifest.write_text("PyYAML==6.0.4")
+    result = plan("--asset", str(asset))
+    assert "cloudflare / sdk" in result and "using pinned requirements.txt" in result
     assert not Path(".livetxt").exists()
 
 

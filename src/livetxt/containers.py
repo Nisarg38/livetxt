@@ -241,6 +241,11 @@ CMD ["main.handler"]
         os.chdir(root)
         cmd = wrangler + ["deploy"]
         if args.dry_run:
+            print(
+                "Container dry run builds with Docker and may download packages. "
+                "Use deploy --plan for selection only.",
+                flush=True,
+            )
             cmd += ["--dry-run", "--outdir", str(root.parent / (name + "-edge-dist"))]
         os.execvp(cmd[0], cmd)
     image = f"{name}:" + ("dev" if dev else "release")

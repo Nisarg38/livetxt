@@ -560,6 +560,8 @@ def select_cloudflare(args):
                     "Automatic requirements must contain only exact package==version pins. Review and supply --requirements explicitly."
                 )
             pins.add(pin[1].lower().replace("-", "_"))
+        if "pyyaml" in pins:
+            pins.add("yaml")
         if "llama_index_core" in pins and all(
             path == "llama_index.core" or path.startswith("llama_index.core.")
             for path in sdk.external_paths
@@ -651,7 +653,11 @@ def main():
     parser.add_argument(
         "--simulate", action="store_true", help="dev only: accept model_frames"
     )
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Build without publishing. Container builds may download packages. Use --plan for selection only.",
+    )
     parser.add_argument(
         "--plan",
         action="store_true",
