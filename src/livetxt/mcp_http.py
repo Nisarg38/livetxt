@@ -40,6 +40,32 @@ def install_mcp_http(turn, proxy):
     if not turn.journal.request.get("_text_session"):
         turn.reject(Failure("HTTP-bound MCP requires a signed text session", 403))
 
+    streams = {}
+
+    class BoundSession(mcp.ClientSession):
+        def __init__(self, read_stream, write_stream, *args, **kwargs):
+            super().__init__(read_stream, write_stream, *args, **kwargs)
+            self._binding = streams.get((id(read_stream), id(write_stream)))
+
+        async def call_tool(self, *args, **kwargs):
+            if self._binding is None:
+                turn.reject(Failure("Undeclared MCP transport", 409))
+            if getattr(turn, "mcp_pending", False):
+                turn.reject(Failure("Overlapping MCP calls cannot be replayed", 409))
+            if turn.fault:
+                raise turn.fault
+            turn.mcp_pending = True
+            self._binding.add("pending")
+            try:
+                return await super().call_tool(*args, **kwargs)
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - require client acknowledgment
+                turn.reject(
+                    Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                )
+            finally:
+                self._binding.clear()
+                turn.mcp_pending = False
+
     @asynccontextmanager
     async def connect(server, errlog=None):
         if (
@@ -64,6 +90,7 @@ def install_mcp_http(turn, proxy):
         rpc = mcp_rpc(
             turn, http_adapter(turn, mcp=True).AsyncClient(timeout=10), url, headers
         )
+        active = set()
         seen = {}
         internal = 0
         dispatching = False
@@ -96,6 +123,11 @@ def install_mcp_http(turn, proxy):
                     )
                 )
             if method == "tools/call":
+                if "pending" not in active:
+                    turn.reject(
+                        Failure("Use ClientSession.call_tool for mapped MCP tools", 409)
+                    )
+                active.remove("pending")
                 name = params.get("name")
                 catalog = await mcp_catalog(page)
                 matches = [tool for tool in catalog if tool["name"] == name]
@@ -159,10 +191,13 @@ def install_mcp_http(turn, proxy):
                         )
                     )
 
+        key = (id(reader), id(writer))
+        streams[key] = active
         task = asyncio.create_task(pump())
         try:
             yield reader, writer
         finally:
+            streams.pop(key, None)
             with anyio.CancelScope(shield=True):
                 await writer.aclose()
                 task.cancel()
@@ -171,6 +206,12 @@ def install_mcp_http(turn, proxy):
 
     turn.modules["mcp"] = proxy(
         mcp,
+        ClientSession=BoundSession,
         stdio_client=connect,
-        client=proxy(mcp.client, stdio=proxy(stdio, stdio_client=connect)),
+        client=proxy(
+            mcp.client,
+            ClientSession=BoundSession,
+            session=proxy(mcp.client.session, ClientSession=BoundSession),
+            stdio=proxy(stdio, stdio_client=connect),
+        ),
     )

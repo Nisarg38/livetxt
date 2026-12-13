@@ -249,6 +249,10 @@ def build(
                 ", ".join(overrides),
                 file=sys.stderr,
             )
+    if project.requests_client:
+        runtime = (
+            Path(__file__).with_name("requests_sdk.py").read_text() + "\n" + runtime
+        )
     if mcp_http is not None:
         if (
             fixture_source

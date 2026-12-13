@@ -130,6 +130,13 @@ ENV PYTHONDONTWRITEBYTECODE=1
     if args.engine == "sdk":
         dockerfile += "RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11\n"
         dockerfile += "RUN pip install --no-cache-dir livekit-plugins-openai==1.8.11 && pip check\n"
+        from .project import Project
+
+        project = Project(args.worker, args.target, "sdk")
+        if project.requests_client:
+            dockerfile += (
+                "RUN pip install --no-cache-dir requests==2.34.2 && pip check\n"
+            )
         if getattr(args, "mcp_http", None):
             dockerfile += "RUN pip install --no-cache-dir mcp==2.3.0 && pip check\n"
     if args.requirements:
@@ -153,9 +160,9 @@ WORKDIR /app
             else ""
         )
         if args.engine == "sdk":
-            from .project import Project
-
-            if Project(args.worker, "cloudflare", "sdk").mcp_client:
+            if project.requests_client:
+                deps += " requests==2.34.2"
+            if project.mcp_client:
                 deps += " mcp==2.3.0"
         if args.requirements:
             deps += " -r requirements.txt"

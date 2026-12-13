@@ -259,7 +259,9 @@ def _transaction(
             result = json.dumps(
                 apply(db, principal, payload), allow_nan=False, separators=(",", ":")
             )
-            if len(result.encode()) > 100000 or not isinstance(
+            # Leave room for the JSON-RPC envelope, including its current
+            # transport ID. Servers should use compact JSON serialization.
+            if len(result.encode()) > (96000 if mcp else 100000) or not isinstance(
                 json.loads(result), dict
             ):
                 raise ValueError(

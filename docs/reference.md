@@ -18,6 +18,8 @@ The [six-module shop](../examples/shop/worker.py) delays importing the ordering 
 
 The builder walks reachable Python modules including regular packages, relative imports, local namespace directories and literal dynamic imports. The source root is the entrypoint directory or the parent of its outer package. It can inline literal `(Path(__file__).parent / "prompt.md").read_text()` calls for in-tree, non-hidden .txt and .md resources. The builder also recognizes static text paths made with `Path(__file__).with_name(...)` and `importlib.resources.files(__package__)` or a literal child package. Directory lookups can embed all immediate Markdown and text files in the directory. Review the asset list for private material. It does not copy the whole repository or read a .env. Computed module paths, arbitrary resources, custom Python search paths, package distributions and complex SDK extensions require additional work.
 
+An import of a missing submodule in a regular local package may use the application's own fallback when the import is directly inside a `try` handling `ImportError` or `ModuleNotFoundError`. Existing modules still undergo normal build checks.
+
 A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2.10.6 and its WebAssembly dependencies. Those builds use a separate `-deps` directory and an external Workers SDK. Other third-party dependencies are conservative build errors on Workers. Python builds defer them to the host. The dependency versions in an application's own lockfile are not automatically reconciled.
 
 ### Conversation boundaries
@@ -314,3 +316,14 @@ The SDK container plan lists guarded branches. Importing LiveKit API request typ
 The SDK child exits without unwinding suspended jobs. A finally block around a session close wait runs when the job actually exits. Code that completes before that point can execute again during replay. Keep business effects behind recorded adapters. Application calls to asyncio.gather can join scheduled tasks and futures, or gather aclose coroutines with return_exceptions=True. Local `--offline-sdk` simulation also permits a single coroutine with `return_exceptions=True`, for example a best-effort update for a virtual participant. Other coroutine batches are refused. Ordering of independently scheduled work can still vary.
 
 In SDK bundles the compiler replaces detected os.open, write_text, write_bytes, path mkdir and positional exclusive open calls with a refusal at the point of use. This keeps optional debug and voice branches dormant. The guard runs before evaluating call arguments. No file is created by the replaced expression. Some unrelated methods with these names can also be refused. Use declared assets for supported reads. This analysis covers direct calls in bundled application modules and is not a sandbox. A failed turn cannot roll back an external write that already completed.
+
+
+### Synchronous Requests in SDK projects
+
+An SDK bundle importing `requests` supports sequential `requests.get(url, params=..., headers=..., timeout=...)` calls and `requests.post(url, json=...)` to the exact [signed action endpoint](actions.md). This includes calls made via `await asyncio.to_thread(requests.get, ...)`. The SDK extra installs Requests. Automatic Cloudflare selection uses the SDK container.
+
+The adapter uses the same setup and turn journal as HTTPX. It returns buffered Requests responses with status, headers, content, JSON decoding and `raise_for_status()`. Keep responses under 100,000 bytes and use a positive numeric timeout. GET endpoints must be side-effect free. Protect stored state as private data. Only the signed service may handle a JSON object POST. It must deduplicate the operation even after the connection drops.
+
+Session clients, file uploads, arbitrary writes, redirects and overlapping calls are unsupported. An attempted redirect fails the turn unless `allow_redirects=False` requests the raw response. In a Requests-enabled bundle, overlapping journaled HTTP calls fail with 409. Synchronous calls block their calling thread. The adapter does not replace networking inside third-party packages.
+
+SDK builds also flag direct `.sip.create_sip_participant(...)` and `.sip.transfer_sip_participant(...)` calls, including calls on named clients. A text session can use another branch. Activating either operation rejects the turn with 409 before evaluating the call arguments.

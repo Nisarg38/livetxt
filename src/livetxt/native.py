@@ -335,6 +335,10 @@ def native_main():
         result = loop.run_until_complete(asyncio.wait_for(turn._run(), 80))
         if turn.fault:
             raise turn.fault
+        if getattr(turn, "mcp_pending", False) or (
+            hasattr(turn, "http_slot") and turn.http_slot.locked()
+        ):
+            turn.reject(Failure("HTTP outcome unknown. Retry the same input ID.", 503))
         turn.verify_appends()
         if hasattr(turn, "sqlite_export"):
             result["sqlite_image"] = turn.sqlite_export()
@@ -410,6 +414,7 @@ def sdk_modules(turn):
 
     local_stdio = "LOCAL_STDIO" in globals()
     mapped_stdio = "MCP_HTTP_MODULE" in globals()
+    requests_client = "install_requests" in globals()
     if local_stdio:
         turn.stdio_commands = {
             name: (
@@ -525,7 +530,7 @@ def sdk_modules(turn):
             if turn.fault or getattr(turn, "abort_generation", False):
                 return
             try:
-                if local_stdio or mapped_stdio:
+                if local_stdio or mapped_stdio or requests_client:
                     await turn.settle_children()
                 context = [
                     [
@@ -1110,8 +1115,10 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
-    if local_stdio or mapped_stdio:
+    if local_stdio or mapped_stdio or requests_client:
         track_mcp_tasks(turn)
+    if requests_client:
+        install_requests(turn)
     if mapped_stdio:
         install_mcp_http(turn, proxy)
     elif local_stdio:

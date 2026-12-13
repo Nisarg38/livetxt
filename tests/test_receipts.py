@@ -128,6 +128,26 @@ if __name__ == "__main__":
     "agent", [SERVER, CLASS], ids=["session-tools", "agent-method"]
 )
 def test_lost_ack(tmp_path, monkeypatch, target, engine, agent):
+    exercise_recovery(tmp_path, monkeypatch, target, engine, agent, COMMON)
+
+
+def test_requests_lost_ack(tmp_path, monkeypatch):
+    helper = """
+import asyncio, requests
+from livekit.agents import Agent, AgentServer, AgentSession, cli, function_tool
+
+async def book(quantity, lookup):
+    if lookup:
+        response = requests.get(URL + "/check", timeout=10)
+        response.raise_for_status()
+    response = await asyncio.to_thread(requests.post, URL, json={"quantity": quantity})
+    response.raise_for_status()
+    return str(response.json()["booking"])
+"""
+    exercise_recovery(tmp_path, monkeypatch, "python", "sdk", SERVER, helper)
+
+
+def exercise_recovery(tmp_path, monkeypatch, target, engine, agent, common):
     db = tmp_path / "store.sqlite"
     secret = secrets.token_hex(32)
     attempts = []
@@ -177,7 +197,7 @@ def test_lost_ack(tmp_path, monkeypatch, target, engine, agent):
             bindings = tmp_path / ".livetxt/action-test-dev/.dev.vars"
             bindings.parent.mkdir(parents=True)
             bindings.write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
-        source = f"URL={endpoint!r}\n" + COMMON + agent
+        source = f"URL={endpoint!r}\n" + common + agent
         entry = tmp_path / "worker.py"
         entry.write_text(source)
         cmd = [
@@ -401,3 +421,31 @@ def test_mcp_query_has_no_write_privileges(tmp_path):
         attempt("orders", "SELECT 1")
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         attempt("stock", "INSERT INTO inventory VALUES(1)")
+
+
+def test_oversized_mcp_result_rolls_back_business_effect(tmp_path):
+    from livetxt.action_protocol import _mcp_body
+    from livetxt.receipts import TextBinding, transact_mcp
+
+    db = tmp_path / "calls.db"
+    key, sid = secrets.token_hex(32), secrets.token_hex(16)
+    request = dict(REQUEST, _text_session=sid)
+    body = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save"}}'
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE calls(n)")
+
+    def mutate(conn, *args):
+        conn.execute("INSERT INTO calls VALUES(1)")
+        return {"content": [{"type": "text", "text": "x" * 99920}]}
+
+    with pytest.raises(ValueError, match="replay limit"):
+        transact_mcp(
+            db,
+            key,
+            action_headers(key, request, _mcp_body(body)),
+            body,
+            authorize=lambda *_: TextBinding("A", sid),
+            apply=mutate,
+        )
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT * FROM calls").fetchall() == []

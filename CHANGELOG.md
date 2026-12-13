@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support SDK Requests lookups and signed JSON actions, including calls through `asyncio.to_thread`. Preserve optional local imports and refuse aliased SIP calls on activation.
+- Abort mapped MCP turns when the application fails to receive or validate a tool result. Limit compact MCP receipts to 96,000 bytes before commit.
+
 - Add `--mcp-http MODULE` for SDK agents whose raw Python MCP client can use an equivalent caller-managed stateless HTTP service. Keep the generated container entrypoint readable by the runtime user under restrictive build permissions.
 
 - Add optional business keys for caller-owned HTTP and MCP receipts across message IDs. Exercise original raw MCP tool validation with a local SDK service adapter.

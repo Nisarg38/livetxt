@@ -1493,10 +1493,16 @@ def http_adapter(turn, *, mcp=False):
             pass
 
         async def request(self, *args, **kw):
+            slot = getattr(turn, "http_slot", None)
+            if slot is not None and not slot.acquire(blocking=False):
+                turn.reject(Failure("Overlapping SDK HTTP calls cannot be replayed", 409))
             try:
                 return await self._request(*args, **kw)
             except Failure as exc:
                 turn.fail(exc)
+            finally:
+                if slot is not None:
+                    slot.release()
 
         async def _request(
             self,
@@ -3006,6 +3012,14 @@ class Turn:
             resolved = resolve_name(name, package)
             if ENGINE == "portable" and resolved == "os":
                 return self.modules["os"]
+            if (
+                ENGINE == "sdk"
+                and "requests" in self.modules
+                and resolved.startswith("requests.")
+            ):
+                return imports(resolved, fromlist=("*",))
+            if ENGINE == "sdk" and resolved == "requests" and resolved in self.modules:
+                return self.modules[resolved]
             if ENGINE == "sdk" and resolved == "asyncio":
                 return self.modules["asyncio"]
             if ENGINE == "sdk" and resolved in (

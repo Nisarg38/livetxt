@@ -129,6 +129,8 @@ result = transact_mcp(
 
 The service supplies `mutate(db, principal, payload)`. Validate `payload["name"]`, permissions and `payload["arguments"]`, write through that connection without committing, and return the MCP result object including any required structured content. Attach the current JSON-RPC ID to the response outside this transaction. Map `ActionDenied` to HTTP 403 and `ActionConflict` to HTTP 409. Never place either inside a successful tool response.
 
+Keep the compact JSON tool result within 96,000 bytes and the full JSON-RPC response within 100,000 bytes. This reserves space for the response envelope. A client timeout or result-validation failure in the mapped MCP client aborts the turn, even if application code catches the error. Recover with the original input ID.
+
 The receipt covers one logical mutation per scope and inbound ID in a shared store. A public lookup can precede a retry. The same tool and arguments recover the saved result even if transport IDs or progress tokens change. A changed mutation conflicts. The service checks the active grant even for a saved result. After a lost response, retry with the original ID and input. Rotate the action key on both ends together. The runtime replays saved results without signing old calls again. Retain the original state key and receipt database across rotation. This guarantee ends at the database transaction. Separate stores, arbitrary external writes, stdio and unconfigured servers need their own recovery policy.
 
 Run `python -m pytest -q tests/test_text_session.py tests/test_mcp_receipts.py` for local Worker and SDK coverage.

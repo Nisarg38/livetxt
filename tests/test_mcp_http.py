@@ -212,3 +212,73 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
     assert worker.read_text() == SOURCE
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT * FROM orders").fetchall() == [("alice", "tea")]
+
+
+def test_client_loses_ack_after_commit(tmp_path, monkeypatch):
+    """The connection remains open, but the app never accepts the tool result."""
+    monkeypatch.chdir(tmp_path)
+    source = (
+        SOURCE.replace(
+            "server = AgentServer()",
+            """class CheckingClient(ClientSession):
+    async def validate_tool_result(self, name, result):
+        await super().validate_tool_result(name, result)
+        if name == "order":
+            raise TimeoutError("late response")
+server = AgentServer()""",
+        )
+        .replace("ClientSession(*pipes)", "CheckingClient(*pipes)")
+        .replace(
+            'result=await client.call_tool("order",{"item":item})',
+            '''try:
+                result=await client.call_tool("order",{"item":item})
+            except Exception:
+                return "caught"''',
+        )
+    )
+    db = tmp_path / "shop.db"
+    sid, key, secret = (
+        secrets.token_hex(16),
+        secrets.token_hex(32),
+        secrets.token_hex(32),
+    )
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE orders(owner,item)")
+        conn.execute("CREATE TABLE grants(scope,account,session)")
+        conn.execute(
+            "INSERT INTO grants VALUES(?,?,?)",
+            (conversation_scope("http", "c", "c", ""), "alice", sid),
+        )
+    with shop(db, secret, disconnect=False, private=True) as (url, writes, _reads):
+        monkeypatch.setenv("LIVETXT_MCP_RECEIPT_URL", url)
+        monkeypatch.setenv("LIVETXT_SESSION_KEY", key)
+        monkeypatch.setenv("LIVETXT_ACTION_KEY", secret)
+        cmd = [
+            Path(sys.executable).parent / "livetxt",
+            "dev",
+            project(tmp_path, source),
+            "--simulate",
+            "--mcp-http",
+            "shop.server",
+        ]
+        with serve(cmd, tmp_path) as host:
+            body = {
+                "id": "one",
+                "input": "order",
+                "conversation": "c",
+                "model_frames": [{"name": "lookup", "args": {"item": "tea"}}, "done"],
+            }
+            for _ in range(2):
+                response = httpx.post(
+                    host + "/v1/run",
+                    json=body,
+                    headers=session_headers(key, "/v1/run", sid, body),
+                    timeout=90,
+                    trust_env=False,
+                )
+                assert response.status_code == 503 and "state" not in response.json(), (
+                    response.text[:350]
+                )
+        assert len(writes) == 2 and len(set(writes)) == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT * FROM orders").fetchall() == [("alice", "tea")]

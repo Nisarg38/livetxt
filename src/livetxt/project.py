@@ -114,6 +114,7 @@ class Project:
         self.workflows = False
         self.legacy_sse = False
         self.mcp_client = False
+        self.requests_client = False
         self.local_stdio = set()
         self.stdio_import = False
         self.stdio_overrides = False
@@ -189,6 +190,13 @@ class Project:
             self.errors.append(
                 f"{where}: missing local module {name}. Check the project root and generated source files."
             )
+            return
+        if self.engine == "sdk" and name in ("requests", "requests.exceptions"):
+            if not self.requests_client:
+                msg = f"{where}: SDK journals Requests GET. JSON POST requires LIVETXT_ACTION_URL. Other operations and redirects reject the turn."
+                self.runtime_guards.append(msg)
+                self.warnings.append(msg)
+            self.requests_client = True
             return
         if self.session_sqlite and name == "sqlite3":
             return
