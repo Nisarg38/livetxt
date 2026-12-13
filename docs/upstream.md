@@ -20,3 +20,9 @@
 The worker process runs its event loop until the turn returns and exits without cancelling pending SDK tasks. Cancelling a waiting tool can trigger another parent generation. A public SDK method that disposes a roomless turn without resuming suspended work would allow graceful loop shutdown. The process boundary does not support application cleanup callbacks.
 
 Outside this adapter, the release uses public SDK operations, including `AgentSession.run`, `session.current_agent`, `session.userdata`, `session.history`, `agent.chat_ctx` and `ChatContext.to_dict`. The comparison harness has its own reference host and scripted LLM stream for testing only. It is excluded from the image. No core HTTP client, MCP client or tool executor is replaced.
+
+## What a resumable task needs
+
+In the upstream data capture worker, the parent tool awaits `GetNameTask`. The first SDK run finishes while the tool is pending. The next run updates the name. A third run confirms it and returns a result to the original tool. Copying chat items cannot reconstruct the suspended Python coroutine, its pending tool call or the parent activity. Repeating the parent tool could repeat an external write.
+
+For a cold process, an SDK continuation would need a stable parent call ID, serializable task progress and a registered way to consume the completed result without rerunning the tool prefix. A task group also needs its current step and prior results. Arbitrary Python await points have no such contract. Until the SDK or the worker provides one, LiveTxt refuses at suspension and saves no partial state.
