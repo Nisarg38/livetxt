@@ -5,7 +5,7 @@ import inspect
 import json
 from typing import get_type_hints
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, SecretBytes, SecretStr, TypeAdapter
 
 
 class Unsupported(Exception):
@@ -138,13 +138,14 @@ def rebind(initial, restored):
     """Keep references captured by the entrypoint and its event handlers."""
     if initial is restored:
         return initial
-    if dataclasses.is_dataclass(initial) and type(restored) is dict:
+    record = dataclasses.is_dataclass(initial) or isinstance(initial, BaseModel)
+    if record and type(restored) is dict:
         # An untyped container can still have a trusted entrypoint initializer.
         return userdata(initial, restored)
-    if type(initial) is type(restored) and dataclasses.is_dataclass(initial):
-        for field in dataclasses.fields(initial):
-            value = rebind(getattr(initial, field.name), getattr(restored, field.name))
-            object.__setattr__(initial, field.name, value)
+    if record and type(initial) is type(restored):
+        # The complete replacement has already passed TypeAdapter validation.
+        for field, value in startup_fields(initial).items():
+            object.__setattr__(initial, field, rebind(value, getattr(restored, field)))
         return initial
     if type(initial) is type(restored) is dict:
         values = {k: rebind(initial.get(k), v) for k, v in restored.items()}
@@ -160,24 +161,33 @@ def rebind(initial, restored):
     return restored
 
 
-def userdata_tag(data, key):
+def userdata_tag(data, key, models=None):
     """Verify runtime types and shared references without importing types from state."""
     seen = {}
 
     def shape(value):
         if inspect.isroutine(value):
             return ("routine", getattr(value, "__module__", None), value.__qualname__)
-        record = dataclasses.is_dataclass(value)
+        if isinstance(value, (SecretStr, SecretBytes)):
+            raise Unsupported("Masked userdata needs a custom codec")
+        record = dataclasses.is_dataclass(value) or isinstance(value, BaseModel)
         if not record and type(value) not in (list, dict, tuple):
             return name(value)
         if id(value) in seen:
             return ("ref", seen[id(value)])
         seen[id(value)] = len(seen)
         if record:
-            children = [
-                (f.name, shape(getattr(value, f.name)))
-                for f in dataclasses.fields(value)
-            ]
+            if isinstance(value, BaseModel):
+                if value.model_extra or any(
+                    field.exclude or getattr(field, "exclude_if", None)
+                    for field in type(value).model_fields.values()
+                ):
+                    raise Unsupported(
+                        "Extra or excluded model fields need a userdata codec"
+                    )
+                if models is not None:
+                    models.append(value)
+            children = [(k, shape(v)) for k, v in startup_fields(value).items()]
         elif type(value) is dict:
             # JSON object order can change in transit.
             children = [(name(k), shape(value[k])) for k in sorted(value, key=str)]
@@ -187,6 +197,19 @@ def userdata_tag(data, key):
 
     encoded = json.dumps(shape(data)).encode()
     return hmac.digest(key, b"userdata:" + encoded, "sha256").hex()
+
+
+def restore_model_fields(data, config_key, context):
+    models = []
+    if userdata_tag(data, config_key, models) != context["userdata_tag"]:
+        raise Unsupported(
+            "Userdata types or shared references changed. Use typed fields or a userdata codec."
+        )
+    # Full JSON validation marks every default as explicit. Preserve the
+    # original field sets, including assignments equal to a field's default.
+    for model, fields in zip(models, context.get("model_fields", []), strict=True):
+        model.model_fields_set.clear()
+        model.model_fields_set.update(fields)
 
 
 def convert(value, saved):
@@ -237,9 +260,7 @@ def constructor_bindings(agent, data, ctx):
     """Record references, never copies of arbitrary constructor arguments."""
     if "." in type(agent).__qualname__:
         raise Unsupported("Handoff needs a top-level Agent class")
-    values = data if isinstance(data, dict) else {}
-    if dataclasses.is_dataclass(data):
-        values = {f.name: getattr(data, f.name) for f in dataclasses.fields(data)}
+    values = startup_fields(data)
     sources = {}
     for key, param in inspect.signature(type(agent)).parameters.items():
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
@@ -370,7 +391,12 @@ def chat_state(agent, session):
         i = indexes.get(item["id"])
         history.append(i if i is not None and active["items"][i] == item else item)
     if session.text_userdata is userdata:
-        active["userdata_tag"] = userdata_tag(data_of(session), session.text_key)
+        models = []
+        active["userdata_tag"] = userdata_tag(
+            data_of(session), session.text_key, models
+        )
+        if models:
+            active["model_fields"] = [sorted(m.model_fields_set) for m in models]
     return dict(
         active,
         session_items=history,
@@ -405,6 +431,8 @@ def snapshot(session):
 
 
 def startup_fields(data):
+    if isinstance(data, BaseModel):
+        return {key: getattr(data, key) for key in type(data).model_fields}
     if dataclasses.is_dataclass(data):
         return {f.name: getattr(data, f.name) for f in dataclasses.fields(data)}
     return data if type(data) is dict else {}
