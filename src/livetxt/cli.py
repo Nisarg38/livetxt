@@ -2,6 +2,7 @@
 
 import argparse
 from .assets import read_assets
+from .shared_append import bind_append
 from .project import Project, collect, REALTIME_ID
 import hashlib
 import json
@@ -29,6 +30,7 @@ def build(
     text_model=None,
     assets=(),
     append_event=None,
+    shared_append=None,
 ):
     project = Project(
         path,
@@ -39,7 +41,8 @@ def build(
         sdk_assets=bool(assets),
     )
     for warning in project.state_warnings:
-        print("Warning:", warning, file=sys.stderr)
+        if not shared_append or f"--shared-append {shared_append} " not in warning:
+            print("Warning:", warning, file=sys.stderr)
     for message in project.replacements:
         print(message, file=sys.stderr)
     if offline_sdk:
@@ -91,6 +94,13 @@ def build(
     runtime = (
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
+    if shared_append is not None:
+        binding = bind_append(project, shared_append)
+        runtime = f"SHARED_APPEND={binding!r}\n" + runtime
+        print(
+            f"Caller must commit collection_append events for {shared_append}",
+            file=sys.stderr,
+        )
     if offline_sdk:
         runtime = "OFFLINE_SDK=True\n" + runtime
     if append_event:
@@ -184,13 +194,42 @@ def build(
     return root
 
 
+def explain_blockers(engine, diagnostics):
+    """Group repeated locations without hiding distinct build failures."""
+    grouped = {}
+    for diagnostic in dict.fromkeys(diagnostics):
+        match = re.match(r"^(.+?\.py:\d+): (.+)$", diagnostic)
+        where, issue = match.groups() if match else ("", diagnostic)
+        grouped.setdefault(issue, []).append(where)
+    if grouped:
+        print(f"{engine} blocked by {len(grouped)} distinct issues", file=sys.stderr)
+    for issue, locations in grouped.items():
+        example = f"{locations[0]}: " if locations[0] else ""
+        extra = f" (+{len(locations) - 1} more locations)" if len(locations) > 1 else ""
+        print(f"  {example}{issue}{extra}", file=sys.stderr)
+
+
 def select_cloudflare(args):
     portable = Project(args.worker, text_model=args.text_model)
-    if portable.errors and portable.errors[0] in portable.realtime:
+    if args.shared_append is not None:
+        bind_append(portable, args.shared_append)
+    incompatible = portable.media_requirements or (
+        portable.errors and portable.errors[0] in portable.realtime
+    )
+    if incompatible and not args.plan:
         raise ValueError(portable.errors[0])
     if args.plan:
+        if args.shared_append:
+            print(
+                f"Caller must commit collection_append events for {args.shared_append}",
+                file=sys.stderr,
+            )
         for warning in portable.state_warnings:
-            print("Warning:", warning, file=sys.stderr)
+            if (
+                not args.shared_append
+                or f"--shared-append {args.shared_append} " not in warning
+            ):
+                print("Warning:", warning, file=sys.stderr)
         for message in portable.replacements:
             print(message, file=sys.stderr)
         for warning in portable.realtime:
@@ -206,8 +245,6 @@ def select_cloudflare(args):
     ):
         args.target, args.engine = "workers", "portable"
         return "portable Workers compatibility checks passed"
-    if portable.media_requirements:
-        raise ValueError(portable.errors[0])
     sdk = Project(
         args.worker,
         "cloudflare",
@@ -216,6 +253,12 @@ def select_cloudflare(args):
         text_model=args.text_model,
         sdk_assets=bool(args.asset),
     )
+    blockers = list(dict.fromkeys(sdk.errors + sdk.replay_risks))
+    if args.plan and (incompatible or blockers):
+        explain_blockers("Workers", portable.errors)
+        explain_blockers("SDK container", blockers)
+    if incompatible:
+        raise ValueError(portable.errors[0])
     if args.requirements:
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
@@ -232,7 +275,6 @@ def select_cloudflare(args):
         reason = portable.errors[0]
     if args.asset:
         read_assets(sdk, args.asset)
-    blockers = sdk.errors + sdk.replay_risks
     if blockers:
         raise ValueError(f"Workers: {reason}. SDK container blocked: {blockers[0]}")
     args.target, args.engine = "cloudflare", "sdk"
@@ -343,7 +385,14 @@ def main():
         action="store_true",
         help="Explain automatic Cloudflare selection without building or deploying",
     )
+    parser.add_argument(
+        "--shared-append",
+        metavar="MODULE.NAME",
+        help="Emit write-only list appends for atomic persistence by the caller.",
+    )
     args = parser.parse_args()
+    if args.shared_append is not None and args.action in ("play", "test"):
+        parser.error("--shared-append requires check, build, dev or deploy")
     if args.text_model and (args.action == "play" or args.fixture):
         parser.error("--text-model is unavailable with play or fixtures")
     automatic = args.action == "deploy" and args.target is None and args.engine is None
@@ -471,7 +520,11 @@ def main():
                 project.errors.extend(
                     r for r in project.replay_risks if r not in project.errors
                 )
+            if args.shared_append is not None:
+                bind_append(project, args.shared_append)
             report = project.report()
+            if args.shared_append is not None:
+                report["shared_append"] = args.shared_append
             if target == "python" and args.engine == "sdk":
                 report["review_id"] = fingerprint
             report["engine"] = args.engine
@@ -492,6 +545,7 @@ def main():
             offline_sdk=args.offline_sdk,
             text_model=args.text_model,
             assets=args.asset,
+            shared_append=args.shared_append,
             append_event=args.append_event,
         )
     except (

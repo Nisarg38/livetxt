@@ -136,3 +136,22 @@ def test_startup_port_retry_does_not_retry_user_work(monkeypatch):
             assert url == "ready"
             raise RuntimeError("user error: address already in use")
     assert len(attempts) == 2
+
+
+def test_plan_surfaces_independent_blockers(tmp_path, monkeypatch, capsys):
+    worker = tmp_path / "voice.py"
+    worker.write_text(
+        "import sqlite3\nfrom livekit.agents import AgentSession\n"
+        "session=AgentSession(llm='openai/gpt-realtime-mini')\n"
+        "open('a', 'w')\nopen('b', 'w')\n"
+    )
+    monkeypatch.setattr(sys, "argv", ["livetxt", "deploy", str(worker), "--plan"])
+    with pytest.raises(SystemExit):
+        main()
+    output = capsys.readouterr().err
+    assert "Realtime model" in output and "SDK container blocked" in output
+    assert (
+        "sqlite3" in output
+        and "unrecorded operation open (+1 more locations)" in output
+    )
+    assert not (tmp_path / ".livetxt").exists()

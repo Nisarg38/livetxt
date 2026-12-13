@@ -429,7 +429,7 @@ class Project:
 
         return changes
 
-    def check_global_writes(self, tree, package, label):
+    def check_global_writes(self, tree, package, label, source_name):
         """Flag likely shared collections without importing application code."""
 
         def collections(body):
@@ -445,6 +445,7 @@ class Project:
             }
 
         shared = collections(tree.body)
+        bindings = {name: f"{source_name}.{name}" for name in shared}
         for stmt in tree.body:
             if not isinstance(stmt, ast.ImportFrom) or not stmt.module:
                 continue
@@ -457,7 +458,11 @@ class Project:
             file = self.location(module)
             if file:
                 names = collections(ast.parse(file.read_text()).body)
-                shared.update(a.asname or a.name for a in stmt.names if a.name in names)
+                for alias in stmt.names:
+                    if alias.name in names:
+                        local_name = alias.asname or alias.name
+                        shared.add(local_name)
+                        bindings[local_name] = f"{module}.{alias.name}"
         if not shared:
             return
 
@@ -495,6 +500,11 @@ class Project:
                     f"{label}:{node.lineno}: mutation of module collection {obj.id}. "
                     "LiveTxt isolates conversations. Shared writes need a caller-owned store and idempotency keys."
                 )
+                if node.func.attr == "append":
+                    warning += (
+                        f" For a write-only list, consider --shared-append {bindings[obj.id]} "
+                        "and commit collection_append events in the caller."
+                    )
                 if warning not in self.state_warnings:
                     self.state_warnings.append(warning)
                     self.warnings.append(warning)
@@ -509,7 +519,7 @@ class Project:
         self.sources[name] = self.bundle_text(file, source, tree)
         if source != self.sources[name]:
             tree = ast.parse(self.sources[name], filename=str(file))
-        self.check_global_writes(tree, package, self.files[name])
+        self.check_global_writes(tree, package, self.files[name], name)
         local_open = {
             c.name
             for c in tree.body

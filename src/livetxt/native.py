@@ -107,6 +107,7 @@ def native_main():
         result = loop.run_until_complete(asyncio.wait_for(turn._run(), 80))
         if turn.fault:
             raise turn.fault
+        turn.verify_appends()
         payload = encode(dict(state=result, events=turn.events))
     except Exception as exc:
         body, status = error(exc)

@@ -237,3 +237,27 @@ See [reproduction and compatibility](verification.md) and [optional hosted produ
 ### Mutable module collections
 
 The CLI warns when it recognizes a function mutating a module-level collection, including collections imported from a neighboring Python file. The analysis covers direct method calls on named list, set and dictionary literals. Aliasing, attribute assignment and dynamic loads can escape detection. LiveTxt isolates conversations. A module-global list used as an order ledger in a long-running process cannot coordinate different customers here. Store shared business records in a caller-owned service with idempotent writes. A diagnostic does not establish equivalent behavior.
+
+### Persist an append-only list
+
+Suppose `records.py` declares `ORDERS = []` and a tool calls `ORDERS.append({"sku": sku})`. When that list is a write-only destination, bind it at build time. Keep the agent source unchanged.
+
+```sh
+livetxt check worker.py --shared-append records.ORDERS
+livetxt dev worker.py --shared-append records.ORDERS
+livetxt deploy worker.py --shared-append records.ORDERS --dry-run
+```
+
+Use the same option on each command. It works on the portable and SDK engines. For a list in the entrypoint itself use `__main__.ORDERS`. One binding is supported per build. The worker emits a record for each append. **The caller must persist the records.** The CLI does not provision a database or choose who can see a customer's data.
+
+```json
+{"type":"collection_append","collection":"records.ORDERS","id":"<operation digest>","value":{"sku":"A17"}}
+```
+
+1. Authenticate the caller and route requests to the correct tenant before invoking LiveTxt. Use one tenant and trust boundary per database in the [SQLite example](../examples/caller.py).
+2. Commit only a successful final response. On SSE the records are in the terminal result. Store collection records, signed state, the input receipt and the outgoing message outbox in one transaction. Deduplicate by request and reject a changed payload for the same ID. The record ID incorporates the conversation scope, inbound ID, collection and append position. Two identical appends in a turn are distinct operations.
+3. Serve shared reads from your authorized business backend. The agent cannot query the collection through this binding. Replay verifies prior writes without emitting them again. Retry the same input with the last committed state if the worker dies before commit.
+
+The binding requires one empty list declared at module scope and ordinary direct `.append(value)` calls. Recognized reads, reassignment and other list operations fail at build time. Computed access, reflection and arbitrary aliasing are outside the supported contract. Pass JSON values that remain unchanged after append. Observed edits within the request fail the turn. The limit is 128 records and 100,000 encoded bytes per turn, subject to the overall event limit. Portable startup writes are rejected. Keep secrets out of records and signed state.
+
+The local example serializes writers while waiting for the worker. For production use per-conversation serialization and atomic version checks. This transaction covers records written by the caller. External charges, API requests or messages sent inside tools require [their own idempotency protocol](actions.md).

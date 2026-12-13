@@ -2041,7 +2041,7 @@ class MCPToolset:
                 body["id"] = number
             resp = await client.post(url, headers=headers, json=body)
             if not resp.is_success or "mcp-session-id" in resp.headers:
-                turn.mcp_fail(Failure("Expected a stateless MCP HTTP endpoint", 502))
+                turn.reject(Failure("Expected a stateless MCP HTTP endpoint", 502))
             if number is None:
                 return
             try:
@@ -2055,7 +2055,7 @@ class MCPToolset:
                     raise ValueError()
                 return payload["result"]
             except (ValueError, TypeError, KeyError):
-                turn.mcp_fail(Failure("Invalid MCP JSON-RPC response", 502))
+                turn.reject(Failure("Invalid MCP JSON-RPC response", 502))
 
         init = await rpc(
             "initialize",
@@ -2085,7 +2085,7 @@ class MCPToolset:
             # the current tool before dispatch, including its complete schema.
             catalog = await mcp_catalog(page)
             if [t for t in catalog if t["name"] == spec["name"]] != [spec]:
-                turn.mcp_fail(Failure("MCP tool unavailable or schema changed", 409))
+                turn.reject(Failure("MCP tool unavailable or schema changed", 409))
             next_id += 1
             params = dict(name=spec["name"], arguments=args)
             updates = None
@@ -2121,7 +2121,7 @@ class MCPToolset:
 
             async def invoke(raw_arguments: dict):
                 if server.allowed is not None and name not in server.allowed:
-                    turn.mcp_fail(Failure("MCP tool no longer allowed", 409))
+                    turn.reject(Failure("MCP tool no longer allowed", 409))
                 try:
                     result, updates = await call(spec, raw_arguments)
                     if updates:
@@ -2148,7 +2148,7 @@ class MCPToolset:
                                 message=message,
                             )
                 except Failure as exc:
-                    turn.mcp_fail(exc)
+                    turn.reject(exc)
                 if server.resolver is not None and not result.get("isError"):
                     return await resolve_mcp_result(
                         server.resolver, name, raw_arguments, result
@@ -2201,19 +2201,19 @@ async def session_tools(turn, tools, decorate, error, *, existing=()):
     for tool in tools:
         if isinstance(tool, MCPToolset):
             if not isinstance(tool.id, str) or not tool.id or tool.id in ids:
-                turn.mcp_fail(Failure("Ambiguous or missing MCP toolset ID", 409))
+                turn.reject(Failure("Ambiguous or missing MCP toolset ID", 409))
             ids.add(tool.id)
     if (
         getattr(turn.env, "LIVETXT_MCP_URL", None)
         and sum(isinstance(t, MCPToolset) for t in tools) > 1
     ):
-        turn.mcp_fail(Failure("An MCP URL override requires a single toolset"))
+        turn.reject(Failure("An MCP URL override requires a single toolset"))
     for tool in tools:
         if isinstance(tool, MCPToolset):
             try:
                 resolved = await tool.resolve(turn, decorate, error)
             except Failure as exc:
-                turn.mcp_fail(exc)
+                turn.reject(exc)
             for item in resolved:
                 item._livetxt_mcp = True
                 item._livetxt_mcp_id = tool.id
@@ -2227,7 +2227,7 @@ async def session_tools(turn, tools, decorate, error, *, existing=()):
         )
         remote = getattr(item, "_livetxt_mcp", False)
         if name and name in seen and (seen[name] or remote):
-            turn.mcp_fail(Failure(f"Ambiguous MCP tool name: {name}", 409))
+            turn.reject(Failure(f"Ambiguous MCP tool name: {name}", 409))
         seen[name] = remote
     return result
 
@@ -2337,6 +2337,7 @@ class Turn:
         self.data = self.journal.request
         self.events, self.callbacks, self.modules = [], [], {}
         self.sink = sink
+        self.appended_values = []
         self.frames = iter(data.get("model_frames", []))
 
     def in_setup(self):
@@ -2347,7 +2348,18 @@ class Turn:
             and not self.scheduled_depth
         )
 
-    def mcp_fail(self, exc):
+    def verify_appends(self):
+        # Appending a reference to a list permits later edits. The caller can
+        # only commit immutable records, so refuse any observed change.
+        for value, original in self.appended_values:
+            try:
+                if encode(value) == original:
+                    continue
+            except (TypeError, ValueError, RecursionError):
+                pass
+            raise Failure("Collection record changed after append", 409)
+
+    def reject(self, exc):
         # An application catching an adapter error cannot turn an ambiguous
         # external write or a denied tool binding into a successful turn.
         self.fault = getattr(self, "fault", None) or exc
@@ -2368,7 +2380,7 @@ class Turn:
         if self.journal.replaying:
             return
         self.events.append(event)
-        if self.sink:
+        if self.sink and kind != "collection_append":
             self.sink(event)
 
     def call_id(self):
@@ -2906,6 +2918,45 @@ class Turn:
                     obj = getattr(obj, part)
             return obj
 
+        def append_record(value):
+            request = self.journal.request
+            if self.booting and ENGINE == "portable":
+                self.reject(
+                    Failure(
+                        "Collection writes during portable startup are unsupported", 409
+                    )
+                )
+            try:
+                raw = encode(value)
+                record = json.loads(raw)
+                if record != value:
+                    raise ValueError()
+            except (TypeError, ValueError, RecursionError):
+                self.reject(Failure("Collection records must be JSON data", 422))
+            index = self.journal.index
+            ordinal, size = appended.get(index, (0, 0))
+            size += len(raw)
+            if size > 100000 or ordinal >= 128:
+                self.reject(Failure("Collection append limit exceeded", 413))
+            appended[index] = (ordinal + 1, size)
+            self.appended_values.append((value, raw))
+            name = ".".join(SHARED_APPEND)
+            scope = conversation_scope(
+                request["channel"],
+                request["conversation"],
+                request["from"],
+                request["to"],
+            )
+            operation = digest(["collection.v1", scope, request["id"], name, ordinal])
+            try:
+                self.event(
+                    "collection_append", id=operation, collection=name, value=record
+                )
+            except Failure as exc:
+                self.reject(exc)
+
+        appended = {}
+
         def execute(name):
             # A package initializer can import the entrypoint as pkg.worker.
             # Both import paths must share its classes and registration.
@@ -2928,6 +2979,8 @@ class Turn:
                 setattr(package, attr, module)
             module.__builtins__ = dict(vars(builtins), __import__=imports)
             module.__livetxt_resource__ = TextResource
+            if "SHARED_APPEND" in globals() and name == SHARED_APPEND[0]:
+                module.__livetxt_append_sink__ = NS(append=append_record)
             if ENGINE == "sdk":
                 if "SDK_ASSETS" in globals():
                     module.__builtins__["open"] = sdk_asset_reader(self)
@@ -3270,6 +3323,7 @@ async def process(data, env, key, sink=None, validated=None):
     else:
         turn = Turn(data, env, previous, identity, sink)
         result = await turn.run()
+        turn.verify_appends()
         events = turn.events
     seen[data["id"]] = fingerprint
     state = dict(result, version=version + 1, seen=seen, identity=identity)

@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8787/v1/run \
   -d '{"conversation":"demo","id":"1","input":"add 7","metadata":{"store":"Corner Shop"}}'
 ```
 
-The `messages` field should contain `["Welcome to Corner Shop", "Result 7"]`. Save the complete `state` object on your server. Include it with the next message, keep the conversation ID and choose a new request ID. The [SQLite caller](examples/caller.py) demonstrates retries and an outbox.
+The `messages` field should contain `["Welcome to Corner Shop", "Result 7"]`. Save the complete `state` object on your server. Include it with the next message, keep the conversation ID and choose a new request ID. The [SQLite caller](examples/caller.py) demonstrates retries, an outbox and [durable records from write-only module lists](docs/reference.md#persist-an-append-only-list).
 
 ## Try your own agent
 
