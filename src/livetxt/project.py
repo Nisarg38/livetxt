@@ -597,6 +597,9 @@ class Project:
                 if not isinstance(node, ast.Call):
                     continue
                 fn = canonical(node.func)
+                sip = fn.endswith(
+                    (".sip.create_sip_participant", ".sip.transfer_sip_participant")
+                )
                 if self.session_sqlite and (
                     fn == "os.makedirs"
                     or (
@@ -619,7 +622,8 @@ class Project:
                     guards.append((node, ast.unparse(replacement).encode()))
                     continue
                 if not (
-                    self.session_sqlite
+                    sip
+                    or self.session_sqlite
                     and fn.endswith(".unlink")
                     or fn == "os.open"
                     or fn.endswith((".write_text", ".write_bytes", ".mkdir"))
@@ -638,7 +642,10 @@ class Project:
                 self.warnings.append(warning)
                 if not any(node in ast.walk(existing) for existing, _ in guards):
                     padding = b"\n" * (node.end_lineno - node.lineno)
-                    guards.append((node, b"__livetxt_deny_file__(" + padding + b")"))
+                    helper = (
+                        b"__livetxt_deny_sip__" if sip else b"__livetxt_deny_file__"
+                    )
+                    guards.append((node, helper + b"(" + padding + b")"))
             if guards:
                 self.sources[name] = replace_expressions(self.sources[name], guards)
                 tree = ast.parse(self.sources[name], filename=str(file))
@@ -1090,15 +1097,9 @@ class Project:
                     self.warnings.append(
                         f"{where}: {call} cannot execute as a voice operation"
                     )
-                if self.engine == "sdk" and (
-                    resolved
-                    in ("livekit.api.LiveKitAPI", "livekit.api.livekit_api.LiveKitAPI")
-                    or call.endswith(
-                        (
-                            "ctx.api.sip.create_sip_participant",
-                            "ctx.api.sip.transfer_sip_participant",
-                        )
-                    )
+                if self.engine == "sdk" and resolved in (
+                    "livekit.api.LiveKitAPI",
+                    "livekit.api.livekit_api.LiveKitAPI",
                 ):
                     msg = f"{where}: {call} will reject the turn with HTTP 409 in text mode"
                     self.runtime_guards.append(msg)

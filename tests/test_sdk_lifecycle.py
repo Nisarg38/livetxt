@@ -265,6 +265,8 @@ def test_sdk_suspended_finally(tmp_path):
         "Client()",
         "getattr(import_module('livekit.api'), 'LiveKitAPI')()",
         "await ctx.api.sip.create_sip_participant(api.CreateSIPParticipantRequest())",
+        "await other_client.sip.create_sip_participant(build_request())",
+        "await other_client.sip.transfer_sip_participant(build_request())",
         "await ctx.api.sip.transfer_sip_participant(api.TransferSIPParticipantRequest())",
     ],
 )

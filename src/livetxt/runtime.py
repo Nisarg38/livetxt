@@ -3153,6 +3153,7 @@ class Turn:
                     module.__builtins__["open"] = sdk_asset_reader(self)
                 module.__livetxt_close_wait__ = self.wait_for_close
                 module.__livetxt_deny_file__ = self.deny_file
+                module.__livetxt_deny_sip__ = self.deny_sip
                 if hasattr(self, "sqlite_mkdir"):
                     module.__livetxt_sqlite_mkdir__ = self.sqlite_mkdir
                     module.__livetxt_sqlite_makedirs__ = self.sqlite_makedirs
