@@ -10,7 +10,7 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | drive_thru | Background audio refused | Background audio refused |
 | expressive_agent | Pass | Pass |
 | frontdesk | FakeCalendar userdata | FakeCalendar userdata |
-| healthcare | FakeDatabase userdata | FakeDatabase userdata |
+| healthcare | Warm transfer refused | Warm transfer refused |
 | homepage | Pass | Pass |
 | hotel_receptionist | HotelDB userdata | HotelDB userdata |
 | inference | Pass | Pass |
@@ -29,7 +29,7 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 
 The harness verifies archive SHA-256 before extraction and rechecks all 83 Python files afterward. A fresh interpreter handles each candidate turn. An independent host runs one continuous SDK session per comparison. We compare ordered messages, tool calls and parsed arguments, outputs and error flags, handoffs, active class, projected userdata, and text history. Generated IDs, timestamps, SDK config updates and metrics are excluded. We also check same-ID responses with returned state, changed retries and cross-user state rejection. Two concurrent basic-agent conversations have separate continuous references. HTTP tests separately exercise simultaneous same-ID submissions, a restarted ASGI server, a cross-class handoff and tool errors.
 
-A pass is scoped to this scripted path. It does not cover every branch, the exact prompt on the inference wire, live speech or provider quality. Blocked candidates can fail before the reference is invoked. The RAG cases use local test embeddings and test inference. MCP runs the example's local SSE server with MCP 1.x alongside the SDK's MCP 2.x client. The 1.9.2 RAG/MCP subset was rerun with missing test dependencies installed. Both warm-transfer scripts originally returned failed tool outputs. Direct transfer constructors now fail preflight.
+A pass is scoped to this scripted path. It does not cover every branch, the exact prompt on the inference wire, live speech or provider quality. Blocked candidates can fail before the reference is invoked. The RAG cases use local test embeddings and test inference. MCP runs the example's local SSE server with MCP 1.x alongside the SDK's MCP 2.x client. The 1.9.2 RAG/MCP subset was rerun with missing test dependencies installed. Both warm-transfer scripts originally returned failed tool outputs. Direct transfer constructors now fail preflight, including the optional transfer in healthcare. Before that preflight check, healthcare also failed to serialize its FakeDatabase.
 
 ## Reproduce
 
@@ -46,6 +46,12 @@ python tests/core/gate.py agents-1.8.11.tar.gz
 ```
 
 The gate exits nonzero if any selected example fails. Append path substrings to select a subset. The source hash for the supplemental example is checked separately.
+
+## Fresh-install and request checks
+
+A local clone of the release commit installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. This does not verify a public clone or download. The public repository has not been updated by this local work.
+
+The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers. Neither live inference nor microphone input is included.
 
 ## Container measurement
 

@@ -202,3 +202,32 @@ def test_optional_dataclass_roundtrip():
         child: Child | None = field(default_factory=Child)
 
     assert userdata(Parent(), userdata(Parent(None))).child is None
+
+
+def test_sdk_private_access_is_quarantined():
+    """Guard the library against reintroducing direct private SDK calls."""
+    import ast
+
+    core = ROOT / "src/livetxt/core"
+    for path in core.glob("*.py"):
+        if path.name == "compat.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Attribute):
+                attr = node.attr
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"getattr", "setattr", "hasattr"}
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+            ):
+                attr = node.args[1].value
+            else:
+                continue
+            if (
+                isinstance(attr, str)
+                and attr.startswith("_")
+                and not attr.endswith("__")
+            ):
+                assert ast.unparse(node) == "os._exit", (path.name, ast.unparse(node))
