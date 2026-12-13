@@ -1,4 +1,4 @@
-"""Optional caller-side inbox and outbox. Never performs channel delivery."""
+"""Legacy engine only. For the roomless SDK use durable_caller.py."""
 
 import json
 import sqlite3

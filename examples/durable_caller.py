@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -29,7 +30,11 @@ def submit(
     # Independent files allow other conversations to run while this writer waits.
     folder = Path(root)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(folder / (scope + ".sqlite"), timeout=120)) as db, db:
+    if os.name == "posix" and folder.stat().st_mode & 0o077:
+        raise PermissionError("Select a private caller directory (mode 0700)")
+    path = folder / (scope + ".sqlite")
+    os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    with closing(sqlite3.connect(path, timeout=120)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS turns (
             sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, request TEXT NOT NULL, response TEXT NOT NULL)""")

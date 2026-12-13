@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 
@@ -43,33 +44,44 @@ def child(worker, request, memory, *, config_key, model_factory=None):
 class Responses:
     """Bounded best-effort collapse of retries against one HTTP process."""
 
-    def __init__(self):
+    def __init__(self, max_workers=2):
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("max_workers must be a positive integer")
         self.items = OrderedDict()
+        self.pending = {}
         self.lock = threading.Lock()
-        self.lanes = [threading.Lock() for _ in range(32)]
+        self.capacity = threading.BoundedSemaphore(max_workers)
 
     def call(self, key, fingerprint, perform):
-        with self.lanes[hash(key) % len(self.lanes)]:
-            with self.lock:
-                item = self.items.get(key)
-                if item and item[0] > time.monotonic():
-                    if item[1] != fingerprint:
-                        return 409, {
-                            "error": "Request ID reused with different input or state"
-                        }
-                    return 200, json.loads(item[2])
-            result = perform()
-            if result[0] == 200:
+        with self.lock:
+            now = time.monotonic()
+            while self.items and next(iter(self.items.values()))[0] <= now:
+                self.items.popitem(last=False)
+            entry = self.items.get(key) or self.pending.get(key)
+            if entry and entry[1] != fingerprint:
+                return 409, {"error": "Request ID reused with different input or state"}
+            if entry:
+                future = entry[2]
+            else:
+                future = Future()
+                self.pending[key] = (None, fingerprint, future)
+        if not entry:
+            try:
+                with self.capacity:
+                    status, result = perform()
+                future.set_result((status, encode(result)))
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+            finally:
                 with self.lock:
-                    self.items[key] = (
-                        time.monotonic() + 60,
-                        fingerprint,
-                        encode(result[1]),
-                    )
-                    self.items.move_to_end(key)
-                    if len(self.items) > 32:
-                        self.items.popitem(last=False)
-            return result
+                    del self.pending[key]
+                    if future.exception() is None and future.result()[0] == 200:
+                        self.items[key] = (time.monotonic() + 60, fingerprint, future)
+                        if len(self.items) > 32:
+                            self.items.popitem(last=False)
+        status, raw = future.result()
+        return status, json.loads(raw)
 
 
 def run(worker, key, data, invoke=child, cache=None, *, factory=None):
@@ -181,8 +193,13 @@ def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
 
     path = Path(worker).resolve()
     try:
-        preflight(path, check_models=False)
         encode(request)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise TurnError(400, "Invalid request JSON") from exc
+    try:
+        preflight(path, check_models=False)
+    except OSError as exc:
+        raise TurnError(500, "Worker unavailable") from exc
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(422, str(exc)) from exc
     try:

@@ -10,8 +10,17 @@ import socket
 from .api import Responses, TurnError, encode, run_turn
 
 
-def application(worker, key, token=None):
-    cache = Responses()
+def application(worker, key, token=None, *, max_workers=2):
+    if not isinstance(key, bytes) or len(key) < 32:
+        raise ValueError("Use a signing key with at least 32 bytes")
+    if token is not None and (
+        not isinstance(token, str) or not token.strip() or token.encode() == key
+    ):
+        raise ValueError("Use a separate nonempty bearer token")
+    cache = Responses(max_workers)
+
+    def dispatch(raw):
+        return run_turn(worker, json.loads(raw), key=key, cache=cache)
 
     async def app(scope, receive, send):
         async def respond(status, value):
@@ -19,7 +28,10 @@ def application(worker, key, token=None):
                 {
                     "type": "http.response.start",
                     "status": status,
-                    "headers": [(b"content-type", b"application/json")],
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"cache-control", b"no-store"),
+                    ],
                 }
             )
             await send({"type": "http.response.body", "body": encode(value)})
@@ -32,11 +44,12 @@ def application(worker, key, token=None):
             return await respond(404, {"error": "Unknown route"})
         if scope["method"] != "POST":
             return await respond(405, {"error": "POST required"})
-        if token and not hmac.compare_digest(
-            dict(scope["headers"]).get(b"authorization", b""),
-            b"Bearer " + token.encode(),
-        ):
-            return await respond(401, {"error": "Unauthorized"})
+        if token:
+            auth = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+            if len(auth) != 1 or not hmac.compare_digest(
+                auth[0], b"Bearer " + token.encode()
+            ):
+                return await respond(401, {"error": "Unauthorized"})
         raw = bytearray()
         while True:
             part = await receive()
@@ -48,9 +61,7 @@ def application(worker, key, token=None):
             if not part.get("more_body"):
                 break
         try:
-            result = await asyncio.to_thread(
-                run_turn, worker, json.loads(raw), key=key, cache=cache
-            )
+            result = await asyncio.to_thread(dispatch, raw)
         except (ValueError, RecursionError):
             return await respond(400, {"error": "Malformed request"})
         except TurnError as exc:

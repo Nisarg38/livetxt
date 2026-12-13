@@ -115,3 +115,80 @@ except TurnError as exc:
     assert lost.communicate(timeout=140)[0] == "" and lost.returncode == 75
     assert result(start("a", "3", "add 4"))["messages"] == ["Result 9"]
     assert sorted((tmp_path / "calls").read_text().splitlines()) == ["2", "3", "4", "9"]
+
+
+def test_inflight_retries_share_failure_and_release_capacity(monkeypatch):
+    import threading
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from livetxt.core import api
+
+    waiting = threading.Event()
+    active = threading.Barrier(3)
+    release = threading.Event()
+
+    class ObservedFuture(Future):
+        def result(self, *args, **kwargs):
+            if not self.done():
+                waiting.set()
+            return super().result(*args, **kwargs)
+
+    monkeypatch.setattr(api, "Future", ObservedFuture)
+    cache = Responses(max_workers=2)
+
+    def failing():
+        active.wait(5)
+        assert release.wait(5)
+        return 500, {"error": "failed"}
+
+    def success():
+        return 200, {"messages": ["later"]}
+
+    with ThreadPoolExecutor(4) as pool:
+        # Both keys collided in the previous table of 32 striped locks.
+        a, b = (pool.submit(cache.call, k, "same", failing) for k in (0, 32))
+        active.wait(5)
+        try:
+            dup = pool.submit(cache.call, 0, "same", success)
+            assert waiting.wait(5)
+            assert cache.call(0, "changed", success)[0] == 409
+            third = pool.submit(cache.call, 2, "other", success)
+            assert not third.done()
+        finally:
+            release.set()
+        assert a.result() == b.result() == dup.result() == (500, {"error": "failed"})
+        assert third.result() == success()
+    assert cache.call(0, "same", success) == success()
+
+
+def test_asgi_configuration_and_invalid_requests(tmp_path):
+    import asyncio
+    import httpx
+    from livetxt.core.http import application
+
+    key = secrets.token_bytes(32)
+    with pytest.raises(ValueError):
+        application(WORKER, b"short")
+    with pytest.raises(ValueError):
+        application(WORKER, key, "")
+    with pytest.raises(ValueError):
+        application(WORKER, key, max_workers=0)
+
+    async def exercise():
+        app = application(tmp_path / "missing.py", key, "token")
+        auth = ("Authorization", "Bearer token")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+        ) as client:
+            for payload, headers, expected in (
+                (b"{}", [auth, auth], 401),
+                (b'{"metadata":{"v":NaN}}', [auth], 400),
+                (b'{"conversation":"a","id":"1","input":"hi"}', [auth], 500),
+            ):
+                response = await client.post(
+                    "/v1/run", content=payload, headers=headers
+                )
+                assert response.status_code == expected
+                assert response.headers["cache-control"] == "no-store"
+                assert set(response.json()) == {"error"}
+
+    asyncio.run(exercise())

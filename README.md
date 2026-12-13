@@ -37,7 +37,7 @@ result = run_turn("worker.py", {"conversation":"Ann", "id":"1", "input":"add 4"}
 print(result["messages"])
 ```
 
-Pass the previous result's `state` in the next request. The synchronous library raises `TurnError` with an HTTP-compatible status. The ASGI factory is `livetxt.core.http.application(worker, key, token)`. See the [v1 schema](docs/v1-run.schema.json), [limits](docs/limits.md), and [SDK integration points](docs/upstream.md).
+Pass the previous result's `state` in the next request. The synchronous library raises `TurnError` with an HTTP-compatible status. The ASGI factory is `livetxt.core.http.application(worker, key, token, max_workers=2)`. Each server process runs up to two SDK children by default. Additional requests queue. See the [v1 schema](docs/v1-run.schema.json), [limits](docs/limits.md), and [SDK integration points](docs/upstream.md).
 
 ## Try the offline HTTP worker
 
