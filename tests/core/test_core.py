@@ -408,3 +408,93 @@ class Assistant(Agent):
         )
     assert err.value.status == 422
     assert not (tmp_path / "started").exists()
+
+
+def test_restore_keeps_entrypoint_references(tmp_path):
+    """Handlers may close over the same userdata containers as session tools."""
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    source = source.replace(
+        "session = AgentSession[Counter](llm=Offline(), userdata=Counter())",
+        """seen = []
+    data = {"turns": seen}
+    session = AgentSession(llm=Offline(), userdata=data)
+
+    @session.on("function_tools_executed")
+    def observed(event):
+        seen.append("callback")
+        data["callbacks"] = data.get("callbacks", 0) + 1""",
+    ).replace(
+        "ctx.userdata.count += 1\n        return ctx.userdata.count",
+        'ctx.userdata["turns"].append("tool")\n        return len(ctx.userdata["turns"])',
+    )
+    worker.write_text(source)
+    key = secrets.token_bytes(32)
+    first = dict(id="one", conversation="test", input="count")
+    result = run_turn(worker, first, key=key)
+    assert result["state"]["memory"]["userdata"] == {
+        "turns": ["tool", "callback"], "callbacks": 1,
+    }
+    second = dict(first, id="two", state=result["state"])
+    result = run_turn(worker, second, key=key)
+    assert result["state"]["memory"]["userdata"] == {
+        "turns": ["tool", "callback"] * 2, "callbacks": 2,
+    }
+
+
+def test_restore_rebinds_typed_collections():
+    from dataclasses import dataclass
+    from livetxt.core.state import userdata
+
+    @dataclass
+    class Data:
+        items: dict[str, list[int]]
+
+    counts = [0, 0, 0]
+    items = {"counts": counts, "deleted": []}
+    fresh = Data(items)
+    previous = Data({"counts": [4], "extra": [5]})
+    restored = userdata(fresh, userdata(previous))
+    assert restored is fresh and restored.items is items
+    assert items["counts"] is counts
+    assert restored == previous
+
+
+def test_restore_cleared_userdata(tmp_path):
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py").read_text().replace(
+            "ctx.userdata.count += 1\n        return ctx.userdata.count",
+            """try:
+            data = self.session.userdata
+        except ValueError:
+            return 2
+        if data is None:
+            return 2
+        self.session.userdata = None
+        return 1""",
+        )
+    )
+    key = secrets.token_bytes(32)
+    req = dict(id="one", conversation="cleared", input="count")
+    first = run_turn(worker, req, key=key)
+    assert first["messages"] == ["1. count"]
+    assert first["state"]["memory"]["userdata"] is None
+    second = run_turn(worker, dict(req, id="two", state=first["state"]), key=key)
+    assert second["messages"] == ["2. count"]
+
+
+def test_conflicting_entrypoint_aliases_are_refused():
+    import asyncio
+    from livetxt.core.compat import restore
+    from livetxt.core.state import Unsupported
+
+    shared = []
+    data = {"first": shared, "second": shared}
+    prior = {"userdata": {"first": ["a"], "second": ["b"]}}
+    with pytest.raises(Unsupported, match="does not match"):
+        asyncio.run(restore(None, data, prior))

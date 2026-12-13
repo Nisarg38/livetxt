@@ -83,6 +83,22 @@ def contains_resource(value):
     return isinstance(value, list) and any(map(contains_resource, value))
 
 
+def rebind(initial, restored):
+    """Keep references captured by the entrypoint and its event handlers."""
+    if type(initial) is type(restored) is dict:
+        values = {k: rebind(initial.get(k), v) for k, v in restored.items()}
+        initial.clear()
+        initial.update(values)
+        return initial
+    if type(initial) is type(restored) is list:
+        initial[:] = [
+            rebind(initial[i], v) if i < len(initial) else v
+            for i, v in enumerate(restored)
+        ]
+        return initial
+    return restored
+
+
 def convert(value, saved):
     if saved is None:
         return None
@@ -114,13 +130,13 @@ def convert(value, saved):
                 if dataclasses.is_dataclass(v)
                 else TypeAdapter(hints[k]).validate_json(json.dumps(saved[k]))
             )
-            object.__setattr__(value, k, restored)
+            object.__setattr__(value, k, rebind(v, restored))
         return value
     if saved is not DUMP and contains_resource(saved):
         raise Unsupported("Missing userdata resource initializer")
     codec = TypeAdapter(type(value))
     if saved is not DUMP:
-        return codec.validate_json(json.dumps(saved))
+        return rebind(value, codec.validate_json(json.dumps(saved)))
     result = codec.dump_python(value, mode="json")
     if contains_resource(result):
         raise Unsupported("Reserved userdata resource fingerprint")

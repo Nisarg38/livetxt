@@ -31,10 +31,11 @@ async def noop(*args, **kwargs):
 
 async def restore(initial, data, state):
     saved = state["userdata"]
-    if saved is not None:
-        if data is None:
-            raise Unsupported("Missing userdata initializer")
-        data = userdata(data, saved)
+    if saved is not None and data is None:
+        raise Unsupported("Missing userdata initializer")
+    data = userdata(data, saved)
+    if userdata(data) != saved:
+        raise Unsupported("Rebuilt userdata does not match the signed state")
     agent = initial
     if name(agent) != state["agent"]:
         module, symbol = state["agent"].split(":")

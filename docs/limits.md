@@ -17,6 +17,10 @@ The supported unit is a completed text turn. The runtime snapshots the current a
 
 Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factories, installed plugins and arbitrary Python are not statically verifiable. Treat an untested worker as unverified even if it starts. LiveTxt is not an execution sandbox. Run trusted code with least-privilege credentials. Normal model, tool, file and network operations run as written.
 
+## Userdata references
+
+On a cold turn, handlers may have captured a reference to a dictionary or list created by the entrypoint. LiveTxt updates plain dictionaries and lists in place, matching by key and index, including inside typed dataclass fields. It removes stale entries and preserves an explicit null in place of fresh defaults. If the new initializer shares one container between fields that require incompatible contents, the turn fails with 422. JSON cannot reconstruct arbitrary Python object identity, local variables, or closures. Use `session.userdata` as the source of truth.
+
 ## Read-only dependencies
 
 An entrypoint may create an object such as a seeded catalog and put it in a userdata dataclass. LiveTxt compares its class and SHA-256 digest of its public serialized bytes before and after the turn, and again on resume. It retains the fresh instance and its callbacks. Only the fingerprint travels in caller state. Objects with exactly the keys `resource` and `sha256` and a 64-character hash are reserved for these fingerprints. A missing initializer fails on resume, including in loosely typed fields. The serializer must be deterministic, side-effect-free and cover every meaningful field. The digest cannot protect behavior omitted by the serializer. A different rebuild or a mutation detected at the turn boundary returns 422. The check provides no rollback for external writes.
