@@ -1,4 +1,4 @@
-"""Offline comparison of a continuous 1.8.11 session with disposable SDK turns."""
+"""Offline comparison of a continuous SDK session with disposable SDK turns."""
 
 import asyncio
 import dataclasses
@@ -121,13 +121,71 @@ def script():
     return model
 
 
-def create_model(*args, **kwargs):
-    """Factory used by the real run_turn subprocess for workflow checks."""
-    from livetxt import request_id
+def offline_model(file):
+    """Install only test providers and local network limits in this child."""
 
+    def guard(event, args):
+        if event == "socket.connect" and args[1][0] not in ("127.0.0.1", "::1"):
+            raise PermissionError("nonlocal IO")
+        if event == "socket.getaddrinfo" and args[0] not in (
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            b"localhost",
+            b"::1",
+            b"127.0.0.1",
+        ):
+            raise PermissionError("nonlocal name")
+
+    sys.addaudithook(guard)
+    os.environ.update(
+        LIVEKIT_API_KEY="local",
+        LIVEKIT_API_SECRET="local",
+        OPENAI_API_KEY="local",
+        PYTHON_DOTENV_DISABLED="1",
+    )
     model = script()
-    model.frames = steps(request_id())[0][1]
+    from livekit import agents
+    from livekit.plugins import openai
+
+    agents.inference.LLM = lambda *a, **kw: model
+    openai.LLM = lambda *a, **kw: model
+    agents.inference.llm_from_model_string = lambda *a, **kw: model
+    if "llamaindex-rag" in str(file):
+        os.environ["IS_TESTING"] = "1"
+        from llama_index.core import Settings
+        from llama_index.core.embeddings import MockEmbedding
+        from llama_index.core.llms import MockLLM
+
+        Settings.embed_model = MockEmbedding(embed_dim=16)
+        Settings.llm = MockLLM(max_tokens=12)
+        Settings.tokenizer = lambda s: s.split()
     return model
+
+
+def fixture(folder):
+    """Load a single turn's script in the real worker subprocess."""
+    folder = Path(folder)
+    key, frames = json.loads((folder / "script.json").read_text())
+    model = offline_model(key)
+    class Frames(list):
+        def pop(self, index=-1):
+            frame = super().pop(index)
+            (folder / "remaining").write_text(str(len(self)))
+            return frame
+
+    model.frames = Frames(frames)
+    (folder / "remaining").write_text(str(len(frames)))
+    chat = model.chat
+
+    def record(**kwargs):
+        stream = chat(**kwargs)
+        (folder / "inputs.json").write_text(json.dumps(model.inputs))
+        return stream
+
+    model.chat = record
+    (folder / "inputs.json").write_text("[]")
+    return lambda *args, **kw: model
 
 
 async def reference(file, seq, model):
@@ -229,8 +287,10 @@ async def reference(file, seq, model):
                 )
             return TypeAdapter(type(v)).dump_python(v, mode="json")
 
+        instructions = session.current_agent.instructions
         row = dict(
             agent=type(session.current_agent).__qualname__,
+            instructions=instructions if isinstance(instructions, str) else vars(instructions),
             userdata=project(data),
             model_inputs=model.inputs,
             history=history(session.current_agent.chat_ctx.to_dict()),
@@ -292,15 +352,16 @@ def extract(result):
     return dict(
         agent=mem["agent"].split(":")[-1],
         history=history(mem["chat_ctx"]),
+        instructions=mem["instructions"],
         userdata=mem["userdata"],
         model_inputs=result["model_inputs"],
         events=out,
     )
 
 
-def isolated(file, mode, payload):
+def continuous(file, payload):
     p = subprocess.run(
-        [sys.executable, __file__, mode, str(file)],
+        [sys.executable, __file__, "reference", str(file)],
         input=json.dumps(payload),
         text=True,
         capture_output=True,
@@ -315,53 +376,58 @@ def isolated(file, mode, payload):
 
 
 def exercise(file, key):
-    from livetxt.core.api import run
-    from livetxt.core.cli import preflight
-
-    preflight(file)
     import secrets
 
+    from jsonschema import Draft202012Validator
+    from livetxt.core import TurnError, run_turn
+
+    schema = Path(__file__).resolve().parents[2] / "docs/v1-run.schema.json"
+    validator = Draft202012Validator(json.loads(schema.read_text()))
     before = file.read_bytes()
     secret = secrets.token_bytes(32)
     seq = steps(key)
-
+    task = None
     if key.startswith(("survey/", "data_capture_sim/")):
-        from livetxt.core import TurnError, run_turn
+        task = continuous(file, seq[:1])[0]["agent"]
+        print(key, "SDK first turn", task, flush=True)
 
-        # A parent tool may remain pending even after the SDK finishes a run.
-        # Check the continuous agent at that boundary before classifying a refusal.
-        first = isolated(file, "reference", seq[:1])[0]
-        print(key, "SDK first turn", first["agent"], flush=True)
+    def conflict(req, factory):
         try:
-            run_turn(
-                file,
-                dict(id=key, conversation="task", input=seq[0][0]),
-                key=secret,
-                model_factory=__file__,
-            )
+            run_turn(file, req, key=secret, model_factory=factory)
         except TurnError as exc:
-            if exc.status == 422 and "suspended AgentTask" in str(exc):
-                assert first["agent"] in ("IntroTask", "GetNameTask"), first["agent"]
-            raise ValueError(f"Public API {exc.status}: {exc}") from exc
+            assert exc.status == 409, exc
+            return
+        raise AssertionError("Changed retry or foreign state accepted")
 
     def cold(req):
-        inputs = []
-
-        def invoke(worker, request, prior):
-            result, trace = isolated(
-                file, "cold", [request, prior, seq[int(request["id"])][1]]
+        validator.validate(req)
+        frames = seq[int(req["id"])][1]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "script.json").write_text(json.dumps([key, frames]))
+            factory = folder / "factory.py"
+            factory.write_text(
+                "from runpy import run_path\n"
+                f"create_model = run_path({str(Path(__file__).resolve())!r})"
+                f"['fixture']({tmp!r})\n"
             )
-            inputs.extend(trace)
-            return result
-
-        code, body = run(file, secret, req, invoke)
-        assert code == 200, body
-        assert run(file, secret, dict(req, state=body["state"]), None) == (code, body)
-        assert (
-            run(file, secret, dict(req, state=body["state"], input="changed"), None)[0]
-            == 409
-        )
-        return dict(body, model_inputs=inputs)
+            try:
+                body = run_turn(file, req, key=secret, model_factory=factory)
+            except TurnError as exc:
+                if task and "suspended AgentTask" in str(exc):
+                    assert exc.status == 422 and task in ("IntroTask", "GetNameTask")
+                raise ValueError(f"Public API {exc.status}: {exc}") from exc
+            validator.validate(body)
+            inputs = json.loads((folder / "inputs.json").read_text())
+            assert (folder / "remaining").read_text() == "0"
+            assert len(inputs) == len(frames), (len(inputs), len(frames))
+            retry = dict(req, state=json.loads(json.dumps(body["state"])))
+            # Any accidental re-execution of a retry must fail the gate.
+            factory.write_text('raise RuntimeError("Retry started a worker")')
+            assert run_turn(file, retry, key=secret, model_factory=factory) == body
+            conflict(dict(retry, input="changed"), factory)
+            conflict(dict(retry, conversation="other"), factory)
+            return dict(body, model_inputs=inputs)
 
     if key.endswith("/basic_agent.py"):
         from concurrent.futures import ThreadPoolExecutor
@@ -375,16 +441,7 @@ def exercise(file, key):
                 response = cold(request)
                 actual.append(extract(response))
                 prior = response["state"]
-                assert (
-                    run(
-                        file,
-                        secret,
-                        dict(request, conversation="other", state=prior),
-                        None,
-                    )[0]
-                    == 409
-                )
-            assert actual == isolated(file, "reference", script), (
+            assert actual == continuous(file, script), (
                 "divergence in concurrent user"
             )
 
@@ -418,7 +475,7 @@ def exercise(file, key):
         )
         assert any(e[0] == "output" and e[2] == policy for e in rows[0]["events"])
         assert rows[0]["userdata"]["db"] == rows[1]["userdata"]["db"]
-    expected = isolated(file, "reference", seq)
+    expected = continuous(file, seq)
     assert before == file.read_bytes()
     if key.startswith("drive_thru"):
         for group in (rows, expected):
@@ -535,57 +592,15 @@ def gate(archive, select):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Gate requires assertions")
-    if sys.argv[1] not in ("cold", "reference"):
+    if sys.argv[1] != "reference":
         gate(Path(sys.argv[1]), sys.argv[2:])
     else:
 
-        def guard(event, args):
-            if event == "socket.connect" and args[1][0] not in ("127.0.0.1", "::1"):
-                raise PermissionError("nonlocal IO")
-            if event == "socket.getaddrinfo" and args[0] not in (
-                "localhost",
-                "127.0.0.1",
-                "::1",
-                b"localhost",
-                b"::1",
-                b"127.0.0.1",
-            ):
-                raise PermissionError("nonlocal name")
-
-        sys.addaudithook(guard)
-        os.environ.update(
-            LIVEKIT_API_KEY="local",
-            LIVEKIT_API_SECRET="local",
-            OPENAI_API_KEY="local",
-            PYTHON_DOTENV_DISABLED="1",
-        )
-        mode = sys.argv[1]
         file = Path(sys.argv[2])
         sys.path.insert(0, str(file.parent))
         payload = json.load(sys.stdin)
-        model = script()
-        from livekit import agents
-        from livekit.plugins import openai
-
-        agents.inference.LLM = lambda *a, **kw: model
-        openai.LLM = lambda *a, **kw: model
-        agents.inference.llm_from_model_string = lambda *a, **kw: model
-        if "llamaindex-rag" in str(file):
-            os.environ["IS_TESTING"] = "1"
-            from llama_index.core import Settings
-            from llama_index.core.embeddings import MockEmbedding
-            from llama_index.core.llms import MockLLM
-
-            Settings.embed_model = MockEmbedding(embed_dim=16)
-            Settings.llm = MockLLM(max_tokens=12)
-            Settings.tokenizer = lambda s: s.split()
-        if mode == "cold":
-            from livetxt.core.runner import execute
-
-            req, prior, model.frames = payload
-            coro = execute(file, req, prior)
-        else:
-            coro = reference(file, payload, model)
+        model = offline_model(file)
+        coro = reference(file, payload, model)
         # Observe the live turn before loop shutdown cancels nested tasks and
         # potentially triggers follow-up LLM requests in the parent agent.
         loop = asyncio.new_event_loop()
@@ -595,7 +610,5 @@ if __name__ == "__main__":
             model.frames,
             model.missing,
         )
-        if mode == "cold":
-            result = [result, model.inputs]
         print("\nGATE " + json.dumps(result), flush=True)
         os._exit(0)
