@@ -1406,11 +1406,11 @@ class UsageCollector:
 
 async def unsupported_room_delete(turn, *args, **kwargs):
     # A resumed SDK entrypoint can attempt cleanup in its finally block
-    # after the caller has already ended the virtual room. Still raise,
+    # after the virtual room has already disconnected. Still raise,
     # but let that entrypoint handle the already-disconnected condition.
     if (
         ENGINE == "sdk"
-        and turn.caller_ending
+        and turn.journal.request.get("end") is True
         and getattr(turn, "virtual_room_disconnected", False)
         and getattr(turn, "disconnect_latch", None) is not None
         and turn.disconnect_latch.is_set()
@@ -1575,7 +1575,9 @@ def http_adapter(turn, *, mcp=False):
                 ]
             )
 
-            setup_action = url == getattr(turn.env, "LIVETXT_SETUP_URL", None)
+            setup_action = method not in ("GET", "HEAD") and url == getattr(
+                turn.env, "LIVETXT_SETUP_URL", None
+            )
             action = setup_action or url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
 
             def reject_action(message, status):
@@ -1621,17 +1623,6 @@ def http_adapter(turn, *, mcp=False):
                     or not isinstance(json, dict)
                 ):
                     reject_action("Actions require a JSON POST during a turn", 422)
-                try:
-                    auth = action_headers(
-                        getattr(turn.env, "LIVETXT_ACTION_KEY", None),
-                        tape.request,
-                        body.encode(),
-                        setup_endpoint=url if setup_action else None,
-                    )
-                except ValueError:
-                    reject_action("Configure a dedicated action signing key", 503)
-                h.pop("x-livetxt-session-id", None)
-                h.update(auth)
 
             def restore(value):
                 if action:
@@ -1689,6 +1680,18 @@ def http_adapter(turn, *, mcp=False):
             else:
                 n = tape.cursor
             # Sign only fresh calls. A rotated key must not change the replay key.
+            if action:
+                try:
+                    auth = action_headers(
+                        getattr(turn.env, "LIVETXT_ACTION_KEY", None),
+                        tape.request,
+                        body.encode(),
+                        setup_endpoint=url if setup_action else None,
+                    )
+                except ValueError:
+                    reject_action("Configure a dedicated action signing key", 503)
+                h.pop("x-livetxt-session-id", None)
+                h.update(auth)
             if mcp and isinstance(json, dict) and json.get("method") == "tools/call":
                 h.update(mcp_receipt_headers(turn, url, body.encode()))
             if method not in ("GET", "HEAD"):
@@ -2487,7 +2490,6 @@ class Turn:
             previous,
             identity,
         )
-        self.caller_ending = data.get("end") is True
         self.restore_setup = previous is not None
         self.setup = (previous or {}).get("setup", [])
         self.setup_index = 0

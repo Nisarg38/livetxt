@@ -215,7 +215,8 @@ def _transaction(
                 payload, sort_keys=True, allow_nan=False, separators=(",", ":")
             ).encode()
         )
-    content = hashlib.sha256(body).hexdigest()
+    # Setup binds the endpoint while MCP hashes its normalized invocation.
+    content = hashlib.sha256(signed if setup_endpoint is not None else body).hexdigest()
     if read_tool is not None:
         if payload["name"] != read_tool:
             raise ActionDenied()

@@ -107,7 +107,7 @@ Run `python tests/worker_soak.py` to reproduce 650 HTTP requests on a local Work
 
 ## Additional compatibility checks
 
-Run the following commands from the project root. The last command uses an unmodified local checkout of the public examples. The test verifies each source digest before and after execution. All model decisions in these examples use deterministic frames.
+Run the following commands from the project root. The last two commands use an unmodified local checkout of the public examples. The test verifies each source digest before and after execution. All model decisions in these examples use deterministic frames.
 
 ```sh
 python -m pytest -q tests/test_conformance.py
@@ -115,9 +115,12 @@ python tests/workerd_conformance.py
 git clone https://github.com/livekit-examples/python-agents-examples.git ../python-agents-examples
 git -C ../python-agents-examples checkout --detach 2d0b212b2dfefd46f32eabfd49b03938f4872048
 python tests/upstream_conformance.py ../python-agents-examples
+python tests/upstream_state.py ../python-agents-examples --workers
 ```
 
-The SDK examples exercise a tool with random output across a cold restart and shutdown from inside a tool. Four portable examples exercise content moderation, model output rewriting and participant-based instructions. These checks execute seven turns in total. The separate local workerd tests cover UTF-8 asset inclusion, invalid state before streaming, a default model delta and the reply before an agent handoff.
+The six fast examples exercise a tool with random output across a cold restart and shutdown from inside a tool. Four portable examples exercise content moderation, model output rewriting and participant-based instructions. These checks execute seven turns in total. The separate local workerd tests cover UTF-8 asset inclusion, invalid state before streaming, a default model delta and the reply before an agent handoff.
+
+The separate state-tracking run uses a single roomless LiveKit 1.8.11 session as the reference. It runs nine turns through portable Python, the cold SDK adapter and local workerd. It exercises all seven exposed tools, including nested reply generation and a handoff to another instance of the same class. It compares activation events, arguments, outputs, user and assistant history, messages and userdata on each turn. Workers also receives duplicate and changed retries. The source defines a summary class without a reachable transfer to it. This check gives no coverage for that class. Audio construction and model inference are simulated.
 
 The [conformance tests](../tests/test_conformance.py) inspect the actual messages received by a loopback model server. They check that a new agent sees its explicit summary and that a task with no supplied context cannot see the parent prompt. The complete session transcript remains in caller-owned state. The signed state must stay private even when a model sees only part of the conversation.
 

@@ -238,10 +238,17 @@ def test_room_wait_matches_continuous_sdk(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "same_room,caught,expected",
-    [(True, True, 200), (False, True, 409), (True, False, 409)],
+    "same_room,caught,expected,ending",
+    [
+        (True, True, 200, "caller"),
+        (False, True, 409, "caller"),
+        (True, False, 409, "caller"),
+        (True, True, 200, "context.shutdown()"),
+        (True, True, 200, "await session.aclose()"),
+        (False, True, 409, "context.shutdown()"),
+    ],
 )
-def test_post_disconnect_cleanup_only(same_room, caught, expected):
+def test_post_disconnect_cleanup_only(same_room, caught, expected, ending):
     cleanup = """
         from livekit import api
         try:
@@ -259,10 +266,15 @@ def test_post_disconnect_cleanup_only(same_room, caught, expected):
         'session.userdata["steps"].append("finally")',
         'session.userdata["steps"].append("finally")' + cleanup,
     )
+    if ending != "caller":
+        source = source.replace(
+            "        await disconnect_event.wait()",
+            f"        {ending}\n        await disconnect_event.wait()",
+        )
     [(code, body)] = run_agent(
         source,
         engine="sdk",
-        turns=[{"input": "bye", "model_frames": ["bye"], "end": True}],
+        turns=[{"input": "", "model_frames": [], "end": ending == "caller"}],
     )
     assert code == expected, body
     if expected == 409:

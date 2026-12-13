@@ -748,6 +748,15 @@ def sdk_modules(turn):
             super().__init__(**options(kw, True))
             self._text_handles = []
             self._ephemeral = []
+            self._text_activations = {}
+
+            @self.on("conversation_item_added")
+            def remember_activation(ev):
+                if ev.item.type == "agent_handoff":
+                    # SDK agent IDs can be customized or reused. Capture the
+                    # actual class now and emit in history order at turn end.
+                    self._text_activations[ev.item.id] = type(self.current_agent).__name__
+
             self._turn_context = None
 
         def generate_reply(self, **kwargs):
@@ -844,7 +853,7 @@ def sdk_modules(turn):
                 turn, self.tools, llm.function_tool, llm.ToolError
             )
             if turn.restore_setup and turn.setup_index != len(turn.setup):
-                raise Failure("Setup HTTP history incomplete", 409)
+                turn.reject(Failure("Setup HTTP history incomplete", 409))
             turn.session = self
 
             @self.on("error")
@@ -1243,7 +1252,9 @@ async def sdk_finish(turn):
             if item.id in emitted:
                 continue
             emitted.add(item.id)
-            if item.type == "message" and item.role == "assistant":
+            if item.id in session._text_activations:
+                turn.event("agent_changed", agent=session._text_activations.pop(item.id))
+            elif item.type == "message" and item.role == "assistant":
                 turn.event("message", text=item.text_content)
             elif item.type == "function_call_output":
                 call = calls.get(item.call_id)

@@ -51,6 +51,9 @@ def action_headers(secret, request, body, *, setup_endpoint=None):
         if not session:
             raise ValueError("Session initialization requires a bound session")
         operation = _action_hash("livetxt.initialize.v1", scope, session)
+        fingerprint = _action_hash(
+            "livetxt.initialize.request.v1", request["id"], fingerprint
+        )
         body = _setup_body(setup_endpoint, body)
     return {
         **({"x-livetxt-session-id": session} if session is not None else {}),
