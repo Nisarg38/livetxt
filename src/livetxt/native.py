@@ -747,7 +747,7 @@ def sdk_modules(turn):
             self._text_servers = kw.pop("mcp_servers", None)
             super().__init__(**options(kw, True))
             self._text_handles = []
-            self._ephemeral = []
+            self._text_pending = []
             self._text_activations = {}
 
             @self.on("conversation_item_added")
@@ -802,8 +802,8 @@ def sdk_modules(turn):
 
                 def delivered(done):
                     if not done.interrupted:
-                        self._ephemeral.append(
-                            (len(self.history.items), "".join(pieces))
+                        self._text_pending.append(
+                            (len(self.history.items), "message", {"text": "".join(pieces)})
                         )
 
                 handle.add_done_callback(delivered)
@@ -1245,10 +1245,11 @@ async def sdk_finish(turn):
                 )
         items = session.history.items
         calls = {item.call_id: item for item in items if item.type == "function_call"}
-        pending = session._ephemeral
+        pending = session._text_pending
         for index, item in enumerate(items):
             while pending and pending[0][0] <= index:
-                turn.event("message", text=pending.pop(0)[1])
+                _, kind, fields = pending.pop(0)
+                turn.event(kind, **fields)
             if item.id in emitted:
                 continue
             emitted.add(item.id)
@@ -1273,7 +1274,8 @@ async def sdk_finish(turn):
                 if not turn.journal.replaying:
                     turn.events[-1]["call_id"] = item.call_id
         while pending:
-            turn.event("message", text=pending.pop(0)[1])
+            _, kind, fields = pending.pop(0)
+            turn.event(kind, **fields)
         userdata = public_data(getattr(session, "_userdata", None))
         if hasattr(turn, "sqlite_checkpoint"):
             turn.sqlite_checkpoint()
@@ -1281,6 +1283,7 @@ async def sdk_finish(turn):
         if not turn.journal.advance():
             break
     history = session.history.to_dict()
+    session._text_pending = None  # Shutdown callbacks emit directly.
     if req.get("end"):
         # Finish the worker's own cleanup before shutdown callbacks and state commit.
         await turn.entry_task

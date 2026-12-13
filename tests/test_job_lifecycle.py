@@ -347,3 +347,54 @@ if __name__=="__main__":
             for sender in ("a", "b", "a")
         ]
         assert ids[0].startswith("txtp_") and ids[0] == ids[2] != ids[1]
+
+
+def test_handoff_attribute_event_order():
+    source = """
+from livekit import agents
+class Greeter(agents.Agent):
+    def __init__(self, ctx):
+        self.ctx = ctx
+        super().__init__(instructions="welcome")
+    async def on_enter(self):
+        await self.ctx.room.local_participant.set_attributes({"agent":type(self).__name__})
+        await self.session.say("Welcome")
+
+class Router(agents.Agent):
+    def __init__(self,ctx):
+        self.ctx = ctx
+        super().__init__(instructions="route")
+
+    @agents.function_tool
+    async def route(self):
+        await self.session.say("Transferring")
+        return Greeter(self.ctx)
+
+async def entry(ctx):
+    session=agents.AgentSession(llm="openai/gpt-4o-mini")
+    await session.start(agent=Router(ctx),room=ctx.room)
+
+if __name__=="__main__":
+    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entry))
+"""
+    rows = run_agent(
+        source,
+        engine="sdk",
+        turns=[
+            {"input": "go", "model_frames": [{"name": "route", "args": {}}]},
+            {"input": "thanks", "model_frames": ["Bye"]},
+        ],
+    )
+    assert [status for status, _ in rows] == [200, 200], rows
+    first, last = (body for _, body in rows)
+    assert [e["type"] for e in first["events"]] == [
+        "agent_changed",
+        "message",
+        "tool",
+        "agent_changed",
+        "participant_attributes",
+        "message",
+    ]
+    assert first["events"][4]["attributes"] == {"agent": "Greeter"}
+    assert first["messages"] == ["Transferring", "Welcome"]
+    assert [e["type"] for e in last["events"]] == ["message"]

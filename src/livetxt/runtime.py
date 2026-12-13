@@ -3444,9 +3444,17 @@ class Turn:
             room.local_participant.attributes.update(attributes)
             if self.previous and self.booting:
                 return
-            self.event(
-                "participant_attributes", attributes=dict(attributes), virtual=True
-            )
+            fields = {"attributes": dict(attributes), "virtual": True}
+            if ENGINE == "sdk" and hasattr(self, "session"):
+                pending = self.session._text_pending
+                if pending is not None:
+                    # SDK speech, tool results and activations are emitted from
+                    # history later. Keep attributes at their original position.
+                    pending.append(
+                        (len(self.session.history.items), "participant_attributes", fields)
+                    )
+                    return
+            self.event("participant_attributes", **fields)
 
         def skip_rpc(*args, **kw):
             return args[0] if args and callable(args[0]) else lambda fn: fn
