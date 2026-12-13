@@ -115,7 +115,9 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
         proposed = "tea"
 
         def respond(body, index):
-            if body["messages"][-1]["role"] == "tool":
+            if proposed == "prose":
+                msg = {"content": "Order recorded"}
+            elif body["messages"][-1]["role"] == "tool":
                 msg = {"content": "done"}
             else:
                 fn = {"name": "lookup", "arguments": json.dumps({"item": proposed})}
@@ -164,6 +166,9 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
                         "done",
                     ],
                 }
+                body["require_mcp_tool"] = "order"
+                if item == "prose":
+                    body["model_frames"] = ["Order recorded"]
                 nonlocal proposed
                 proposed = item
                 if release:
@@ -201,6 +206,11 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
             assert any(e.get("output") == "saved-1" for e in result["events"])
             assert send(200, state=result["state"])["duplicate"]
             assert len(writes) == 3 and len(set(writes)) == 1
+            # Neither a model claim nor the previous turn's replayed order
+            # can satisfy the current signed request.
+            denied = send(409, item="prose", idx="2", state=result["state"])
+            assert "Required MCP tool" in denied["error"]
+            assert len(writes) == 3
             again = send(200, idx="2", state=result["state"])
             assert any(e.get("output") == "saved-1" for e in again["events"])
             assert len(writes) == 4
@@ -282,3 +292,21 @@ server = AgentServer()""",
         assert len(writes) == 2 and len(set(writes)) == 1
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT * FROM orders").fetchall() == [("alice", "tea")]
+
+
+def test_required_tool_refuses_unmapped_bundles_and_invalid_values(
+    tmp_path, monkeypatch
+):
+    import runpy
+
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "entry.py"
+    worker.write_text("pass")
+    root = build(worker, "guard", target="python")
+    runtime = runpy.run_path(str(root / "main.py"))
+    req = {"id": "1", "conversation": "c", "input": "go", "require_mcp_tool": "order"}
+    with pytest.raises(runtime["Failure"], match="mcp-http"):
+        runtime["normalize"](req.copy(), "run")
+    for invalid in ("", None, {}, False, 128 * "x" + "y"):
+        with pytest.raises(runtime["Failure"], match="tool name"):
+            runtime["normalize"](dict(req, require_mcp_tool=invalid), "run")

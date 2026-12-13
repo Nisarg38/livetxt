@@ -3508,7 +3508,19 @@ def normalize(data, route):
         raise Failure("Conflicting cancel and end")
     if data.get("transfer"):
         raise Failure("Voice transfers unavailable. Route externally.", 409)
+    if "require_mcp_tool" in data:
+        required = data["require_mcp_tool"]
+        if (
+            not isinstance(required, str)
+            or not required.strip()
+            or len(required) > 128
+            or data.get("cancel")
+        ):
+            raise Failure("Expected a mapped MCP tool name for a live turn", 400)
+        if "MCP_HTTP_MODULE" not in globals() or route != "run":
+            raise Failure("require_mcp_tool needs /v1/run and --mcp-http", 409)
     fields = {
+        "require_mcp_tool",
         "conversation",
         "channel",
         "from",

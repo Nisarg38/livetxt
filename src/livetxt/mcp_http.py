@@ -57,7 +57,16 @@ def install_mcp_http(turn, proxy):
             turn.mcp_pending = True
             self._binding.add("pending")
             try:
-                return await super().call_tool(*args, **kwargs)
+                live = not turn.journal.replaying
+                result = await super().call_tool(*args, **kwargs)
+                name = args[0] if args else kwargs.get("name")
+                if (
+                    live
+                    and not result.is_error
+                    and name == turn.journal.request.get("require_mcp_tool")
+                ):
+                    turn.required_mcp_ack = True
+                return result
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 - require client acknowledgment
                 turn.reject(
                     Failure("MCP outcome unknown. Retry the same input ID.", 503)

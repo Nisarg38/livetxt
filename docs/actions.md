@@ -222,6 +222,12 @@ The mapping selects the SDK engine. Automatic Cloudflare deployment uses a conta
 - The bridge checks the current catalog and input schema before dispatch. It supports a matching negotiated protocol version and rejects interactive extensions such as progress callbacks. It journals responses for cold replay. A retry after a lost acknowledgment still needs the service's atomic receipt and the same request ID.
 - The service owns any state previously held by the child, such as pending offers. The mapping does not migrate that state. Use the authenticated session and principal to isolate it. Keep signed state private because it can include tool results. A successful build alone cannot establish equivalence with the original server.
 
+### Requiring a mapped tool on a specific turn
+
+If the caller knows an accepted order must reach the service, include `"require_mcp_tool": "order"` in the signed JSON body of `POST /v1/run`. The name refers to the mapped MCP server tool, which may differ from the model-facing function name. The SDK checks for a completed call with a successful MCP result in the live turn. Model text, replayed calls, a successful lookup with another name and MCP error results do not satisfy it. A missing acknowledgement returns HTTP 409 without new state or messages. An identical duplicate of an accepted turn with its returned state still uses normal deduplication.
+
+This optional check does not force the model to act, validate the order details or prove a database commit. Require it only when the caller can identify a mandatory operation before inference. A clarification or validation response without that operation will also be withheld. Verify the service receipt before retrying an ambiguous write and reuse the same input ID. The service must still authorize and deduplicate mutations. Other transports and bundles reject this option.
+
 ### Private reads in the same turn as a write
 
 A service can verify a signed lookup without spending the turn's write receipt. Route a fixed read-only method to `query_mcp`. This example uses the active grant lookup from the mutation handler.

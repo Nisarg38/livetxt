@@ -339,6 +339,15 @@ def native_main():
             hasattr(turn, "http_slot") and turn.http_slot.locked()
         ):
             turn.reject(Failure("HTTP outcome unknown. Retry the same input ID.", 503))
+        if data.get("require_mcp_tool") and not getattr(
+            turn, "required_mcp_ack", False
+        ):
+            turn.reject(
+                Failure(
+                    "Required MCP tool did not acknowledge this turn. Check the service before retrying.",
+                    409,
+                )
+            )
         turn.verify_appends()
         if hasattr(turn, "sqlite_export"):
             result["sqlite_image"] = turn.sqlite_export()
