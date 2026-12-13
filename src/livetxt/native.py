@@ -80,6 +80,35 @@ def local_stdio_modules(turn, proxy):
     import mcp.client.stdio as stdio
     import mcp
 
+    # App-created tasks can finish an MCP request concurrently with inference.
+    # Keep their recorded effects on the same side of the model/turn boundary
+    # across cold processes. SDK and transport housekeeping run independently.
+    pending = set()
+
+    def schedule(coro, **kwargs):
+        task = asyncio.create_task(coro, **kwargs)
+        pending.add(task)
+        return task
+
+    async def settle_children():
+        deadline = asyncio.get_running_loop().time() + 5
+        while pending:
+            batch = pending.copy()
+            done, unfinished = await asyncio.wait(
+                batch, timeout=max(0, deadline - asyncio.get_running_loop().time())
+            )
+            if unfinished:
+                turn.reject(Failure("Local MCP application tasks did not settle", 409))
+            pending.difference_update(done)
+            for task in done:
+                if not task.cancelled() and task.exception() is not None:
+                    if isinstance(task.exception(), Failure):
+                        turn.reject(task.exception())
+                    turn.reject(Failure("Local MCP application task failed", 409))
+
+    turn.settle_children = settle_children
+    turn.modules["asyncio"].create_task = schedule
+
     @asynccontextmanager
     async def connect(params, *args, **kw):
         if (
@@ -90,9 +119,17 @@ def local_stdio_modules(turn, proxy):
             or params.cwd is not None
         ):
             turn.reject(Failure("Unrecognized local MCP command", 409))
-        child = params.model_copy(
-            update={"args": list(turn.stdio_commands[params.args[1]][1:])}
-        )
+        name = params.args[1]
+        changes = {"args": list(turn.stdio_commands[name][1:])}
+        if name in STDIO_OVERRIDES:
+            env = dict(params.env or {})
+            for key, value in STDIO_OVERRIDES[name].items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
+            changes["env"] = env
+        child = params.model_copy(update=changes)
         async with stdio.stdio_client(child, *args, **kw) as streams:
             yield streams
 
@@ -331,6 +368,8 @@ def sdk_modules(turn):
             if turn.fault or getattr(turn, "abort_generation", False):
                 return
             try:
+                if local_stdio:
+                    await turn.settle_children()
                 context = [
                     [
                         item.type,
@@ -945,6 +984,8 @@ async def sdk_finish(turn):
                     session._turn_context = context
                 await settle(session.run(user_input=message.text_content or ""))
         await session.flush_text()
+        if hasattr(turn, "settle_children"):
+            await turn.settle_children()
         from livekit.agents import AgentTask
 
         waiting = (

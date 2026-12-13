@@ -109,3 +109,107 @@ def test_module_bundle_excludes_unreferenced_sources_and_files(tmp_path, monkeyp
     assert "shop/util.py" in code and "DO_NOT_COPY" not in code
     with pytest.raises(ValueError, match="offline-sdk forbids"):
         build(entry, "shop", True, True, "python", "sdk", offline_sdk=True)
+
+
+def test_child_flags_are_explicit_and_scoped(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    import httpx
+
+    from livetxt.testing import serve
+
+    monkeypatch.chdir(tmp_path)
+    worker = WORKER.replace(
+        "command=sys.executable,",
+        'command=sys.executable, env={"SHOP_WRITE_ACCESS":"yes"},',
+    )
+    files = FILES | {
+        "worker.py": worker,
+        "shop/util.py": """
+import os
+def normalize(x):
+    assert os.getenv("SHOP_LOOKUPS_ONLY")=="1"
+    assert "SHOP_WRITE_ACCESS" not in os.environ
+    return x.upper()
+""",
+    }
+    for name, source in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(source)
+    options = {
+        "stdio_flags": ["shop.server:SHOP_LOOKUPS_ONLY"],
+        "stdio_unset": ["shop.server:SHOP_WRITE_ACCESS"],
+    }
+    entry = tmp_path / "worker.py"
+    with pytest.raises(ValueError, match="Local MCP flags"):
+        build(entry, "shop", target="python", engine="sdk", **options)
+    for bad in [
+        "other.server:SHOP_TEST",
+        "shop.server:LD_PRELOAD",
+        "shop.server:SHOP_TEST=1",
+    ]:
+        with pytest.raises(ValueError):
+            build(entry, "shop", True, True, "python", "sdk", stdio_flags=[bad])
+    with pytest.raises(ValueError, match="Duplicate"):
+        build(
+            entry,
+            "shop",
+            True,
+            True,
+            "python",
+            "sdk",
+            stdio_flags=["shop.server:SHOP_TEST"],
+            stdio_unset=["shop.server:SHOP_TEST"],
+        )
+    cmd = [
+        str(Path(sys.executable).parent / "livetxt"),
+        "dev",
+        str(entry),
+        "--target",
+        "python",
+        "--engine",
+        "sdk",
+        "--simulate",
+        "--stdio-flag",
+        options["stdio_flags"][0],
+        "--stdio-unset",
+        options["stdio_unset"][0],
+    ]
+    with serve(cmd, tmp_path) as url:
+        response = httpx.post(
+            url + "/v1/run",
+            json={**TURNS[0], "id": "one", "conversation": "shop"},
+            timeout=90,
+        )
+        assert response.status_code == 200, response.text[:140]
+        (tool,) = [e for e in response.json()["events"] if e["type"] == "tool"]
+        assert not tool["is_error"] and "COFFEE" in tool["output"]
+    assert entry.read_text() == worker
+
+
+def test_background_lookup_settles_before_cold_turn_boundary():
+    source = (
+        WORKER.replace("import sys", "import sys, asyncio, datetime")
+        .replace(
+            "    @function_tool\n    async def lookup(item: str) -> str:",
+            """    data={"results":[]}
+    @function_tool
+    async def lookup(item: str) -> str:
+        asyncio.create_task(collect(item))
+        return "requested"
+
+    async def collect(item):""",
+        )
+        .replace(
+            "return result.content[0].text",
+            'data["results"].append([result.content[0].text,datetime.datetime.now().isoformat()])',
+        )
+        .replace("await AgentSession(llm=", "await AgentSession(userdata=data,llm=")
+    )
+    rows = run_agent(source, engine="sdk", turns=TURNS, extra_files=FILES)
+    assert [status for status, _ in rows] == [200, 200], rows
+    first, second = [body["state"]["userdata"]["results"] for _, body in rows]
+    assert first == second[:1]
+    assert [text for text, _ in second] == ["COFFEE", "TEA"]

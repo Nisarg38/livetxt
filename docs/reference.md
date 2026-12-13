@@ -170,6 +170,18 @@ livetxt deploy worker.py --plan
 
 Some applications use the Python MCP package directly. For a literal `StdioServerParameters(command=sys.executable, args=["-m", "shop.server"])` pointing to a local module, use `livetxt dev worker.py --target python --engine sdk --simulate`. Install the application's Python dependencies in that environment. The builder collects reachable Python sources for the module, excluding unrelated files. Each SDK request gets a temporary directory. The real child process can rebuild local memory from replayed inputs. Its Python audit hook rejects common writes, network operations and nested process launches. Use only trusted code and isolated test data. Native libraries and background tasks can escape Python audit coverage.
 
+If a server already has a lookup-only mode, enable its own flag for the named child and strip any credentials that the application would pass to it. For example, a shop server might support this local configuration.
+
+```sh
+livetxt dev worker.py --target python --engine sdk --simulate \
+  --stdio-flag shop.server:SHOP_LOOKUPS_ONLY \
+  --stdio-unset shop.server:SHOP_ACTION_CONFIG
+```
+
+Each repeatable option names a declared module and an application variable. The first sets the variable to `1`, the second removes it from the application's child environment. These options cannot supply arbitrary values. They are part of the build revision. They do not change the parent environment, remove tools from the model's catalog or add a permission check to the server. Confirm the server actually denies writes. Keep real credentials out of the test environment.
+
+In this local subprocess mode, LiveTxt waits up to five seconds at each model and turn boundary for tasks scheduled by the application through `asyncio.create_task`. This keeps background lookups from recording results in a later turn. Failed or unfinished work can refuse the turn. Long-lived application tasks and tasks waiting for the next model response are unsuitable for this mode. Raw child calls run again during replay, with outbound access restricted. Use a deterministic local data source.
+
 This direct subprocess path is for development. It requires the standard MCP client imports and default working directory. It excludes `--asset` and `--offline-sdk`. Release planning refuses this pattern because a raw subprocess can repeat business effects during replay. LiveKit's own `MCPServerStdio` follows the recorded transport path below.
 
 The SDK uses the LiveKit transport and MCP client for discovery and fresh calls, including configured authentication headers. Each exchange opens and closes its own connection. A server relying on conversational state held in a connection or process needs external storage. Stdio commands should tolerate repeated startup. The SDK supports the application's synchronous or asynchronous `tool_result_resolver`. Default handling returns text content. By default a tool requesting nonblocking progress is rejected. To wait within the HTTP turn and collect progress with the result, set `LIVETXT_MCP_PROGRESS=events`. Each `mcp_progress` event contains `toolset`, `name`, `progress`, `total` and `message`. The client receives the updates after the tool finishes. Replay and duplicate inputs suppress prior updates. The limit is 64 updates and 16,000 encoded characters per invocation. Keep progress messages free of sensitive information. A budget failure can happen after a tool has run, so use downstream idempotency. The SDK child has an 80-second turn budget. Tools needing duplicate policies or cancellation flags require the SDK. Background jobs, speech during execution and cancellation from a later request remain unsupported.
