@@ -24,7 +24,24 @@ The offline model calls `adjust_rapport`, hands off to a fresh instance of the s
 
 To try the same example with the OpenAI Responses API, set `OPENAI_API_KEY` through your secret manager and install `python -m pip install '.[sdk]'`. Run `python demo.py state_tracking.py --provider --model gpt-6-luna`. This sends the example prompt and demo conversation to the provider and can incur charges. Model decisions may vary. The demo checks the same outcomes in both modes. See the [three-turn hosted result](docs/sdk-gate.md#separate-hosted-demo).
 
-For voice, use an independent environment with the example's LiveKit credentials, microphone and speech dependencies. Run `python -m pip install 'livekit-agents[silero]==1.8.11' python-dotenv`, then `python state_tracking.py download-files` and `python state_tracking.py console`. This is the original worker's CLI. LiveTxt does not run the audio path.
+### Same file in the LiveKit voice console
+
+From the same checkout and virtual environment, install Silero and run the offline voice check.
+
+```sh
+python -m pip install '.[voice]'
+python demo.py state_tracking.py --voice-check
+```
+
+The check runs the worker's original prewarm function and loads its LiveKit console help. It needs no microphone or credentials. The three-turn text demo still works with the voice plugin installed.
+
+For a live session, configure `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` for LiveKit Inference. Use a machine with a microphone, audio output and PortAudio. The original worker uses Deepgram, OpenAI and Cartesia through LiveKit. Audio and prompts go to those services and usage can incur charges.
+
+```sh
+python demo.py state_tracking.py --voice
+```
+
+After verifying the file hash, this launches `python state_tracking.py console` directly. LiveKit owns the microphone and session. The text model factory, state adapter and `--provider` option are absent from the voice path. Try the three prompts printed by the offline demo. A live model may choose different tools or responses.
 
 ## Library
 

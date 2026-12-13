@@ -22,6 +22,7 @@ Issues = "https://github.com/Nisarg38/livetxt/issues"
 livetxt = "livetxt.cli:main"
 
 [project.optional-dependencies]
+voice = ["livekit-plugins-silero>=1.8.11,<=1.9.2"]
 corpus = ["llama-index-core==0.12.52.post1", "aiocsv==1.4.0", "apsw==3.54.1.0"]
 sdk = ["requests==2.34.2", "livekit-plugins-openai>=1.8.11,<=1.9.2"]
 mcp = ["livekit-agents[mcp]==1.8.11", "mcp==2.3.0"]

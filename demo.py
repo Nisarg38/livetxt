@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 from pathlib import Path
 
 SHA = "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602"
@@ -84,17 +85,66 @@ def create_model(*args, **kwargs):
     return model
 
 
-def main():
-    from livetxt.core import run_turn
+def voice(worker, check):
+    """Use the original voice worker, without installing the text adapter."""
+    from importlib.util import find_spec
 
+    if (
+        find_spec("livekit.plugins") is None
+        or find_spec("livekit.plugins.silero") is None
+    ):
+        raise SystemExit(
+            "Install voice dependencies with python -m pip install '.[voice]'"
+        )
+    command = [sys.executable, str(worker), "console"]
+    if not check:
+        os.execv(sys.executable, command)
+
+    import runpy
+    import subprocess
+    from livekit.agents import JobExecutorType, JobProcess
+    from livekit.plugins.silero import VAD
+
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    worker_module = runpy.run_path(str(worker))
+    process = JobProcess(
+        executor_type=JobExecutorType.PROCESS, user_arguments=None, http_proxy=None
+    )
+    worker_module["prewarm"](process)
+    if not isinstance(process.userdata.get("vad"), VAD):
+        raise RuntimeError("The upstream worker did not load its Silero model")
+    subprocess.run([*command, "--help"], check=True, stdout=subprocess.DEVNULL)
+    print(
+        "Silero prewarm and LiveKit console import passed. Audio devices and inference were not tested."
+    )
+
+
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("worker", type=Path)
-    parser.add_argument("--provider", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--provider",
+        action="store_true",
+        help="Use the OpenAI Responses API for the three text turns",
+    )
+    mode.add_argument(
+        "--voice", action="store_true", help="Launch the upstream LiveKit voice console"
+    )
+    mode.add_argument(
+        "--voice-check",
+        action="store_true",
+        help="Load Silero and check the original console CLI offline",
+    )
     parser.add_argument("--model", default=os.getenv("OPENAI_MODEL", "gpt-6-luna"))
     args = parser.parse_args()
     worker = args.worker.resolve()
-    if hashlib.sha256(worker.read_bytes()).hexdigest() != SHA:
+    if not worker.is_file() or hashlib.sha256(worker.read_bytes()).hexdigest() != SHA:
         parser.error("Expected the pinned upstream state_tracking.py. See README.")
+    if args.voice or args.voice_check:
+        return voice(worker, args.voice_check)
+    from livetxt.core import run_turn
+
     if args.provider and not os.getenv("OPENAI_API_KEY"):
         parser.error("Supply OPENAI_API_KEY for --provider")
 
