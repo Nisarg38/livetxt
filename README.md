@@ -54,6 +54,17 @@ python demo.py agent_transfer.py
 
 The first turn calls `change_agent`. The next process resumes `LongAgent` and answers a question about the ocean. The third turn calls the same tool to return to `ShortAgent`. The final process answers “Blue.” The demo verifies the active class on every turn. Add `--voice-check`, `--voice` or `--provider` with the corresponding setup above. The hosted provider may choose different wording or decline a transfer.
 
+### Compare voice and text offline
+
+With `.[voice]` installed and an FFmpeg build that includes the Flite filter, run either pinned example without a microphone or provider credentials.
+
+```sh
+python tests/core/voice_loop.py state_tracking.py
+python tests/core/voice_loop.py agent_transfer.py
+```
+
+The [audio comparison](docs/sdk-gate.md#offline-audio-comparison) sends synthesized speech through a continuous LiveKit session with real Silero detection. It compares replies, tools and handoffs against the same file running in a fresh text process per turn. Recognition matches known audio clips and the model follows a deterministic script. LiveTxt’s HTTP endpoint remains text-only.
+
 ## Library
 
 ```python

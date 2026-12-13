@@ -26,6 +26,10 @@ The worker process runs its event loop until the turn returns and exits without 
 
 Outside this adapter, the release uses public SDK operations, including `AgentSession.run`, `session.current_agent`, `session.userdata`, `session.history`, `agent.chat_ctx` and `ChatContext.to_dict`. The comparison harness has its own reference host and scripted LLM stream for testing only. It is excluded from the image. No core HTTP client, MCP client or tool executor is replaced.
 
+## Test-only audio adapters
+
+The [offline comparison](../tests/core/voice_loop.py) substitutes the worker’s imported session class to attach in-memory SDK devices and omit the RTC room. It replaces inference constructors with a fixed-vocabulary STT, scripted LLM and local Flite TTS. The STT implements the SDK plugin method `_recognize_impl` and the TTS stream implements `_run`. A public per-job test provider and device configuration would remove the constructor substitutions. Public callback adapters for batch recognition and synthesis would remove these plugin overrides. This harness is outside the runtime package and generated image.
+
 ## What a resumable task needs
 
 In the upstream data capture worker, the parent tool awaits `GetNameTask`. The first SDK run finishes while the tool is pending. The next run updates the name. A third run confirms it and returns a result to the original tool. Copying chat items cannot reconstruct the suspended Python coroutine, its pending tool call or the parent activity. Repeating the parent tool could repeat an external write.

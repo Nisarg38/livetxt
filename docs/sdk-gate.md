@@ -144,6 +144,21 @@ At `ecc20ad`, a clean local clone used the pinned upstream file from the local e
 
 The two-version checks ran in separate network-disabled, read-only containers with the corresponding SDK and plugin installed. The voice check uses a real SDK `JobProcess` and runs `console --help`. Both SDKs mark this CLI command deprecated in favor of `lk agent console`. Three launcher tests and the loopback provider test passed on each SDK. The launcher test verifies the exact executable and arguments without starting a paid session. The host had no microphone.
 
+### Offline audio comparison
+
+At `ba76a62`, the [audio harness](../tests/core/voice_loop.py) ran the two hash-pinned workers with Python 3.12, FFmpeg 6.1.1 and matching versions of the LiveKit SDK and Silero plugin. Each row includes one opening greeting.
+
+| Unmodified worker | User turns | 1.8.11 matched replies | 1.9.2 matched replies | Captured PCM bytes per SDK |
+| --- | ---: | ---: | ---: | ---: |
+| `state_tracking.py` | 3 | 4/4 | 4/4 | 157,440 |
+| `agent_transfer.py` | 4 | 5/5 | 5/5 | 329,280 |
+
+The harness runs the public text API in disposable processes. Separately it invokes the original worker’s prewarm and entrypoint with a local job context and a continuous voice session. It attaches in-memory SDK input and output devices and injects offline inference providers. FFmpeg Flite synthesizes the prompts as mono 16 kHz PCM. Silero segments the speech. A fixed-vocabulary recognizer identifies the prompt by matching 100 ms of its waveform. The scripted model supplies the same decisions in each mode.
+
+After each user turn the test compares the active class, cumulative ordered messages, tool calls and arguments, results and error flags, and handoff IDs. It also checks the NPC’s rapport. Every output segment must contain the generated speech bytes unchanged, allowing a single optional 10 ms silent marker from the SDK. Neither worker file changed. Run the [README commands](../README.md#compare-voice-and-text-offline) to repeat the comparison.
+
+These checks exercise the SDK audio pipeline without a room. They exclude real microphone capture, speaker timing, interruption handling, general speech recognition, RTC transport and hosted speech providers. They add no cases to the archive score.
+
 ### Separate hosted demo
 
 On 13 December 2026 the pinned upstream `state_tracking.py` completed the three-turn `--provider --model gpt-6-luna` demo through the OpenAI Responses API with LiveKit Agents and the OpenAI plugin at 1.8.11. The run used the public library, a new interpreter per turn and a synthetic conversation. It observed `adjust_rapport`, `return_to_main` and a same-class handoff. Rapport remained 12 through the final turn. SHA-256 matched before and after. This single live run is separate from the scripted matrix and the offline benchmark. It does not establish output repeatability, microphone input or voice parity.
