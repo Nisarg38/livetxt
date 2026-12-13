@@ -157,7 +157,7 @@ def test_build_boundary(tmp_path):
     ],
 )
 def test_media_refusal(tmp_path, source, reason):
-    from livetxt.core import run_turn, TurnError
+    from livetxt.core import TurnError, run_turn
 
     path = tmp_path / "worker.py"
     path.write_text(source)
@@ -172,7 +172,8 @@ def test_media_refusal(tmp_path, source, reason):
 
 def test_v1_schema_and_state_version():
     import jsonschema
-    from livetxt.core import run_turn, TurnError
+
+    from livetxt.core import TurnError, run_turn
 
     schema = json.loads((ROOT / "docs/v1-run.schema.json").read_bytes())
     key = secrets.token_bytes(32)
@@ -191,6 +192,7 @@ def test_v1_schema_and_state_version():
 
 def test_optional_dataclass_roundtrip():
     from dataclasses import dataclass, field
+
     from livetxt.core.state import userdata
 
     @dataclass
