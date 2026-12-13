@@ -87,6 +87,22 @@ docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp \
   -i livetxt-sdk:transfer sh -ec 'cat >/tmp/demo.py && python /tmp/demo.py app/agent_transfer.py' < demo.py
 ```
 
+### Hotel container and project dependencies
+
+At `3cc9b52`, the generated SDK 1.8.11 image installed the unmodified hotel worker's adjacent project dependencies, including APSW 3.54.1.0. Earlier contexts omitted APSW. The generated context included all 20 Markdown policies. Wrangler completed its dry run. To repeat from the pinned examples archive, run
+
+```sh
+livetxt package /path/to/examples/hotel_receptionist/agent.py --out .livetxt/hotel
+docker build -t livetxt-sdk:hotel .livetxt/hotel
+python tests/core/hotel_image.py livetxt-sdk:hotel
+```
+
+The [hotel test](../tests/core/hotel_image.py) ran the image's default ASGI command under Docker with a read-only filesystem and external networking disabled. The unchanged worker used the SDK inference client with a loopback streaming endpoint and synthetic keys. Two HTTP turns returned the greeting, cancellation policy and follow-up. The actual tool output exactly matched the body of `cancellation.md`. The database fingerprint stayed stable. Repeating the first ID after the second response recovered the first messages and events with the newer state.
+
+The four main inference request bodies matched those of one continuous SDK session with the same agent, database seed and session tool. This includes the policy schema, messages and tool result. The harness supplies empty suggestions for the auxiliary UI model and excludes those calls from comparison. No hosted inference, live UI or booking was tested. This strengthens evidence for the existing hotel match without changing the example count.
+
+On 1.8.11 and 1.9.2, 12 packaging, dependency and SDK boundary checks passed. The transfer check also passed on both versions with the voice extra installed after the streaming fixture was shared between the two tests.
+
 ### Configured front desk
 
 Both SDKs matched three completed text turns using the unchanged front desk plus the [49-line test codec](../tests/core/frontdesk_codec.py). The default worker still refuses opaque calendar state. This configured check adds no baseline credit.
@@ -319,4 +335,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,071 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 302. Total 2,034 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,071 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 354. Total 2,086 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
