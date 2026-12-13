@@ -57,7 +57,7 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
             part = await receive()
             if part["type"] == "http.disconnect":
                 return
-            raw.extend(part["body"])
+            raw.extend(part.get("body", b""))
             if len(raw) > 2_000_000:
                 return await respond(413, {"error": "Request too large"})
             if not part.get("more_body"):

@@ -175,6 +175,27 @@ def test_asgi_configuration_and_invalid_requests(tmp_path):
 
     async def exercise():
         app = application(tmp_path / "missing.py", key, "token")
+        # An ASGI server can omit body on a final empty http.request.
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        async def receive():
+            return {"type": "http.request"}
+
+        await app(
+            {
+                "type": "http",
+                "path": "/v1/run",
+                "method": "POST",
+                "headers": [(b"authorization", b"Bearer token")],
+            },
+            receive,
+            send,
+        )
+        assert sent[0]["status"] == 400
+        assert set(json.loads(sent[1]["body"])) == {"error"}
         auth = ("Authorization", "Bearer token")
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://localhost"
