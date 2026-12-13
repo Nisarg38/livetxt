@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from .compat import open_worker, run_once
-from .state import Unsupported, check_boundary, events, snapshot
+from .state import Unsupported, events, snapshot
 
 
 async def execute(file, request, prior=None, model_factory=None):
@@ -12,7 +12,7 @@ async def execute(file, request, prior=None, model_factory=None):
     seen = {i.id for i in session.history.items} if prior else set()
     if request["input"]:
         await session.run(user_input=request["input"])
-    check_boundary(session)
+    session.check_boundary()
     for handle in session.text_handles:
         await handle
     if session.text_errors:

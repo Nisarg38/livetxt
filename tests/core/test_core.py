@@ -377,3 +377,34 @@ class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
         assert result["state"]["memory"]["userdata"] == {"count": 1}
         assert result["messages"] == ["1. count"]
     assert (tmp_path / "followup").exists() is not suspend
+
+
+def test_startup_task_stops_before_post_start_effect(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    path = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    path.write_text(
+        source.replace(
+            "class Assistant(Agent):",
+            """from livekit.agents import AgentTask
+
+class Intro(AgentTask[str]):
+    async def on_enter(self):
+        await self.session.say("Name?")
+
+class Assistant(Agent):
+    async def on_enter(self):
+        await Intro(instructions="Ask for a name")
+""",
+        ).replace(
+            "room=ctx.room)",
+            'room=ctx.room)\n    from pathlib import Path\n    Path("started").touch()',
+        )
+    )
+    with pytest.raises(TurnError, match="suspended AgentTask") as err:
+        run_turn(
+            path, dict(id="1", conversation="task", input="hi"), key=secrets.token_bytes()
+        )
+    assert err.value.status == 422
+    assert not (tmp_path / "started").exists()

@@ -4,7 +4,6 @@ import inspect
 import json
 from typing import get_type_hints
 
-from livekit import agents
 from pydantic import TypeAdapter
 
 
@@ -128,14 +127,8 @@ def convert(value, saved):
     return result
 
 
-def check_boundary(session):
-    # A suspended task holds its parent's speech handle until a later message.
-    if isinstance(session.current_agent, agents.AgentTask):
-        raise Unsupported("A suspended AgentTask needs a live session across messages")
-
-
 def snapshot(session):
-    check_boundary(session)
+    session.check_boundary()
     agent = session.current_agent
     data = data_of(session)
     if resources(data) != session.text_resources:

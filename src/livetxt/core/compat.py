@@ -15,7 +15,7 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
-from .state import Unsupported, check_boundary, data_of, name, resources, userdata
+from .state import Unsupported, data_of, name, resources, userdata
 
 
 def run_once(turn):
@@ -150,6 +150,13 @@ async def open_worker(file, request, prior=None, model_factory=None):
             agent._stt = agent._tts = agent._vad = agents.NOT_GIVEN
             return await super()._update_activity(agent, **kw)
 
+        def check_boundary(self):
+            # A nested task can switch agents while its parent speech is pending.
+            if any(s.active and not s.until.done() for s in self._run_suspensions):
+                raise Unsupported("A suspended AgentTask needs a live session across messages")
+            if isinstance(self.current_agent, agents.AgentTask):
+                raise Unsupported("A standalone AgentTask cannot resume as a text agent")
+
         async def start(self, agent, **options):
             record = options.get("record", False)
             if record is not False and record is not agents.NOT_GIVEN:
@@ -171,6 +178,7 @@ async def open_worker(file, request, prior=None, model_factory=None):
             result = await super().start(agent=agent, capture_run=True, record=False)
             if result is not None:
                 await result
+            self.check_boundary()
             if prior:
                 agent.on_enter = enter
             return result if options.get("capture_run") else None
@@ -291,7 +299,7 @@ async def open_worker(file, request, prior=None, model_factory=None):
     await entry(ctx)
     if not sessions:
         raise Unsupported("Entrypoint did not start an AgentSession")
-    check_boundary(sessions[0])
+    sessions[0].check_boundary()
     for handle in handles:
         await handle
     booting = False
