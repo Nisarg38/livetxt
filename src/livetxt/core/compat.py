@@ -16,7 +16,7 @@ from livekit import agents
 from livekit.agents import llm
 
 from .policy import voice_model
-from .state import Unsupported, data_of, name, public_scalars, resources, userdata
+from .state import Unsupported, data_of, name, resources, scalar_tag, userdata
 
 
 def run_once(turn):
@@ -30,7 +30,7 @@ async def noop(*args, **kwargs):
     pass
 
 
-async def restore(initial, data, state, ctx):
+async def restore(initial, data, state, ctx, config_key):
     saved = state["userdata"]
     if saved is not None and data is None:
         raise Unsupported("Missing userdata initializer")
@@ -53,14 +53,20 @@ async def restore(initial, data, state, ctx):
                 kwargs[key] = ctx
             elif source == "userdata":
                 kwargs[key] = data
-            else:
+            elif source == "field":
                 kwargs[key] = (
                     data[key] if isinstance(data, dict) else getattr(data, key)
                 )
+            else:
+                raise Unsupported("Unknown handoff binding")
         agent = cls(**kwargs)
     if name(agent) != state["agent"] or agent.id != current["id"]:
         raise Unsupported("Rebuilt agent identity differs from signed state")
+    if scalar_tag(agent, config_key) != current.get("config"):
+        raise Unsupported("Rebuilt agent settings differ from signed state")
     available = {tool.id: tool for tool in agent.tools}
+    if len(available) != len(agent.tools):
+        raise Unsupported("Duplicate agent tool IDs")
     if list(available) != current["tools"]:
         if not set(current["tools"]) <= available.keys():
             raise Unsupported("Cannot rebuild the active agent's tools")
@@ -113,7 +119,7 @@ class Media:
         raise Unsupported("Background audio requires a live room")
 
 
-async def open_worker(file, request, prior=None, model_factory=None):
+async def open_worker(file, request, prior, model_factory, config_key):
     # These bindings exist only inside this single-request child process.
     os.environ["LIVETXT_REQUEST_ID"] = request["id"]
     captured = []
@@ -178,8 +184,12 @@ async def open_worker(file, request, prior=None, model_factory=None):
                 raise Unsupported(
                     "Configure LiveKit inference credentials for the worker's model"
                 )
-            self.text_scalars = public_scalars(agent)
-            self.text_tools = {tool.id: tool for tool in agent.tools}
+            if id(agent) not in self.text_agents:
+                self.text_agents[id(agent)] = (
+                    agent,
+                    scalar_tag(agent, config_key),
+                    {tool.id: tool for tool in agent.tools},
+                )
             agent._stt = agent._tts = agent._vad = agents.NOT_GIVEN
             return await super()._update_activity(agent, **kw)
 
@@ -203,11 +213,12 @@ async def open_worker(file, request, prior=None, model_factory=None):
                 raise Unsupported("Expected exactly one AgentSession")
             sessions.append(self)
             self.text_entry, self.text_job = agent, ctx
+            self.text_agents, self.text_key = {}, config_key
             self.text_resources = resources(data_of(self))
             if prior:
                 try:
                     agent, self.userdata, active, history = await restore(
-                        agent, data_of(self), prior, ctx
+                        agent, data_of(self), prior, ctx, config_key
                     )
                 except (KeyError, ValueError, TypeError, ImportError) as exc:
                     raise Unsupported(

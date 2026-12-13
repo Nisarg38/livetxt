@@ -23,7 +23,7 @@ def digest(data):
     return hashlib.sha256(encode(data)).hexdigest()
 
 
-def child(worker, request, memory, *, model_factory=None):
+def child(worker, request, memory, *, config_key, model_factory=None):
     env = {
         k: v for k, v in os.environ.items() if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN")
     }
@@ -31,7 +31,7 @@ def child(worker, request, memory, *, model_factory=None):
         [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
         env=env,
         cwd=worker.parent,
-        input=encode([str(worker), request, memory, model_factory]),
+        input=encode([str(worker), request, memory, model_factory, config_key]),
         stdout=subprocess.PIPE,
         timeout=90,
     )
@@ -123,7 +123,15 @@ def run(worker, key, data, invoke=child, cache=None):
             return 200, dict(body["result"], state=previous)
 
     def perform():
-        output = invoke(worker, request, previous["memory"] if previous else None)
+        config_key = hmac.digest(
+            key, b"livetxt.agent.v1:" + identity.encode(), "sha256"
+        ).hex()
+        output = invoke(
+            worker,
+            request,
+            previous["memory"] if previous else None,
+            config_key=config_key,
+        )
         if "failure" in output:
             return (
                 (422, {"error": output.get("detail", "Unsupported operation")})

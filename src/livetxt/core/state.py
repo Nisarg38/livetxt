@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import hmac
 import inspect
 import json
 from typing import get_type_hints
@@ -155,6 +156,8 @@ def constructor_bindings(agent, data, ctx):
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
         value = vars(agent).get(key, DUMP)
+        if key == "chat_ctx" and value is DUMP and param.default is None:
+            continue  # ChatContext is restored separately.
         if param.kind == param.POSITIONAL_ONLY or value is DUMP:
             raise Unsupported(f"Handoff needs a reproducible constructor field: {key}")
         if value is ctx:
@@ -180,22 +183,31 @@ def same_value(a, b):
     )
 
 
-def public_scalars(agent):
-    return {
-        k: (type(v), v)
+def scalar_tag(agent, key):
+    # A conversation-specific MAC avoids exposing low-entropy settings in state.
+    fields = {
+        k: v
         for k, v in vars(agent).items()
         if not k.startswith("_") and type(v) in (str, bool, int, float, type(None))
     }
+    try:
+        payload = json.dumps(fields, sort_keys=True, allow_nan=False).encode()
+    except ValueError as exc:
+        raise Unsupported("Non-finite agent field") from exc
+    return hmac.digest(key, payload, "sha256").hex()
 
 
 def agent_state(session):
     agent = session.current_agent
-    if public_scalars(agent) != session.text_scalars:
+    _, tag, original = session.text_agents[id(agent)]
+    if scalar_tag(agent, session.text_key) != tag:
         raise Unsupported(
             "Agent fields changed. Keep mutable state in session userdata."
         )
     tools = [t.id for t in agent.tools]
-    if any(session.text_tools.get(t.id) is not t for t in agent.tools):
+    if len(set(tools)) != len(tools):
+        raise Unsupported("Duplicate agent tool IDs")
+    if any(original.get(t.id) is not t for t in agent.tools):
         raise Unsupported(
             "Added or replaced tools cannot be rebuilt. Declare tools in the constructor."
         )
@@ -204,7 +216,7 @@ def agent_state(session):
         if agent is session.text_entry
         else constructor_bindings(agent, data_of(session), session.text_job)
     )
-    return {"id": agent.id, "tools": tools, "bindings": bindings}
+    return {"id": agent.id, "tools": tools, "bindings": bindings, "config": tag}
 
 
 def chat_state(agent, session):

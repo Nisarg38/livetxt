@@ -335,8 +335,10 @@ def test_callable_resource_requires_rebuild():
             userdata(Data(replacement), saved)
 
 
-@pytest.mark.parametrize("suspend", [True, False])
-def test_nested_task_turn_boundary(tmp_path, suspend):
+@pytest.mark.parametrize(
+    "suspend, mutate", [(True, False), (False, False), (False, True)]
+)
+def test_nested_task_turn_boundary(tmp_path, suspend, mutate):
     from livetxt.core import TurnError, run_turn
 
     worker = tmp_path / "worker.py"
@@ -366,9 +368,20 @@ class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
             Path("followup").touch()""",
         )
     )
+    if mutate:
+        worker.write_text(
+            worker.read_text().replace(
+                "ctx.userdata.count += await Check()",
+                "self.visits = 1\n        ctx.userdata.count += await Check()",
+            )
+        )
     request = dict(id="1", conversation="task", input="count")
     key = secrets.token_bytes(32)
-    if suspend:
+    if mutate:
+        with pytest.raises(TurnError, match="Agent fields changed") as error:
+            run_turn(worker, request, key=key)
+        assert error.value.status == 422
+    elif suspend:
         with pytest.raises(TurnError, match="suspended AgentTask") as error:
             run_turn(worker, request, key=key)
         assert error.value.status == 422
@@ -503,7 +516,7 @@ def test_conflicting_entrypoint_aliases_are_refused():
     data = {"first": shared, "second": shared}
     prior = {"userdata": {"first": ["a"], "second": ["b"]}}
     with pytest.raises(Unsupported, match="does not match"):
-        asyncio.run(restore(None, data, prior, ctx=None))
+        asyncio.run(restore(None, data, prior, ctx=None, config_key=b"test"))
 
 
 @pytest.mark.parametrize("owner", ["Agent", "AgentSession"])
@@ -637,7 +650,7 @@ def test_optional_handoff_argument_and_tool_subset(tmp_path, same_class):
         WORKER.read_text()
         .replace(
             'def __init__(self):\n        super().__init__(instructions="Handle account enquiries")',
-            'def __init__(self, store="standard"):\n        self.store = store\n        super().__init__(id=store, instructions="Handle account enquiries")',
+            'def __init__(self, store="standard", *, chat_ctx=None):\n        self.store = store\n        super().__init__(id=store, instructions="Handle account enquiries")',
         )
         .replace('yield "Account for "', 'yield self.store + " for "')
     )
@@ -645,7 +658,7 @@ def test_optional_handoff_argument_and_tool_subset(tmp_path, same_class):
         source = (
             source.replace(
                 'def __init__(self):\n        super().__init__(instructions="Count items or route account questions")',
-                'def __init__(self, store="standard"):\n        self.store = store\n        super().__init__(id=store, instructions="Count items or route account questions")',
+                'def __init__(self, store="standard", *, chat_ctx=None):\n        self.store = store\n        super().__init__(id=store, instructions="Count items or route account questions")',
             )
             .replace(
                 "return Specialist()", "return Assistant(self.session.userdata.store)"
@@ -711,3 +724,38 @@ def test_unreconstructible_agent_refuses_on_original_turn(tmp_path, mutation):
         )
     assert error.value.status == 422
     assert "wrong-private-value" not in str(error.value)
+
+
+def test_scalar_drift_is_private_and_checked_before_tools(tmp_path, monkeypatch):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        WORKER.read_text()
+        .replace(
+            'super().__init__(instructions="Count items or route account questions")',
+            """import os
+        self.region = os.environ["TEST_ROUTE"]
+        super().__init__(instructions="Count items or route account questions")""",
+        )
+        .replace(
+            "context.userdata.count += amount",
+            'open("executed", "w").close()\n        context.userdata.count += amount',
+        )
+    )
+    secret = secrets.token_hex()
+    monkeypatch.setenv("TEST_ROUTE", secret)
+    key = secrets.token_bytes(32)
+    req = {"id": "1", "conversation": "a", "input": "start"}
+    state = run_turn(worker, req, key=key)["state"]
+    assert secret not in json.dumps(state)
+    other = run_turn(worker, dict(req, conversation="b"), key=key)["state"]
+    assert (
+        state["memory"]["chat_ctx"]["current"]["config"]
+        != other["memory"]["chat_ctx"]["current"]["config"]
+    )
+    monkeypatch.setenv("TEST_ROUTE", "different")
+    with pytest.raises(TurnError, match="settings differ") as exc:
+        run_turn(worker, dict(req, id="2", state=state, input="add 2"), key=key)
+    assert exc.value.status == 422
+    assert not (tmp_path / "executed").exists()
