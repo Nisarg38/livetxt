@@ -132,3 +132,20 @@ The service supplies `mutate(db, principal, payload)`. Validate `payload["name"]
 The receipt covers one logical mutation per scope and inbound ID in a shared store. A public lookup can precede a retry. The same tool and arguments recover the saved result even if transport IDs or progress tokens change. A changed mutation conflicts. The service checks the active grant even for a saved result. After a lost response, retry with the original ID and input. Rotate the action key on both ends together. The runtime replays saved results without signing old calls again. Retain the original state key and receipt database across rotation. This guarantee ends at the database transaction. Separate stores, arbitrary external writes, stdio and unconfigured servers need their own recovery policy.
 
 Run `python -m pytest -q tests/test_text_session.py tests/test_mcp_receipts.py` for local Worker and SDK coverage.
+
+## Route one raw MCP child tool to a local service
+
+For development, an application owner can replace one discovered tool on a local Python stdio server with a caller-owned HTTP transaction. Use this when the original write implementation depends on voice-only credentials. The new handler must implement the text business rules, permission checks and actual database mutation. This changes who performs the operation. Successful tests establish parity only against an SDK reference using the same handler.
+
+```sh
+livetxt dev worker.py --target python --engine sdk --simulate \
+  --stdio-flag shop.server:SHOP_LOOKUPS_ONLY \
+  --stdio-unset shop.server:SHOP_ACTION_CONFIG \
+  --stdio-action shop.server:reserve
+```
+
+Use signed text turns and set `LIVETXT_ACTION_URL` to an HTTP or HTTPS endpoint on 127.0.0.1 or ::1. Configure a separate `LIVETXT_ACTION_KEY` as in the HTTP example. Store all secrets outside the project. Use synthetic test data. This mode requires the standard Python MCP client and a literal local module declaration. The child supplies its own catalog. The application must call `list_tools()` before the selected call. Other tools still run in the child. The runtime checks the selected input against the advertised schema, then posts a JSON object containing `module`, `name` and `arguments`. The caller owns authorization. Tool metadata is excluded and progress callbacks, timeouts passed to the call and interactive extensions are unsupported.
+
+Use `transact(..., authorize_session=lookup, apply=mutate)` on the service. Check the exact module and tool, resolve the trusted tenant and customer from the binding, and validate the business request. Return a JSON MCP `CallToolResult` with `content` and any required `structuredContent`. A malformed acknowledgment can follow a successful commit. Preserve the operation ID and recover the receipt. The runtime never falls back to running a rejected action in the child.
+
+This integration does not synchronize the child's internal memory with external mutations. Use it only for operations whose subsequent behavior can be reconstructed from the returned result or the caller's state. The local service must enforce one transaction per inbound ID. An ordinary SDK child can have additional side effects outside this boundary. Raw subprocess release builds remain blocked.

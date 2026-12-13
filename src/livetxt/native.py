@@ -109,6 +109,72 @@ def local_stdio_modules(turn, proxy):
     turn.settle_children = settle_children
     turn.modules["asyncio"].create_task = schedule
 
+    sources = {}
+
+    class BoundSession(mcp.ClientSession):
+        def __init__(self, read_stream, write_stream, *args, **kwargs):
+            super().__init__(read_stream, write_stream, *args, **kwargs)
+            self._source_module = sources.get((id(read_stream), id(write_stream)))
+            self._discovered = {}
+
+        async def list_tools(self, *args, **kwargs):
+            result = await super().list_tools(*args, **kwargs)
+            for tool in result.tools:
+                self._discovered[tool.name] = tool.model_dump(by_alias=True)[
+                    "inputSchema"
+                ]
+            return result
+
+        async def call_tool(self, name, arguments=None, *args, **kwargs):
+            if not self._source_module and name == STDIO_ACTION.partition(":")[2]:
+                turn.reject(Failure("Unknown local action stream", 409))
+            if f"{self._source_module}:{name}" != STDIO_ACTION:
+                return await super().call_tool(name, arguments, *args, **kwargs)
+            if name not in self._discovered:
+                turn.reject(Failure("Local action requires tool discovery", 409))
+            if not turn.journal.request.get("_text_session") or turn.in_setup():
+                turn.reject(Failure("Local action requires a signed text turn", 403))
+            url = turn.env.LIVETXT_ACTION_URL
+            endpoint = urlsplit(url or "")
+            if endpoint.scheme not in ("http", "https") or endpoint.hostname not in (
+                "127.0.0.1",
+                "::1",
+            ):
+                turn.reject(
+                    Failure("Local MCP actions require a loopback action URL", 503)
+                )
+            if args or set(kwargs) - {"meta"}:
+                turn.reject(Failure("Local actions support plain MCP calls only", 409))
+            from jsonschema import validate
+            from referencing import Registry
+
+            if arguments is None:
+                arguments = {}
+            try:
+                validate(arguments, self._discovered[name], registry=Registry())
+            except Exception:
+                turn.reject(Failure("Invalid local action arguments or schema", 422))
+            async with http_adapter(turn).AsyncClient() as client:
+                response = await client.post(
+                    url,
+                    json={
+                        "module": self._source_module,
+                        "name": name,
+                        "arguments": arguments or {},
+                    },
+                )
+            try:
+                result = mcp.types.CallToolResult.model_validate(response.json())
+                if not result.model_dump(by_alias=True).get("isError"):
+                    validate_result = (
+                        getattr(self, "validate_tool_result", None)
+                        or self._validate_tool_result
+                    )
+                    await validate_result(name, result)
+                return result
+            except (ValueError, RuntimeError):
+                turn.reject(Failure("Invalid MCP action receipt", 502))
+
     @asynccontextmanager
     async def connect(params, *args, **kw):
         if (
@@ -131,10 +197,23 @@ def local_stdio_modules(turn, proxy):
             changes["env"] = env
         child = params.model_copy(update=changes)
         async with stdio.stdio_client(child, *args, **kw) as streams:
-            yield streams
+            key = (id(streams[0]), id(streams[1]))
+            sources[key] = name
+            try:
+                yield streams
+            finally:
+                sources.pop(key, None)
 
+    session = BoundSession if STDIO_ACTION else mcp.ClientSession
     turn.modules["mcp"] = proxy(
-        mcp, client=proxy(mcp.client, stdio=proxy(stdio, stdio_client=connect))
+        mcp,
+        ClientSession=session,
+        client=proxy(
+            mcp.client,
+            ClientSession=session,
+            session=proxy(mcp.client.session, ClientSession=session),
+            stdio=proxy(stdio, stdio_client=connect),
+        ),
     )
 
 

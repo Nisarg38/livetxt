@@ -213,3 +213,134 @@ def test_background_lookup_settles_before_cold_turn_boundary():
     first, second = [body["state"]["userdata"]["results"] for _, body in rows]
     assert first == second[:1]
     assert [text for text, _ in second] == ["COFFEE", "TEA"]
+
+
+def test_explicit_child_action_requires_signed_grant_and_recovers(
+    tmp_path, monkeypatch
+):
+    import json
+    import secrets
+    import sqlite3
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from pathlib import Path
+
+    import httpx
+
+    from livetxt.action_protocol import session_headers
+    from livetxt.receipts import ActionConflict, TextBinding, transact
+    from livetxt.testing import serve
+
+    secret, key, sid = (
+        secrets.token_hex(32),
+        secrets.token_hex(32),
+        secrets.token_hex(16),
+    )
+    db = tmp_path / "orders.sqlite"
+    requests = []
+
+    def apply(conn, owner, data):
+        assert data["module"] == "shop.server" and data["name"] == "lookup"
+        conn.execute("CREATE TABLE orders(owner,item)")
+        conn.execute(
+            "INSERT INTO orders VALUES(?,?)", (owner, data["arguments"]["item"])
+        )
+        return {
+            "content": [{"type": "text", "text": "reserved"}],
+            "isError": False,
+            "structuredContent": {"result": "reserved"},
+        }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(self.headers["idempotency-key"])
+            try:
+                result = transact(
+                    db,
+                    secret,
+                    self.headers,
+                    self.rfile.read(int(self.headers["Content-Length"])),
+                    authorize_session=lambda c, s, i: (
+                        TextBinding("customer", sid) if i == sid else None
+                    ),
+                    apply=apply,
+                )
+            except ActionConflict:
+                self.send_error(409)
+                return
+            if len(requests) == 1:
+                self.close_connection = True
+                return
+            if len(requests) == 3:
+                # Corrupt only the acknowledgment after the transaction commits.
+                result.pop("structuredContent")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+    source = WORKER.replace(
+        "await client.initialize()",
+        "await client.initialize()\n            await client.list_tools()",
+    )
+    for filename, text in (FILES | {"worker.py": source}).items():
+        file = tmp_path / filename
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(text)
+    with HTTPServer(("127.0.0.1", 0), Handler) as backend:
+        threading.Thread(target=backend.serve_forever, daemon=True).start()
+        monkeypatch.setenv(
+            "LIVETXT_ACTION_URL", f"http://127.0.0.1:{backend.server_port}/reserve"
+        )
+        monkeypatch.setenv("LIVETXT_ACTION_KEY", secret)
+        monkeypatch.setenv("LIVETXT_SESSION_KEY", key)
+        cmd = [
+            str(Path(sys.executable).parent / "livetxt"),
+            "dev",
+            "worker.py",
+            "--target",
+            "python",
+            "--engine",
+            "sdk",
+            "--simulate",
+            "--stdio-action",
+            "shop.server:lookup",
+        ]
+        try:
+            with serve(cmd, tmp_path) as url:
+
+                def post(body, status):
+                    r = httpx.post(
+                        url + "/v1/run",
+                        json=body,
+                        headers=session_headers(key, "/v1/run", sid, body),
+                        timeout=90,
+                    )
+                    assert r.status_code == status, r.text[:160]
+                    if status != 200:
+                        assert "state" not in r.json()
+                    return r.json()
+
+                order = {**TURNS[0], "conversation": "shop", "id": "one"}
+                post(order, 503)
+                post({**order, "model_frames": TURNS[1]["model_frames"]}, 409)
+                post(order, 502)
+                result = post(order, 200)
+                assert any(e.get("output") == "reserved" for e in result["events"])
+                post(
+                    {
+                        "conversation": "shop",
+                        "id": "two",
+                        "input": "status",
+                        "model_frames": ["ok"],
+                        "state": result["state"],
+                    },
+                    200,
+                )
+                assert len(requests) == 4 and len(set(requests)) == 1
+        finally:
+            backend.shutdown()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT * FROM orders").fetchall() == [
+            ("customer", "coffee")
+        ]

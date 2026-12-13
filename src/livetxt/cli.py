@@ -65,6 +65,7 @@ def build(
     assets=(),
     append_event=None,
     shared_append=None,
+    stdio_action=None,
     stdio_flags=(),
     stdio_unset=(),
 ):
@@ -133,10 +134,21 @@ def build(
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
     overrides = {}
-    if stdio_flags or stdio_unset:
+    if stdio_flags or stdio_unset or stdio_action is not None:
         if not (dev and simulate and engine == "sdk" and not fixture_source):
             raise ValueError(
                 "Local MCP flags require dev --simulate --engine sdk without fixtures"
+            )
+        if stdio_action is not None:
+            module, _, tool = stdio_action.partition(":")
+            if module not in project.local_stdio or not re.fullmatch(
+                r"[A-Za-z][a-zA-Z0-9_.-]{0,127}", tool
+            ):
+                raise ValueError("Expected local MCP module and public tool name")
+            print(
+                "Local action handler replaces the child implementation of",
+                stdio_action,
+                file=sys.stderr,
             )
         for entries, value in ((stdio_flags, "1"), (stdio_unset, None)):
             for entry in entries:
@@ -155,11 +167,12 @@ def build(
                 if key in flags:
                     raise ValueError("Duplicate local MCP flag")
                 flags[key] = value
-        print(
-            "Local simulation uses explicit MCP child environment overrides for",
-            ", ".join(overrides),
-            file=sys.stderr,
-        )
+        if overrides:
+            print(
+                "Local simulation uses explicit MCP child environment overrides for",
+                ", ".join(overrides),
+                file=sys.stderr,
+            )
     if project.local_stdio and not fixture_source:
         if not (dev and simulate and engine == "sdk"):
             raise ValueError(stdio_blocker(project))
@@ -169,6 +182,7 @@ def build(
             raise ValueError("Isolated MCP simulation cannot share an asset directory")
         runtime = (
             f"LOCAL_STDIO={sorted(project.local_stdio)!r}\n"
+            f"STDIO_ACTION={stdio_action!r}\n"
             f"STDIO_OVERRIDES={overrides!r}\n"
             f"STDIO_FILES={local_server_sources(project)!r}\n" + runtime
         )
@@ -491,8 +505,15 @@ def main():
         metavar="MODULE:NAME",
         help="Simulated SDK dev only. Remove an application variable from one local MCP child.",
     )
+    parser.add_argument(
+        "--stdio-action",
+        metavar="MODULE:TOOL",
+        help="Simulated SDK dev only. Route one discovered MCP tool to a signed loopback action handler.",
+    )
     args = parser.parse_args()
-    if (args.stdio_flag or args.stdio_unset) and args.action != "dev":
+    if (
+        args.stdio_flag or args.stdio_unset or args.stdio_action is not None
+    ) and args.action != "dev":
         parser.error("Local MCP flags require dev --simulate --engine sdk")
     if args.shared_append is not None and args.action in ("play", "test"):
         parser.error("--shared-append requires check, build, dev or deploy")
@@ -648,6 +669,7 @@ def main():
             target,
             args.engine,
             fixture=args.fixture,
+            stdio_action=args.stdio_action,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             offline_sdk=args.offline_sdk,
