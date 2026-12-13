@@ -67,15 +67,15 @@ async def restore(initial, data, state):
         raise Unsupported(
             "State predates session history support. Start a new conversation."
         )
-    active = llm.ChatContext.from_dict(context)
+    active = llm.ChatContext.from_dict({"items": context["items"]})
     rows = context["session_items"]
     distinct = iter(
         llm.ChatContext.from_dict(
-            {"items": [row for row in rows if not isinstance(row, int)]}
+            {"items": [row for row in rows if type(row) is not int]}
         ).items
     )
     history = [
-        active.items[row] if isinstance(row, int) else next(distinct) for row in rows
+        active.items[row] if type(row) is int else next(distinct) for row in rows
     ]
     instructions = state["instructions"]
     await agent.update_instructions(
@@ -156,6 +156,17 @@ async def open_worker(file, request, prior=None, model_factory=None):
             super().__init__(turn_handling={"turn_detection": None}, **kwargs)
             self.on("error", lambda e: errors.append(type(e.error).__name__))
 
+        def emit(self, event, arg):
+            if (
+                prior
+                and booting
+                and event == "conversation_item_added"
+                and arg.item.type == "agent_handoff"
+                and arg.item.old_agent_id is None
+            ):
+                return  # The SDK announces the restored agent as a new session.
+            super().emit(event, arg)
+
         async def _update_activity(self, agent, **kw):
             if (
                 self.unconfigured
@@ -209,7 +220,7 @@ async def open_worker(file, request, prior=None, model_factory=None):
                 await agent.update_chat_ctx(
                     active, exclude_invalid_function_calls=False
                 )
-                self.history.items = history
+                self.history.items[:] = history
             return result if options.get("capture_run") else None
 
         def _speech(self, method, *args, **kwargs):

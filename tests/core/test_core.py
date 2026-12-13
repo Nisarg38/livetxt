@@ -588,3 +588,41 @@ def test_session_history_after_cross_class_handoff(tmp_path):
         if n >= 2:
             assert result["messages"] == ["Previously: 5 for Alice"]
             assert all(event["type"] == "message" for event in result["events"])
+
+
+def test_restore_hides_startup_from_session_listeners(tmp_path):
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text("""
+from livekit import agents
+
+class Local(agents.Agent):
+    def __init__(self):
+        super().__init__(instructions="Use local responses")
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        yield "ok"
+
+async def entrypoint(ctx):
+    session = agents.AgentSession(llm="openai/gpt-4o-mini", userdata={"starts": 0})
+    items = session.history.items
+    @session.on("conversation_item_added")
+    def on_item(event):
+        if event.item.type == "agent_handoff":
+            session.userdata["starts"] += 1
+
+    await session.start(agent=Local())
+    session.userdata["same_list"] = items is session.history.items
+
+agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entrypoint))
+""")
+    req = dict(id="first", conversation="test", input="one")
+    key = secrets.token_bytes(32)
+    first = run_turn(worker, req, key=key)["state"]
+    second = run_turn(worker, dict(req, id="next", state=first), key=key)["state"]
+    assert first["memory"]["userdata"] == {"starts": 1, "same_list": True}
+    assert second["memory"]["userdata"] == first["memory"]["userdata"]
+    for state in (first, second):
+        items = state["memory"]["chat_ctx"]["items"]
+        assert sum(i.get("role") == "system" for i in items) == 1
