@@ -143,6 +143,70 @@ def convert(value, saved):
     return result
 
 
+def constructor_bindings(agent, data, ctx):
+    """Record references, never copies of arbitrary constructor arguments."""
+    if "." in type(agent).__qualname__:
+        raise Unsupported("Handoff needs a top-level Agent class")
+    values = data if isinstance(data, dict) else {}
+    if dataclasses.is_dataclass(data):
+        values = {f.name: getattr(data, f.name) for f in dataclasses.fields(data)}
+    sources = {}
+    for key, param in inspect.signature(type(agent)).parameters.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        value = vars(agent).get(key, DUMP)
+        if param.kind == param.POSITIONAL_ONLY or value is DUMP:
+            raise Unsupported(f"Handoff needs a reproducible constructor field: {key}")
+        if value is ctx:
+            sources[key] = "job"
+        elif data is not None and value is data and key == "userdata":
+            sources[key] = "userdata"
+        elif (
+            key in values
+            and not inspect.isroutine(value)
+            and same_value(value, values[key])
+        ):
+            sources[key] = "field"
+        elif not same_value(value, param.default):
+            raise Unsupported(
+                f"Handoff argument {key} must match typed userdata or its default"
+            )
+    return sources
+
+
+def same_value(a, b):
+    return a is b or (
+        type(a) in (str, bool, int, float) and type(a) is type(b) and a == b
+    )
+
+
+def public_scalars(agent):
+    return {
+        k: (type(v), v)
+        for k, v in vars(agent).items()
+        if not k.startswith("_") and type(v) in (str, bool, int, float, type(None))
+    }
+
+
+def agent_state(session):
+    agent = session.current_agent
+    if public_scalars(agent) != session.text_scalars:
+        raise Unsupported(
+            "Agent fields changed. Keep mutable state in session userdata."
+        )
+    tools = [t.id for t in agent.tools]
+    if any(session.text_tools.get(t.id) is not t for t in agent.tools):
+        raise Unsupported(
+            "Added or replaced tools cannot be rebuilt. Declare tools in the constructor."
+        )
+    bindings = (
+        None
+        if agent is session.text_entry
+        else constructor_bindings(agent, data_of(session), session.text_job)
+    )
+    return {"id": agent.id, "tools": tools, "bindings": bindings}
+
+
 def chat_state(agent, session):
     # The active agent may see only a subset of the conversation. Share an
     # item only when its complete serialized value matches, never by ID alone.
@@ -152,7 +216,7 @@ def chat_state(agent, session):
     for item in session.history.to_dict(exclude_timestamp=False)["items"]:
         i = indexes.get(item["id"])
         history.append(i if i is not None and active["items"][i] == item else item)
-    return dict(active, session_items=history)
+    return dict(active, session_items=history, current=agent_state(session))
 
 
 def snapshot(session):

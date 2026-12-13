@@ -16,7 +16,7 @@ from livekit import agents
 from livekit.agents import llm
 
 from .policy import voice_model
-from .state import Unsupported, data_of, name, resources, userdata
+from .state import Unsupported, data_of, name, public_scalars, resources, userdata
 
 
 def run_once(turn):
@@ -30,7 +30,7 @@ async def noop(*args, **kwargs):
     pass
 
 
-async def restore(initial, data, state):
+async def restore(initial, data, state, ctx):
     saved = state["userdata"]
     if saved is not None and data is None:
         raise Unsupported("Missing userdata initializer")
@@ -38,31 +38,33 @@ async def restore(initial, data, state):
     if userdata(data) != saved:
         raise Unsupported("Rebuilt userdata does not match the signed state")
     agent = initial
-    if name(agent) != state["agent"]:
+    context = state["chat_ctx"]
+    if "current" not in context:
+        raise Unsupported("State predates agent bindings. Start a new conversation.")
+    current = context["current"]
+    if current["bindings"] is not None:
         module, symbol = state["agent"].split(":")
         cls = vars(importlib.import_module(module)).get(symbol)
         if not inspect.isclass(cls) or not issubclass(cls, agents.Agent):
             raise Unsupported("Handoff needs an importable Agent class")
-        values = saved if isinstance(saved, dict) else {}
         kwargs = {}
-        for param in inspect.signature(cls).parameters.values():
-            if param.name == "userdata":
-                kwargs[param.name] = data
-            elif param.default is param.empty and param.kind in (
-                param.KEYWORD_ONLY,
-                param.POSITIONAL_OR_KEYWORD,
-            ):
-                if param.name not in values:
-                    raise Unsupported(
-                        f"Cannot restore agent argument {param.name} from userdata"
-                    )
-                kwargs[param.name] = (
-                    data[param.name]
-                    if isinstance(data, dict)
-                    else getattr(data, param.name)
+        for key, source in current["bindings"].items():
+            if source == "job":
+                kwargs[key] = ctx
+            elif source == "userdata":
+                kwargs[key] = data
+            else:
+                kwargs[key] = (
+                    data[key] if isinstance(data, dict) else getattr(data, key)
                 )
         agent = cls(**kwargs)
-    context = state["chat_ctx"]
+    if name(agent) != state["agent"] or agent.id != current["id"]:
+        raise Unsupported("Rebuilt agent identity differs from signed state")
+    available = {tool.id: tool for tool in agent.tools}
+    if list(available) != current["tools"]:
+        if not set(current["tools"]) <= available.keys():
+            raise Unsupported("Cannot rebuild the active agent's tools")
+        await agent.update_tools([available[key] for key in current["tools"]])
     if "session_items" not in context:
         raise Unsupported(
             "State predates session history support. Start a new conversation."
@@ -176,6 +178,8 @@ async def open_worker(file, request, prior=None, model_factory=None):
                 raise Unsupported(
                     "Configure LiveKit inference credentials for the worker's model"
                 )
+            self.text_scalars = public_scalars(agent)
+            self.text_tools = {tool.id: tool for tool in agent.tools}
             agent._stt = agent._tts = agent._vad = agents.NOT_GIVEN
             return await super()._update_activity(agent, **kw)
 
@@ -198,11 +202,12 @@ async def open_worker(file, request, prior=None, model_factory=None):
             if sessions:
                 raise Unsupported("Expected exactly one AgentSession")
             sessions.append(self)
+            self.text_entry, self.text_job = agent, ctx
             self.text_resources = resources(data_of(self))
             if prior:
                 try:
                     agent, self.userdata, active, history = await restore(
-                        agent, data_of(self), prior
+                        agent, data_of(self), prior, ctx
                     )
                 except (KeyError, ValueError, TypeError, ImportError) as exc:
                     raise Unsupported(

@@ -503,7 +503,7 @@ def test_conflicting_entrypoint_aliases_are_refused():
     data = {"first": shared, "second": shared}
     prior = {"userdata": {"first": ["a"], "second": ["b"]}}
     with pytest.raises(Unsupported, match="does not match"):
-        asyncio.run(restore(None, data, prior))
+        asyncio.run(restore(None, data, prior, ctx=None))
 
 
 @pytest.mark.parametrize("owner", ["Agent", "AgentSession"])
@@ -626,3 +626,88 @@ agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entrypoint))
     for state in (first, second):
         items = state["memory"]["chat_ctx"]["items"]
         assert sum(i.get("role") == "system" for i in items) == 1
+
+
+@pytest.mark.parametrize("same_class", [False, True])
+def test_optional_handoff_argument_and_tool_subset(tmp_path, same_class):
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (
+        WORKER.read_text()
+        .replace(
+            'def __init__(self):\n        super().__init__(instructions="Handle account enquiries")',
+            'def __init__(self, store="standard"):\n        self.store = store\n        super().__init__(id=store, instructions="Handle account enquiries")',
+        )
+        .replace('yield "Account for "', 'yield self.store + " for "')
+    )
+    if same_class:
+        source = (
+            source.replace(
+                'def __init__(self):\n        super().__init__(instructions="Count items or route account questions")',
+                'def __init__(self, store="standard"):\n        self.store = store\n        super().__init__(id=store, instructions="Count items or route account questions")',
+            )
+            .replace(
+                "return Specialist()", "return Assistant(self.session.userdata.store)"
+            )
+            .replace(
+                "text = last.text_content",
+                """text = last.text_content
+        if text == "reduce":
+            await self.update_tools([t for t in self.tools if t.id == "add"])
+        if text != "account":
+            yield self.store + ":" + ",".join(t.id for t in tools)
+            return""",
+            )
+        )
+    else:
+        source = source.replace(
+            "return Specialist()", "return Specialist(self.session.userdata.store)"
+        )
+    worker.write_text(source)
+    key = secrets.token_bytes(32)
+    state = None
+    for i, text in enumerate(("account", "reduce", "check")):
+        request = {
+            "conversation": "Alice",
+            "input": text,
+            "id": str(i),
+            "metadata": {"store": "vip"},
+            "state": state,
+        }
+        result = run_turn(worker, request, key=key)
+        state = result["state"]
+    assert result["messages"] == (["vip:add"] if same_class else ["vip for Alice"])
+
+
+@pytest.mark.parametrize("mutation", ["collision", "counter", "replacement"])
+def test_unreconstructible_agent_refuses_on_original_turn(tmp_path, mutation):
+    from livetxt.core import TurnError, run_turn
+
+    source = WORKER.read_text()
+    if mutation == "collision":
+        source = source.replace(
+            'def __init__(self):\n        super().__init__(instructions="Handle account enquiries")',
+            'def __init__(self, store):\n        self.store = store\n        super().__init__(instructions="Handle account enquiries")',
+        ).replace("return Specialist()", 'return Specialist("wrong-private-value")')
+        text, reason = "account", "Handoff argument store"
+    else:
+        action = {
+            "counter": "self.visits = 1",
+            "replacement": "await self.update_tools(Assistant().tools)",
+        }[mutation]
+        source = source.replace(
+            "text = last.text_content", action + "\n        text = last.text_content"
+        )
+        text = "hello"
+        reason = "Agent fields changed" if mutation == "counter" else "replaced tools"
+    worker = tmp_path / "worker.py"
+    worker.write_text(source)
+    with pytest.raises(TurnError, match=reason) as error:
+        run_turn(
+            worker,
+            {"conversation": "A", "id": "one", "input": text},
+            key=secrets.token_bytes(32),
+        )
+    assert error.value.status == 422
+    assert "wrong-private-value" not in str(error.value)

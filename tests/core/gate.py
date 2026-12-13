@@ -296,6 +296,8 @@ async def reference(file, seq, model):
         instructions = session.current_agent.instructions
         row = dict(
             agent=type(session.current_agent).__qualname__,
+            agent_id=session.current_agent.id,
+            active_tools=[tool.id for tool in session.current_agent.tools],
             instructions=instructions
             if isinstance(instructions, str)
             else vars(instructions),
@@ -368,6 +370,8 @@ def extract(result):
     ]
     return dict(
         agent=mem["agent"].split(":")[-1],
+        agent_id=ctx["current"]["id"],
+        active_tools=ctx["current"]["tools"],
         history=history(ctx),
         session_history=history({"items": cumulative}),
         instructions=mem["instructions"],
