@@ -196,7 +196,11 @@ def local_stdio_modules(turn, proxy):
                     env[key] = value
             changes["env"] = env
         child = params.model_copy(update=changes)
-        async with stdio.stdio_client(child, *args, **kw) as streams:
+        if name in STDIO_READS:
+            transport = read_transport(turn, child, name, *args, **kw)
+        else:
+            transport = stdio.stdio_client(child, *args, **kw)
+        async with transport as streams:
             key = (id(streams[0]), id(streams[1]))
             sources[key] = name
             try:
@@ -319,6 +323,8 @@ def native_main():
     except Exception as exc:
         body, status = error(getattr(turn, "fault", None) or exc)
         payload = encode(dict(body, status=status))
+    if getattr(turn, "read_children", None):
+        reap_read_children(turn.read_children)
     with os.fdopen(channel, "w") as dest:
         dest.write(payload)
     os._exit(0)
@@ -378,7 +384,15 @@ def sdk_modules(turn):
     local_stdio = "LOCAL_STDIO" in globals()
     if local_stdio:
         turn.stdio_commands = {
-            name: (sys.executable, "-I", "-B", "-c", STDIO_BOOT, name, *sys.path)
+            name: (
+                sys.executable,
+                "-I",
+                "-B",
+                "-c",
+                read_boot(STDIO_BOOT) if name in STDIO_READS else STDIO_BOOT,
+                name,
+                *sys.path,
+            )
             for name in LOCAL_STDIO
         }
 

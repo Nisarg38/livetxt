@@ -67,6 +67,7 @@ def build(
     shared_append=None,
     session_sqlite=None,
     stdio_action=None,
+    stdio_reads=(),
     stdio_flags=(),
     stdio_unset=(),
 ):
@@ -136,11 +137,24 @@ def build(
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
     overrides = {}
-    if stdio_flags or stdio_unset or stdio_action is not None:
+    reads = {}
+    if stdio_flags or stdio_unset or stdio_reads or stdio_action is not None:
         if not (dev and simulate and engine == "sdk" and not fixture_source):
             raise ValueError(
                 "Local MCP flags require dev --simulate --engine sdk without fixtures"
             )
+        for binding in stdio_reads:
+            module, _, route = binding.partition(":")
+            key, _, suffix = route.partition("/")
+            if (
+                module not in project.local_stdio
+                or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", key)
+                or key.startswith("LIVETXT_")
+                or not re.fullmatch(r"[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)*", suffix)
+                or any(x in (".", "..") for x in suffix.split("/"))
+            ):
+                raise ValueError("Expected --stdio-read MODULE:ORIGIN_ENV/exact/path")
+            reads.setdefault(module, []).append((key, "/" + suffix))
         if stdio_action is not None:
             module, _, tool = stdio_action.partition(":")
             if module not in project.local_stdio or not re.fullmatch(
@@ -182,7 +196,12 @@ def build(
             raise ValueError("--offline-sdk forbids starting a local MCP subprocess")
         if assets:
             raise ValueError("Isolated MCP simulation cannot share an asset directory")
+        if reads:
+            runtime = (
+                Path(__file__).with_name("stdio_reads.py").read_text() + "\n" + runtime
+            )
         runtime = (
+            f"STDIO_READS={reads!r}\n"
             f"LOCAL_STDIO={sorted(project.local_stdio)!r}\n"
             f"STDIO_ACTION={stdio_action!r}\n"
             f"STDIO_OVERRIDES={overrides!r}\n"
@@ -523,6 +542,13 @@ def main():
         help="Simulated SDK dev only. Remove an application variable from one local MCP child.",
     )
     parser.add_argument(
+        "--stdio-read",
+        action="append",
+        default=[],
+        metavar="MODULE:ORIGIN_ENV/PATH",
+        help="SDK simulation only. Journal one exact loopback HTTPX GET route for a local MCP child.",
+    )
+    parser.add_argument(
         "--stdio-action",
         metavar="MODULE:TOOL",
         help="Simulated SDK dev only. Route one discovered MCP tool to a signed loopback action handler.",
@@ -536,7 +562,10 @@ def main():
     if args.session_sqlite is not None and args.action in ("play", "test"):
         parser.error("--session-sqlite requires check, build, dev or deploy")
     if (
-        args.stdio_flag or args.stdio_unset or args.stdio_action is not None
+        args.stdio_flag
+        or args.stdio_unset
+        or args.stdio_read
+        or args.stdio_action is not None
     ) and args.action != "dev":
         parser.error("Local MCP flags require dev --simulate --engine sdk")
     if args.shared_append is not None and args.action in ("play", "test"):
@@ -699,6 +728,7 @@ def main():
             fixture=args.fixture,
             session_sqlite=args.session_sqlite,
             stdio_action=args.stdio_action,
+            stdio_reads=args.stdio_read,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             offline_sdk=args.offline_sdk,

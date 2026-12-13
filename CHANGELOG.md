@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replay local GET fixtures, UUIDs and clock readings for raw MCP children during SDK simulation with `--stdio-read`.
+
 - Add an opt-in SDK SQLite database for private conversation memory, signed transfer from closed sessions, and replay checks at each turn.
 - Preserve dates and UUIDs in structured userdata and replay random choices from JSON-compatible sequences. Report unused scripted model responses and fail mismatched CLI test scenarios.
 - Match LiveKit's strict OpenAI tool schemas for required scalar inputs and preserve field order when sending model requests.
