@@ -398,6 +398,7 @@ def sdk_modules(turn):
         return await event.wait()
 
     turn.wait_for_close = wait_for_close
+    turn.env.LIVETXT_SETUP_URL = os.environ.get("LIVETXT_SETUP_URL")
     turn.env.LIVETXT_ACTION_URL = os.environ.get("LIVETXT_ACTION_URL")
     turn.env.LIVETXT_MCP_RECEIPT_URL = os.environ.get("LIVETXT_MCP_RECEIPT_URL")
     turn.env.LIVETXT_MCP_PROGRESS = os.environ.get("LIVETXT_MCP_PROGRESS")

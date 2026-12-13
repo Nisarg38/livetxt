@@ -50,7 +50,11 @@ def install_requests(turn):
             ).prepare()
             if method == "POST" and (
                 not isinstance(json, dict)
-                or prepared.url != turn.env.LIVETXT_ACTION_URL
+                or prepared.url
+                not in (
+                    turn.env.LIVETXT_ACTION_URL,
+                    getattr(turn.env, "LIVETXT_SETUP_URL", None),
+                )
             ):
                 turn.reject(
                     Failure(

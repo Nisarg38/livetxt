@@ -1575,7 +1575,8 @@ def http_adapter(turn, *, mcp=False):
                 ]
             )
 
-            action = url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
+            setup_action = url == getattr(turn.env, "LIVETXT_SETUP_URL", None)
+            action = setup_action or url == getattr(turn.env, "LIVETXT_ACTION_URL", None)
 
             def reject_action(message, status):
                 turn.reject(Failure(message, status))
@@ -1595,13 +1596,37 @@ def http_adapter(turn, *, mcp=False):
                     reject_action(
                         "Actions require HTTPS or loopback and no redirects", 422
                     )
-                if setup or method != "POST" or not isinstance(json, dict):
+                if setup_action:
+                    if url in (
+                        getattr(turn.env, "LIVETXT_ACTION_URL", None),
+                        getattr(turn.env, "LIVETXT_MCP_RECEIPT_URL", None),
+                    ):
+                        reject_action("Use a distinct session setup endpoint", 503)
+                    if not tape.request.get("_text_session"):
+                        reject_action("Setup requires a signed text session", 403)
+                    if (
+                        not setup
+                        or hasattr(turn, "session")
+                        or getattr(turn, "initialized_backend", False)
+                    ):
+                        reject_action(
+                            "Only one setup POST before session start is allowed", 409
+                        )
+                    # An ordinary POST cannot become a signed initializer on replay.
+                    key = digest(["setup.v1", key])
+                    turn.initialized_backend = True
+                if (
+                    setup != setup_action
+                    or method != "POST"
+                    or not isinstance(json, dict)
+                ):
                     reject_action("Actions require a JSON POST during a turn", 422)
                 try:
                     auth = action_headers(
                         getattr(turn.env, "LIVETXT_ACTION_KEY", None),
                         tape.request,
                         body.encode(),
+                        setup_endpoint=url if setup_action else None,
                     )
                 except ValueError:
                     reject_action("Configure a dedicated action signing key", 503)

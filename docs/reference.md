@@ -345,7 +345,7 @@ In SDK bundles the compiler replaces detected os.open, write_text, write_bytes, 
 
 An SDK bundle importing `requests` supports sequential `requests.get(url, params=..., headers=..., timeout=...)` calls and `requests.post(url, json=...)` to the exact [signed action endpoint](actions.md). This includes calls made via `await asyncio.to_thread(requests.get, ...)`. The SDK extra installs Requests. Automatic Cloudflare selection uses the SDK container.
 
-The adapter uses the same setup and turn journal as HTTPX. It returns buffered Requests responses with status, headers, content, JSON decoding and `raise_for_status()`. Keep responses under 100,000 bytes and use a positive numeric timeout. GET endpoints must be side-effect free. Protect stored state as private data. Only the signed service may handle a JSON object POST. It must deduplicate the operation even after the connection drops.
+The adapter uses the same setup and turn journal as HTTPX. It returns buffered Requests responses with status, headers, content, JSON decoding and `raise_for_status()`. Keep responses under 100,000 bytes and use a positive numeric timeout. GET endpoints must be side-effect free. Protect stored state as private data. For a JSON object POST before session start, use the [signed setup endpoint](actions.md#opening-a-backend-record-before-session-start). It must deduplicate the operation even after the connection drops.
 
 Session clients, file uploads, arbitrary writes, redirects and overlapping calls are unsupported. An attempted redirect fails the turn unless `allow_redirects=False` requests the raw response. In a Requests-enabled bundle, overlapping journaled HTTP calls fail with 409. Synchronous calls block their calling thread. The adapter does not replace networking inside third-party packages.
 
@@ -353,7 +353,7 @@ SDK builds also flag direct `.sip.create_sip_participant(...)` and `.sip.transfe
 
 ### Buffered aiohttp clients
 
-The SDK supports sequential `aiohttp.ClientSession` lookups with GET and JSON POST to the configured signed action endpoint. Use `async with session.get(...)` or `await session.get(...)`. Responses expose status, headers, buffered text, bytes, JSON and HTTP error handling. JSON decoding checks the response content type by default. The adapter accepts numeric timeouts or a total-only `ClientTimeout`. It rejects non-action POSTs, redirects followed automatically, overlapping requests and unsupported transport options. Streaming downloads, cookie persistence, uploads and websocket sessions require other bindings. Installed library internals continue to use their own networking.
+The SDK supports sequential `aiohttp.ClientSession` lookups with GET and JSON POST to the configured signed action endpoint or [pre-session setup endpoint](actions.md#opening-a-backend-record-before-session-start). Use `async with session.get(...)` or `await session.get(...)`. Responses expose status, headers, buffered text, bytes, JSON and HTTP error handling. JSON decoding checks the response content type by default. The adapter accepts numeric timeouts or a total-only `ClientTimeout`. It rejects non-action POSTs, redirects followed automatically, overlapping requests and unsupported transport options. Streaming downloads, cookie persistence, uploads and websocket sessions require other bindings. Installed library internals continue to use their own networking.
 
 ### Dormant I/O paths in mixed projects
 

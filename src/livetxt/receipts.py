@@ -9,7 +9,12 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .action_protocol import _action_signature, _mcp_body, conversation_scope
+from .action_protocol import (
+    _action_signature,
+    _mcp_body,
+    _setup_body,
+    conversation_scope,
+)
 
 __all__ = [
     "ActionConflict",
@@ -19,6 +24,7 @@ __all__ = [
     "query_mcp",
     "transact",
     "transact_mcp",
+    "transact_setup",
 ]
 
 
@@ -76,6 +82,28 @@ def transact(
     )
 
 
+def transact_setup(database, secret, headers, body, *, endpoint, authorize, apply):
+    """Authorize and commit one initializer per scope and signed text session.
+
+    Supply the canonical configured endpoint, never a URL derived from client
+    headers. The callbacks follow transact_mcp, with the original JSON payload.
+    """
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("Declare a setup endpoint")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize,
+        apply,
+        False,
+        True,
+        None,
+        setup_endpoint=endpoint,
+    )
+
+
 def transact_mcp(database, secret, headers, body, *, authorize, apply, intent_key=None):
     """Commit a signed MCP tools/call at the server's business boundary.
 
@@ -122,6 +150,7 @@ def _transaction(
     intent_key,
     *,
     read_tool=None,
+    setup_endpoint=None,
 ):
     h = {}
     if hasattr(headers, "multi_items"):
@@ -160,6 +189,8 @@ def _transaction(
     if require_session and not session:
         raise ActionDenied()
     signed = _mcp_body(body) if mcp else body
+    if setup_endpoint is not None:
+        signed = _setup_body(setup_endpoint, body)
     if not hmac.compare_digest(
         signature, _action_signature(secret, scope, operation, request, signed, session)
     ):

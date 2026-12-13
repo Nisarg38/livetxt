@@ -248,3 +248,24 @@ result = query_mcp(
 ```
 
 The signature covers the exact MCP call including the tool name. The server chooses the fixed name and callback. Keep read and write names disjoint. The helper checks the grant on each live request and opens the existing SQLite database read-only. The callback must have no external effects. It can run again after a crash. Historical replay returns recorded results, so the caller must also enforce current access before serving stored state or duplicate responses.
+
+## Opening a backend record before session start
+
+Some entrypoints create a ticket before calling `session.start()`. For this case configure a dedicated `LIVETXT_SETUP_URL` on the runtime. The URL must exactly match the application's HTTPS destination, including the path and query. Use an explicit loopback IP for local HTTP tests. Keep this URL separate from tool and MCP endpoints. Use signed text sessions and the same dedicated action secret configuration described above. The caller must allocate a fresh random session ID per conversation and retain it across retries.
+
+The original application can make one JSON object POST to that URL during setup using asynchronous HTTPX, or Requests or aiohttp on the SDK engine. The destination service must implement the following transaction using the raw body and original header pairs.
+
+```python
+from livetxt.receipts import transact_setup
+
+ticket = transact_setup(
+    database, action_key, headers, raw_body,
+    endpoint=configured_setup_url,
+    authorize=resolve_active_session,
+    apply=create_ticket,
+)
+```
+
+Supply the configured URL from trusted service configuration. The signature covers this URL. The authorization callback receives the transaction, conversation scope and session ID. It must return an active `TextBinding` or deny access. The apply callback receives the transaction, principal and JSON object. It must commit no independent effects. Return the resulting JSON object as HTTP 200. Map denial to 403 and conflict to 409.
+
+Initialization has its own receipt per scope and session, separate from the normal tool write for that message. If a response is lost, retry with the original signed input and prior state. The same body recovers the stored result. A changed body, user input or metadata conflicts. Keep timestamps and random IDs out of the submitted body unless they remain stable across retries. Cold turns replay the stored response without consulting the service. Enforce revocation at ingress on **every** turn. A committed initialization survives later model or tool failures. It does not make the whole turn atomic.

@@ -213,14 +213,14 @@ class Project:
             return
         if self.engine == "sdk" and name == "aiohttp":
             if not self.aiohttp_client:
-                msg = f"{where}: SDK journals buffered aiohttp GET. JSON POST requires LIVETXT_ACTION_URL. Other operations and redirects reject the turn."
+                msg = f"{where}: SDK journals buffered aiohttp GET. JSON POST requires LIVETXT_ACTION_URL or a signed pre-session LIVETXT_SETUP_URL. Other operations and redirects reject the turn."
                 self.runtime_guards.append(msg)
                 self.warnings.append(msg)
             self.aiohttp_client = True
             return
         if self.engine == "sdk" and name in ("requests", "requests.exceptions"):
             if not self.requests_client:
-                msg = f"{where}: SDK journals Requests GET. JSON POST requires LIVETXT_ACTION_URL. Other operations and redirects reject the turn."
+                msg = f"{where}: SDK journals Requests GET. JSON POST requires LIVETXT_ACTION_URL or a signed pre-session LIVETXT_SETUP_URL. Other operations and redirects reject the turn."
                 self.runtime_guards.append(msg)
                 self.warnings.append(msg)
             self.requests_client = True

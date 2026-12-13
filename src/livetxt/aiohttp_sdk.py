@@ -144,7 +144,12 @@ def install_aiohttp(turn):
             if params:
                 target = target.extend_query(params)
             if method == "POST" and (
-                not isinstance(json, dict) or str(target) != turn.env.LIVETXT_ACTION_URL
+                not isinstance(json, dict)
+                or str(target)
+                not in (
+                    turn.env.LIVETXT_ACTION_URL,
+                    getattr(turn.env, "LIVETXT_SETUP_URL", None),
+                )
             ):
                 turn.reject(
                     Failure(

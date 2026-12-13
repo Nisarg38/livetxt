@@ -33,7 +33,12 @@ def _action_signature(secret, scope, operation, request, body, session=None):
     return hmac.new(secret.encode(), parts.encode(), "sha256").hexdigest()
 
 
-def action_headers(secret, request, body):
+def _setup_body(endpoint, body):
+    # Bind the configured URL, including its path, to the session initializer.
+    return b"livetxt.setup.v1\x00" + hashlib.sha256(endpoint.encode()).digest() + body
+
+
+def action_headers(secret, request, body, *, setup_endpoint=None):
     scope = conversation_scope(
         request["channel"], request["conversation"], request["from"], request["to"]
     )
@@ -42,6 +47,11 @@ def action_headers(secret, request, body):
     operation = _action_hash("livetxt.write.v1", scope, request["id"])
     fingerprint = _action_hash(request["input"], request.get("metadata", {}))
     session = request.get("_text_session")
+    if setup_endpoint is not None:
+        if not session:
+            raise ValueError("Session initialization requires a bound session")
+        operation = _action_hash("livetxt.initialize.v1", scope, session)
+        body = _setup_body(setup_endpoint, body)
     return {
         **({"x-livetxt-session-id": session} if session is not None else {}),
         "idempotency-key": operation,
