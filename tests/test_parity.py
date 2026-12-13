@@ -1253,7 +1253,11 @@ def f():
 """)
     project = Project(entry, "python", "sdk")
     assert any("datetime.datetime.now" in w for w in project.warnings)
-    for name in ("os.remove", "random.choice", "time.time"):
+    assert any("time.time" in w for w in project.warnings)
+    assert any(
+        "time.time" in w for w in Project(entry, "python", "portable").replay_risks
+    )
+    for name in ("os.remove", "random.choice"):
         assert any(name in risk for risk in project.replay_risks)
 
 
@@ -1262,10 +1266,14 @@ def test_sdk_clock_and_uuid_replay():
 from livekit.agents import Agent, AgentSession, AgentServer, cli, function_tool
 from datetime import datetime, timezone
 from uuid import uuid4
+from time import time as now
+import time
 server = AgentServer()
-stamp = (str(uuid4()), datetime.utcnow().isoformat(), datetime.now(timezone.utc).isoformat())
+initial_tick = time.monotonic()
+stamp = (str(initial_tick), str(now()), str(uuid4()), datetime.utcnow().isoformat(), datetime.now(timezone.utc).isoformat())
 @function_tool
 async def identity() -> str:
+    assert time.monotonic() >= initial_tick
     return "|".join(stamp)
 @server.rtc_session()
 async def start(ctx):
@@ -1282,4 +1290,31 @@ if __name__ == "__main__":
     assert [code for code, _ in result] == [200, 200], result
     first, second = [_tool_outputs(body)[0] for _, body in result]
     assert first == second
-    assert first.count("|") == 2
+    assert first.count("|") == 4
+
+
+def test_sdk_clock_limit_cannot_be_swallowed_by_tool():
+    source = """
+import time
+from livekit.agents import Agent, AgentSession, AgentServer, cli, function_tool
+server = AgentServer()
+
+@function_tool
+async def poll() -> str:
+    try:
+        for _ in range(1025):
+            time.time()
+    except Exception:
+        pass
+    return "completed"
+
+@server.rtc_session()
+async def start(ctx):
+    await AgentSession(llm="openai/gpt-4o-mini").start(
+        agent=Agent(instructions="Test", tools=[poll]))
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    turn = {"input": "go", "model_frames": [{"name": "poll", "args": {}}, "ok"]}
+    [(status, body)] = run_agent(source, engine="sdk", turns=[turn])
+    assert status == 413 and "state" not in body, body

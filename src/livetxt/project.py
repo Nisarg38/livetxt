@@ -745,6 +745,8 @@ class Project:
                     ):
                         self.include(literal.value, where)
                 if self.engine == "sdk" and resolved in (
+                    "time.time",
+                    "time.monotonic",
                     "uuid.uuid4",
                     "datetime.datetime.utcnow",
                 ):

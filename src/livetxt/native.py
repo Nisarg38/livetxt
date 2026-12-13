@@ -615,12 +615,48 @@ def sdk_modules(turn):
     # Only imports made by bundled application modules use this clock.
     # The SDK, network timeouts and event loop must keep real time.
     import datetime
+    import time
     import uuid
 
     def sample(kind, generate, *args):
-        return turn.journal.record(
-            kind, list(args), None if turn.journal.replaying else generate()
-        )
+        try:
+            return turn.journal.record(
+                kind, list(args), None if turn.journal.replaying else generate()
+            )
+        except Failure as exc:
+            turn.reject(exc)
+
+    last_tick = None
+    offset = None
+    reads = 0
+
+    def clock_read(monotonic):
+        nonlocal reads, last_tick, offset
+        if not turn.journal.replaying:
+            reads += 1
+            if reads > 1024:
+                turn.reject(Failure("Too many application clock reads", 413))
+        if not monotonic:
+            return sample("time.time", time.time)
+
+        def live_tick():
+            nonlocal offset
+            raw, wall = time.monotonic(), time.time()
+            if offset is None:
+                # Monotonic epochs can differ across hosts. Bridge the idle
+                # interval once, then use only the local monotonic clock.
+                offset = 0.0
+                if last_tick is not None:
+                    previous, at = last_tick
+                    offset = previous + max(0.0, wall - at) - raw
+            return [raw + offset, wall]
+
+        last_tick = sample("time.monotonic", live_tick)
+        return last_tick[0]
+
+    turn.modules["time"] = proxy(
+        time, time=lambda: clock_read(False), monotonic=lambda: clock_read(True)
+    )
 
     class Clock(datetime.datetime):
         @classmethod

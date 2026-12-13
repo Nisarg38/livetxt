@@ -1232,8 +1232,11 @@ if __name__ == "__main__":
     p = Project(app_fn, target="python", engine="sdk")
     assert all(
         any(tag in warning for warning in p.replay_risks)
-        for tag in ("urllib.request", "uuid.uuid1", "time.monotonic", "os.urandom")
+        for tag in ("urllib.request", "uuid.uuid1", "os.urandom")
     )
+    assert any("time.monotonic" in w for w in p.warnings)
+    portable = Project(app_fn, target="python", engine="portable")
+    assert any("time.monotonic" in w for w in portable.replay_risks)
 
 
 def test_streamed_speech():
