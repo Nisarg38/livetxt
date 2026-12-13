@@ -333,3 +333,9 @@ SDK builds also flag direct `.sip.create_sip_participant(...)` and `.sip.transfe
 ### Buffered aiohttp clients
 
 The SDK supports sequential `aiohttp.ClientSession` lookups with GET and JSON POST to the configured signed action endpoint. Use `async with session.get(...)` or `await session.get(...)`. Responses expose status, headers, buffered text, bytes, JSON and HTTP error handling. JSON decoding checks the response content type by default. The adapter accepts numeric timeouts or a total-only `ClientTimeout`. It rejects non-action POSTs, redirects followed automatically, overlapping requests and unsupported transport options. Streaming downloads, cookie persistence, uploads and websocket sessions require other bindings. Installed library internals continue to use their own networking.
+
+### Dormant I/O paths in mixed projects
+
+Use `livetxt deploy worker.py --guard-io --plan` to inspect the SDK container route. Test locally with `livetxt dev worker.py --guard-io --simulate`. This option can accompany `--guard-realtime`. Use it only if the application's selected text path avoids AWS. A plain `import boto3` in bundled application source can load, but accessing a client or resource rejects the turn with HTTP 409, even inside an exception handler. No AWS client is created. An initializer that constructs an SQS client even when its queue is disabled will still fail. This option does not cover third-party imports or provide a sandbox.
+
+Read-only built-in `open()` calls in bundled source are restricted to files supplied with `--asset`. Undeclared reads reject the turn with HTTP 409. Writes remain blocked. Additional container dependencies require one self-contained requirements manifest. Flatten local `-r` and `-c` includes with the project's dependency tooling before building.

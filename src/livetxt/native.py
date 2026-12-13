@@ -1117,6 +1117,16 @@ def sdk_modules(turn):
 
     if local_stdio or mapped_stdio or http_clients:
         track_mcp_tasks(turn)
+    if globals().get("GUARD_IO"):
+
+        def deny_aws(name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            turn.reject(Failure("AWS access is unavailable under --guard-io", 409))
+
+        aws = ModuleType("boto3")
+        aws.__getattr__ = deny_aws
+        turn.modules["boto3"] = aws
     if "install_requests" in globals():
         install_requests(turn)
     if "install_aiohttp" in globals():

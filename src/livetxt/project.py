@@ -68,6 +68,7 @@ class Project:
         append_event=None,
         text_model=None,
         guard_realtime=False,
+        guard_io=False,
         sdk_assets=False,
         session_sqlite=None,
     ):
@@ -75,6 +76,9 @@ class Project:
             raise ValueError(
                 "--guard-realtime requires SDK execution without --text-model"
             )
+        if guard_io and (engine != "sdk" or target not in ("cloudflare", "python")):
+            raise ValueError("--guard-io requires a Python or Cloudflare SDK build")
+        self.guard_io = guard_io
         self.guard_realtime = guard_realtime
         if text_model is not None and (
             not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+", text_model)
@@ -189,6 +193,11 @@ class Project:
             self.sources.setdefault(name, "")
             self.packages[name] = name
             self.files[name] = name.replace(".", "/") + "/__init__.py"
+            return
+        if self.guard_io and name == "boto3":
+            msg = f"{where}: boto3 access rejects this turn with HTTP 409. No AWS client is created."
+            self.runtime_guards.append(msg)
+            self.warnings.append(msg)
             return
         if optional and name not in ("urllib.request", "http.client"):
             return
@@ -1002,7 +1011,7 @@ class Project:
                         f"{where}: append to {self.append_event} emits a file_append event for the caller"
                     )
                     continue
-                if self.sdk_assets and resolved == call == "open":
+                if (self.sdk_assets or self.guard_io) and resolved == call == "open":
                     mode = (
                         node.args[1]
                         if len(node.args) > 1
@@ -1017,9 +1026,11 @@ class Project:
                         and all(k.arg not in (None, "opener") for k in node.keywords)
                         and len(node.args) < 8
                     ):
-                        self.warnings.append(
-                            f"{where}: open restricted to bundled SDK assets"
-                        )
+                        msg = f"{where}: open restricted to bundled SDK assets"
+                        if self.guard_io:
+                            msg += ". Undeclared files reject the turn with HTTP 409."
+                            self.runtime_guards.append(msg)
+                        self.warnings.append(msg)
                         continue
                 if self.engine == "sdk" and resolved == "asyncio.gather":
                     msg = f"{where}: asyncio.gather supports existing tasks and cleanup only. Other calls reject the turn with HTTP 409"

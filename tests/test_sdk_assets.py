@@ -170,3 +170,104 @@ def test_sdk_reader_only_allows_declared_inputs(tmp_path, monkeypatch):
     worker.write_text('open("prompt.yaml", "w")')
     with pytest.raises(ValueError, match="unrecorded operation open"):
         build(worker, "write", target="python", engine="sdk", assets=[asset])
+
+
+def test_guard_io_dormant_and_sticky(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "agent.py"
+    worker.write_text("""
+import boto3
+from livekit.agents import Agent,AgentSession,AgentServer,cli,function_tool
+server=AgentServer()
+@function_tool
+async def run_branch(branch: str) -> str:
+    try:
+        if branch == "aws":
+            boto3.client("sqs")
+        elif branch != "skip":
+            with open(branch, "r") as handle:
+                return handle.read()
+    except Exception:
+        return "caught"
+    return "idle"
+@server.rtc_session()
+async def main(ctx):
+    await AgentSession(llm="openai/gpt-4o-mini").start(agent=Agent(instructions="test",tools=[run_branch]))
+if __name__=="__main__":
+    cli.run_app(server)
+""")
+    with pytest.raises(ValueError, match="boto3"):
+        build(worker, "test", target="python", engine="sdk")
+    with pytest.raises(ValueError, match="guard-io"):
+        build(worker, "test", guard_io=True)
+    asset = tmp_path / "safe.txt"
+    asset.write_text("included")
+    with serve(
+        [
+            Path(sys.executable).parent / "livetxt",
+            "dev",
+            worker,
+            "--simulate",
+            "--guard-io",
+            "--asset",
+            asset,
+        ],
+        tmp_path,
+    ) as url:
+        for branch, expected in (
+            ("skip", "idle"),
+            ("safe.txt", "included"),
+            ("aws", None),
+            ("missing.txt", None),
+        ):
+            response = httpx.post(
+                url + "/v1/run",
+                json={
+                    "id": "1",
+                    "conversation": branch,
+                    "input": "run",
+                    "model_frames": [
+                        {"name": "run_branch", "args": {"branch": branch}},
+                        "done",
+                    ],
+                },
+                timeout=90,
+            )
+            if expected:
+                assert response.status_code == 200, response.text[:260]
+                assert expected in response.text
+            else:
+                assert response.status_code == 409 and "state" not in response.json(), (
+                    response.text[:260]
+                )
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "-c constraints.lock",
+        "--constraint=local",
+        "-r deps.txt",
+        "--requirement included",
+    ],
+)
+def test_plan_refuses_unbundled_local_manifest(tmp_path, monkeypatch, capsys, option):
+    worker = tmp_path / "worker.py"
+    worker.write_text("pass")
+    requirements = tmp_path / "deps.txt"
+    requirements.write_text("# packages\n" + option + "\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "livetxt",
+            "deploy",
+            str(worker),
+            "--plan",
+            "--requirements",
+            str(requirements),
+        ],
+    )
+    with pytest.raises(SystemExit):
+        main()
+    assert "line 2 references another file" in capsys.readouterr().err

@@ -84,6 +84,7 @@ def build(
     offline_sdk=False,
     text_model=None,
     guard_realtime=False,
+    guard_io=False,
     assets=(),
     append_event=None,
     shared_append=None,
@@ -102,6 +103,7 @@ def build(
         append_event=append_event,
         text_model=text_model,
         guard_realtime=guard_realtime,
+        guard_io=guard_io,
         sdk_assets=bool(assets),
         session_sqlite=session_sqlite,
     )
@@ -335,12 +337,14 @@ def build(
         if engine == "sdk":
             runtime += "\n" + Path(__file__).with_name("native.py").read_text()
         runtime += "\nif __name__ == '__main__': serve()\n"
-    if assets:
+    if guard_io:
+        runtime = "GUARD_IO=True\n" + runtime
+    if assets or guard_io:
         if engine != "sdk" or target not in ("python", "cloudflare") or fixture_source:
             raise ValueError(
                 "Assets require Python or Cloudflare SDK builds without fixtures"
             )
-        runtime = f"SDK_ASSETS={read_assets(project, assets)!r}\n" + runtime
+        runtime = f"SDK_ASSETS={read_assets(project, assets or [])!r}\n" + runtime
     revision = hashlib.sha256(
         (
             runtime
@@ -431,6 +435,7 @@ def select_cloudflare(args):
         bind_append(portable, args.shared_append)
     if problems := append_blockers(portable, args.shared_append):
         raise ValueError("\n".join(problems))
+    guard_io = getattr(args, "guard_io", False)
     guarded = getattr(args, "guard_realtime", False)
     incompatible = portable.media_requirements or (
         not guarded and portable.errors and portable.errors[0] in portable.realtime
@@ -458,6 +463,7 @@ def select_cloudflare(args):
     if (
         mapping is None
         and not guarded
+        and not guard_io
         and not portable.errors
         and not portable.legacy_sse
         and not args.requirements
@@ -477,6 +483,7 @@ def select_cloudflare(args):
         sdk_assets=bool(args.asset),
         session_sqlite=getattr(args, "session_sqlite", None),
         guard_realtime=guarded,
+        guard_io=guard_io,
     )
     if args.plan:
         for warning in sdk.runtime_guards:
@@ -501,6 +508,8 @@ def select_cloudflare(args):
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
         reason = "explicit requirements"
+    elif guard_io:
+        reason = "SDK runtime guards for dormant I/O"
     elif guarded:
         reason = "SDK guard for dormant realtime helpers"
     elif args.append_event:
@@ -570,6 +579,11 @@ def main():
     )
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
+    parser.add_argument(
+        "--guard-io",
+        action="store_true",
+        help="SDK only. Refuse boto3 access and undeclared open() reads when activated.",
+    )
     parser.add_argument(
         "--guard-realtime",
         action="store_true",
@@ -695,6 +709,10 @@ def main():
         parser.error("--shared-append requires check, build, dev or deploy")
     if args.text_model and (args.action == "play" or args.fixture):
         parser.error("--text-model is unavailable with play or fixtures")
+    if args.guard_io and (args.action in ("test", "play") or args.fixture):
+        parser.error(
+            "--guard-io requires check, build, dev or deploy without a fixture"
+        )
     if args.guard_realtime and (
         args.action in ("test", "play") or args.fixture or args.text_model
     ):
@@ -717,7 +735,7 @@ def main():
             )
         args.target = args.target or "python"
         args.engine = args.engine or "sdk"
-    if args.guard_realtime:
+    if args.guard_realtime or args.guard_io:
         args.target = args.target or "python"
         args.engine = args.engine or "sdk"
     args.target = args.target or "workers"
@@ -791,6 +809,20 @@ def main():
         for key in args.env
     ):
         parser.error("--env expects an application variable name, never a value")
+    if args.requirements:
+        if not args.requirements.is_file():
+            parser.error("Missing --requirements file")
+        for number, line in enumerate(args.requirements.read_text().splitlines(), 1):
+            include = re.match(
+                r"^\s*(?:-[rc]|--(?:requirement|constraint)(?:=|\s))\s*(.+)", line
+            )
+            if include and not include[1].strip("'\"").startswith(
+                ("https://", "http://")
+            ):
+                parser.error(
+                    f"--requirements line {number} references another file. "
+                    "Only one manifest is packaged. Supply a self-contained requirements file."
+                )
     if args.requirements and target not in ("docker", "cloudflare", "aws-image"):
         parser.error("--requirements requires a container target")
     if target == "workers" and args.engine == "sdk":
@@ -829,6 +861,7 @@ def main():
                 append_event=args.append_event,
                 session_sqlite=args.session_sqlite,
                 guard_realtime=args.guard_realtime,
+                guard_io=args.guard_io,
                 sdk_assets=bool(args.asset),
                 text_model=args.text_model,
             )
@@ -870,6 +903,7 @@ def main():
             fixture=args.fixture,
             session_sqlite=args.session_sqlite,
             guard_realtime=args.guard_realtime,
+            guard_io=args.guard_io,
             stdio_action=args.stdio_action,
             stdio_reads=args.stdio_read,
             stdio_service=args.stdio_service,

@@ -78,6 +78,8 @@ def local_edge(root, args, name, wrangler):
         "--name",
         name,
     ]
+    if getattr(args, "guard_io", False):
+        command.append("--guard-io")
     if args.guard_realtime:
         command.append("--guard-realtime")
     if args.mcp_http:
