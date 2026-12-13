@@ -26,6 +26,7 @@ from .state import (
     scalar_tag,
     startup_guard,
     userdata,
+    userdata_tag,
 )
 
 
@@ -49,6 +50,13 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
         raise Unsupported("Rebuilt userdata does not match the signed state")
     agent = initial
     context = state["chat_ctx"]
+    if (
+        "userdata_tag" in context
+        and userdata_tag(data, config_key) != context["userdata_tag"]
+    ):
+        raise Unsupported(
+            "Userdata types or shared references changed. Use typed fields or a userdata codec."
+        )
     if "current" not in context:
         raise Unsupported("State predates agent bindings. Start a new conversation.")
     current = context["current"]

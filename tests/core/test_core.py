@@ -1065,3 +1065,86 @@ def test_warm_transfer_constructor_is_sticky(tmp_path):
             key=secrets.token_bytes(32),
         )
     assert err.value.status == 422
+
+
+def test_nested_dataclass_reference_across_cold_turns(tmp_path):
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "class Counter:\n    count: int = 0",
+            """class Item:
+    count: int = 0
+
+
+@dataclass
+class Counter:
+    items: list[Item]
+    observed: int = 0""",
+        )
+        .replace(
+            "userdata=Counter())",
+            """userdata=Counter([Item()]))
+    original = session.userdata.items[0]
+
+    @session.on("function_tools_executed")
+    def observed(event):
+        session.userdata.observed = original.count""",
+        )
+        .replace("ctx.userdata.count", "ctx.userdata.items[0].count")
+    )
+    worker.write_text(source)
+    key = secrets.token_bytes(32)
+    state = None
+    for turn in (1, 2):
+        req = dict(id=str(turn), conversation="shop", input="increment", state=state)
+        state = run_turn(worker, req, key=key)["state"]
+        assert state["memory"]["userdata"] == {
+            "items": [{"count": turn}],
+            "observed": turn,
+        }
+
+
+def test_userdata_type_and_reference_drift(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("userdata=Counter())", "userdata={})")
+        .replace(
+            "ctx.userdata.count += 1\n        return ctx.userdata.count",
+            """ctx.userdata["line"] = Counter()
+        return 1""",
+        )
+    )
+    key = secrets.token_bytes(32)
+    req = dict(id="a", conversation="test", input="add")
+    first = run_turn(worker, req, key=key)
+    with pytest.raises(TurnError, match="Userdata types") as err:
+        run_turn(worker, dict(req, id="b", state=first["state"]), key=key)
+    assert err.value.status == 422
+
+
+def test_opaque_container_reuses_known_record_and_detects_detachment():
+    from dataclasses import dataclass
+    from livetxt.core.state import userdata, userdata_tag
+
+    @dataclass
+    class Item:
+        count: int
+
+    key = b"s" * 32
+    item = Item(0)
+    data = {"a": [item], "b": item}
+    signed = userdata_tag(data, key)
+    restored = userdata(data, {"b": {"count": 3}, "a": [{"count": 3}]})
+    assert item.count == 3
+    assert restored["b"] is restored["a"][0] is item
+    assert userdata_tag(restored, key) == signed
+    restored["b"] = Item(3)
+    assert userdata_tag(restored, key) != signed

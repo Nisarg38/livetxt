@@ -124,6 +124,16 @@ def contains_resource(value):
 
 def rebind(initial, restored):
     """Keep references captured by the entrypoint and its event handlers."""
+    if initial is restored:
+        return initial
+    if dataclasses.is_dataclass(initial) and type(restored) is dict:
+        # An untyped container can still have a trusted entrypoint initializer.
+        return userdata(initial, restored)
+    if type(initial) is type(restored) and dataclasses.is_dataclass(initial):
+        for field in dataclasses.fields(initial):
+            value = rebind(getattr(initial, field.name), getattr(restored, field.name))
+            object.__setattr__(initial, field.name, value)
+        return initial
     if type(initial) is type(restored) is dict:
         values = {k: rebind(initial.get(k), v) for k, v in restored.items()}
         initial.clear()
@@ -136,6 +146,35 @@ def rebind(initial, restored):
         ]
         return initial
     return restored
+
+
+def userdata_tag(data, key):
+    """Verify runtime types and shared references without importing types from state."""
+    seen = {}
+
+    def shape(value):
+        if inspect.isroutine(value):
+            return ("routine", getattr(value, "__module__", None), value.__qualname__)
+        record = dataclasses.is_dataclass(value)
+        if not record and type(value) not in (list, dict, tuple):
+            return name(value)
+        if id(value) in seen:
+            return ("ref", seen[id(value)])
+        seen[id(value)] = len(seen)
+        if record:
+            children = [
+                (f.name, shape(getattr(value, f.name)))
+                for f in dataclasses.fields(value)
+            ]
+        elif type(value) is dict:
+            # JSON object order can change in transit.
+            children = [(name(k), shape(value[k])) for k in sorted(value, key=str)]
+        else:
+            children = [shape(item) for item in value]
+        return name(value), children
+
+    encoded = json.dumps(shape(data)).encode()
+    return hmac.digest(key, b"userdata:" + encoded, "sha256").hex()
 
 
 def convert(value, saved):
@@ -266,6 +305,8 @@ def chat_state(agent, session):
     for item in session.history.to_dict(exclude_timestamp=False)["items"]:
         i = indexes.get(item["id"])
         history.append(i if i is not None and active["items"][i] == item else item)
+    if session.text_userdata is userdata:
+        active["userdata_tag"] = userdata_tag(data_of(session), session.text_key)
     return dict(
         active,
         session_items=history,
