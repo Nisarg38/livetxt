@@ -139,6 +139,8 @@ A comparison exits 0 when all selected examples match, 1 when only known refusal
 
 ## Fresh-install and request checks
 
+At `6388153`, 17 focused checks passed on each SDK covering retries, the schema, CLI concurrency, tool request IDs, packaging and loopback provider streams. The ASGI test combines 1,200,000 characters of metadata with 900,000 characters of persistent userdata. A new host receives each request. Before the fix even the identical retry returned 413. The test now requires the exact signed response on retry, 409 for changed input, a counter of two on the next turn, and 413 for oversized payloads. The v1 schema and signature encoding are unchanged.
+
 At `301aea9`, a cold-turn regression checks that the same SDK tool sees `z,10,2,a` on both turns after a caller sorts the keys. It exercises both default dataclass state and a custom codec, then checks that tampering with the positions returns 409. A separate Node round trip checks nested agent data and numeric keys. On SDK 1.8.11, a signed counter created at `32a8426` resumed at `301aea9` and advanced from 3 to 6 to 9 across processes.
 
 At `4669d93`, all 72 tests under `tests/core` passed on each SDK with both supplemental files supplied and no skips. The new collection test shows that an agent-owned list inside a public dictionary fails on mutation, while sharing that list with session userdata preserves two consecutive updates. Tests also cover detached aliases and changed dictionary order.
@@ -232,6 +234,8 @@ node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local --native
 
 The first check substitutes the platform container handle and sends HTTP to the SDK inside a network-disabled Docker container. It forces a failed health probe and drops a completed POST response. The Worker returns 503 without sending the POST twice. Retrying with the same ID recovers the original result from that server's short-lived cache.
 
+At `6388153` the first check also sent an input with 1,999,000 characters of metadata. After a container restart the body with signed state exceeded 2,000,000 bytes. The retry returned the same result, changed input returned 409 and a new ID advanced the count from five to ten. Oversized input alone returned 413. Wrangler completed a dry run. The additional large-body case has only run through the first check.
+
 The second check uses Miniflare's native Docker connection through `/var/run/docker.sock` and the generated Durable Object binding. It requires the local SDK image and the pinned public proxy image in Docker.
 
 ```sh
@@ -272,4 +276,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,017 lines, SDK compatibility 519, ASGI 97, CLI and Cloudflare packaging 294. Total 1,927 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,026 lines, SDK compatibility 519, ASGI 118, CLI and Cloudflare packaging 294. Total 1,957 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
