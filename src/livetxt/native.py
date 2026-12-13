@@ -381,12 +381,18 @@ def sdk_modules(turn):
     turn.fault = None
 
     async def wait_for_close(session, event):
+        room_wait = session is turn.ctx.room
         if (
-            session is not getattr(turn, "session", None)
+            not room_wait
+            and session is not getattr(turn, "session", None)
             or not isinstance(event, asyncio.Event)
             or event.is_set()
         ):
             return await event.wait()
+        if room_wait:
+            if not hasattr(turn, "session"):
+                turn.reject(Failure("Room disconnect wait before session start", 409))
+            turn.disconnect_latch = event
         if not turn.close_ready.done():
             turn.close_ready.set_result(None)
         return await event.wait()
@@ -857,6 +863,8 @@ def sdk_modules(turn):
             raise Failure("No registered SDK job")
         turn.server = NS(
             entrypoint_fnc=entry,
+            job_executor_type=getattr(server, "job_executor_type", None)
+            or getattr(server, "_job_executor_type", None),
             prewarm_fnc=getattr(server, "prewarm_fnc", None)
             or getattr(server, "setup_fnc", None),
         )
@@ -934,7 +942,19 @@ def sdk_modules(turn):
     # application imports the client that can perform room or SIP operations.
     from livekit import api
 
+    class InactiveClient:
+        # No retained arguments, credentials, transport or service handles.
+        __slots__ = ()
+
+        async def aclose(self):
+            pass
+
+        def __getattr__(self, name):
+            turn.reject(Failure("LiveKit server API unavailable in text mode", 409))
+
     def deny_client(*args, **kwargs):
+        if globals().get("GUARD_IO") and turn.booting and not hasattr(turn, "session"):
+            return InactiveClient()
         turn.reject(Failure("LiveKit server API unavailable in text mode", 409))
 
     def gather(*items, return_exceptions=False):
@@ -1177,7 +1197,7 @@ async def sdk_finish(turn):
     await session.flush_text()
     while True:
         req = turn.journal.request
-        if req["input"]:
+        if req["input"] and not hasattr(turn, "shutdown_reason"):
             from livekit.agents import StopResponse, llm
 
             active = session.current_agent
@@ -1208,6 +1228,11 @@ async def sdk_finish(turn):
             if waiting:
                 raise Failure("Task still pending", 409)
             await session.finish_text()
+            await turn.disconnect_room()
+            if hasattr(turn, "disconnect_latch") and not turn.disconnect_latch.is_set():
+                turn.reject(
+                    Failure("Room disconnect callback did not release the job", 409)
+                )
         items = session.history.items
         calls = {item.call_id: item for item in items if item.type == "function_call"}
         pending = session._ephemeral
@@ -1248,7 +1273,11 @@ async def sdk_finish(turn):
         # Finish the worker's own cleanup before shutdown callbacks and state commit.
         await turn.entry_task
         for cb in turn.callbacks:
-            await resolve(cb("end") if inspect.signature(cb).parameters else cb())
+            await resolve(
+                cb(getattr(turn, "shutdown_reason", "end"))
+                if inspect.signature(cb).parameters
+                else cb()
+            )
         userdata = public_data(getattr(session, "_userdata", None))
         turn.event("closed")
     return dict(

@@ -1405,7 +1405,23 @@ class UsageCollector:
 
 
 async def unsupported_room_delete(turn, *args, **kwargs):
-    turn.fail(Failure("Voice room deletion unavailable", 409))
+    # A resumed SDK entrypoint can attempt cleanup in its finally block
+    # after the caller has already ended the virtual room. Still raise,
+    # but let that entrypoint handle the already-disconnected condition.
+    if (
+        ENGINE == "sdk"
+        and turn.caller_ending
+        and getattr(turn, "virtual_room_disconnected", False)
+        and getattr(turn, "disconnect_latch", None) is not None
+        and turn.disconnect_latch.is_set()
+        and getattr(turn, "entry_task", None) is asyncio.current_task()
+        and len(args) == 1
+        and not kwargs
+        and getattr(args[0], "room", None) == turn.ctx.room.name
+    ):
+        turn.event("room_cleanup_skipped", virtual=True, deleted=False)
+        raise Failure("Virtual room already disconnected. No room was deleted.", 409)
+    turn.reject(Failure("Voice room deletion unavailable", 409))
 
 
 def http_adapter(turn, *, mcp=False):
@@ -2445,6 +2461,7 @@ class Turn:
             previous,
             identity,
         )
+        self.caller_ending = data.get("end") is True
         self.restore_setup = previous is not None
         self.setup = (previous or {}).get("setup", [])
         self.setup_index = 0
@@ -2742,6 +2759,21 @@ class Turn:
         workflow = (
             load_workflows(AgentTask, llm) if "WORKFLOW_PROGRAMS" in globals() else NS()
         )
+        class JobExecutorType(Enum):
+            PROCESS = "process"
+            THREAD = "thread"
+
+        class JobProcess:
+            def __init__(self, *, executor_type, user_arguments, http_proxy):
+                self.executor_type = executor_type
+                self.user_arguments = user_arguments
+                self.http_proxy = http_proxy
+                self.userdata = {}
+                self.pid = None
+                if TARGET != "workers":
+                    import os as process_os
+                    self.pid = process_os.getpid()
+
         agents = NS(
             AgentTask=AgentTask,
             AudioConfig=Options,
@@ -2757,7 +2789,8 @@ class Turn:
             WorkerOptions=Options,
             RunContext=RunContext,
             JobContext=Options,
-            JobProcess=Options,
+            JobProcess=JobProcess,
+            JobExecutorType=JobExecutorType,
             ChatContext=History,
             FunctionTool=FunctionTool,
             ChatMessage=Message,
@@ -2778,7 +2811,12 @@ class Turn:
                 Agent=Agent,
                 AgentTask=AgentTask,
             ),
-            job=NS(get_job_context=lambda required=True: turn.ctx),
+            job=NS(
+                get_job_context=lambda required=True: turn.ctx,
+                JobProcess=JobProcess,
+                JobExecutorType=JobExecutorType,
+                JobContext=Options,
+            ),
             ModelSettings=Options,
             ToolError=ToolError,
             StopResponse=StopResponse,
@@ -2927,6 +2965,7 @@ class Turn:
                 api=NS(DeleteRoomRequest=Options),
                 plugins=plugins,
                 rtc=NS(
+                    DisconnectReason=NS(UNKNOWN_REASON=0),
                     RpcInvocationData=Options,
                     Room=Options,
                     Participant=Options,
@@ -3282,9 +3321,26 @@ class Turn:
             for name in self.previous["snapshot"]["modules"]:
                 execute(name)
 
+    async def disconnect_room(self):
+        # End of the virtual room does not imply a particular carrier outcome.
+        self.virtual_room_disconnected = True
+        callbacks = getattr(self.ctx.room, "_handlers", {}).get("disconnected", ())
+        for fn in tuple(callbacks):
+            params = inspect.signature(fn).parameters.values()
+            accepts_arg = any(
+                p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+                for p in params
+            )
+            unknown = self.modules["livekit"].rtc.DisconnectReason.UNKNOWN_REASON
+            await resolve(fn(unknown) if accepts_arg else fn())
+
     async def consume(self):
         journal = self.journal
-        if journal.consumed or not journal.request["input"]:
+        if (
+            journal.consumed
+            or not journal.request["input"]
+            or hasattr(self, "shutdown_reason")
+        ):
             return False
         journal.consumed = True
         await self.session.reply(journal.request["input"], incoming=True)
@@ -3348,6 +3404,7 @@ class Turn:
                 {"sip.phoneNumber": d["from"], "sip.trunkPhoneNumber": d["to"]}
             )
         participant = Options(
+            sid="txtp_" + digest([self.identity, "participant"])[:24],
             identity=d["from"],
             name=d["from"],
             kind=3 if attrs else 0,
@@ -3385,6 +3442,20 @@ class Turn:
                 raise Failure("Unknown participant")
             return participant
 
+        def shutdown(reason="user requested"):
+            if not hasattr(self, "session"):
+                self.reject(Failure("Job shut down before starting a text session", 409))
+            if not hasattr(self, "shutdown_reason"):
+                self.shutdown_reason = reason
+                self.session.shutdown(drain=False)
+
+        agents = self.modules["livekit"].agents
+        executor = getattr(self.server, "job_executor_type", None)
+        process = agents.JobProcess(
+            executor_type=executor or agents.JobExecutorType.PROCESS,
+            user_arguments=None,
+            http_proxy=None,
+        )
         self.ctx = Options(
             room=room,
             connect=connect,
@@ -3397,7 +3468,8 @@ class Turn:
                 room=room,
             ),
             log_context_fields={},
-            proc=Options(userdata={}),
+            proc=process,
+            shutdown=shutdown,
             api=NS(
                 sip=NS(
                     create_sip_participant=self.deny_sip,
@@ -3417,6 +3489,8 @@ class Turn:
         if ENGINE == "sdk":
             return await sdk_entry(self)
         await self.server.entrypoint_fnc(self.ctx)
+        if getattr(self, "fault", None):
+            raise self.fault
         if self.restore_setup and self.setup_index != len(self.setup):
             raise Failure("Setup HTTP history incomplete", 409)
         self.booting = False
@@ -3435,8 +3509,13 @@ class Turn:
         if self.journal.request.get("end"):
             if hasattr(s.current_agent, "on_exit"):
                 await s.current_agent.on_exit()
+            await self.disconnect_room()
             for cb in self.callbacks:
-                await resolve(cb("end") if inspect.signature(cb).parameters else cb())
+                await resolve(
+                    cb(getattr(self, "shutdown_reason", "end"))
+                    if inspect.signature(cb).parameters
+                    else cb()
+                )
             await s.drain()
             self.event("closed")
         try:

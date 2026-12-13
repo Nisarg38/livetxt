@@ -591,7 +591,7 @@ def main():
     parser.add_argument(
         "--guard-io",
         action="store_true",
-        help="SDK only. Refuse boto3 access and undeclared open() reads when activated.",
+        help="SDK only. Guard dormant AWS and LiveKit API clients and reject undeclared file reads.",
     )
     parser.add_argument(
         "--guard-realtime",

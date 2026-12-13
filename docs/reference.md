@@ -30,6 +30,12 @@ The SDK adapter waits for unawaited greeting and moderation speech before sendin
 
 An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx`, a list of tool names in `tools` and a first-generation `tool_choice`. An empty list offers no tools. The portable runtime honors `ToolFlag.IGNORE_ON_ENTER` for greeting generation. It accepts `ToolFlag.CANCELLABLE` but cannot interrupt an already executing synchronous tool. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
 
+### Job setup and shutdown
+
+Prewarm receives a request-local `JobProcess`. Its `userdata` is rebuilt on cold turns. The executor type reflects worker configuration. On Workers, `pid` is `None`. The sender has a stable virtual `participant.sid` starting with `txtp_` within the same conversation identity. Use this for text correlation only. It carries no authentication or telephony authority.
+
+Calling `ctx.shutdown(reason=...)` before session startup refuses the turn with HTTP 409. After startup it closes the session, suppresses further inference and passes the first reason to shutdown callbacks. Resubmit the returned signed state on retries to avoid repeating cleanup.
+
 ### Entrypoints that wait for session closure
 
 The SDK adapter recognizes the following pattern in a coroutine, including inside an async context manager.
@@ -41,6 +47,21 @@ await session.start(agent=agent, room=ctx.room)
 await session.generate_reply()
 await closed.wait()
 ```
+
+A second supported pattern uses a synchronous room callback and a local event.
+
+```python
+disconnected = asyncio.Event()
+
+@ctx.room.on("disconnected")
+def on_disconnect(*args):
+    disconnected.set()
+
+await session.start(agent=agent, room=ctx.room)
+await disconnected.wait()
+```
+
+On explicit `end: true` the SDK adapter emits a virtual disconnect with `DisconnectReason.UNKNOWN_REASON`, resumes the waiting entrypoint and runs shutdown callbacks. A resumed entrypoint that attempts to delete the same virtual room receives an exception and a `room_cleanup_skipped` event with `deleted=false`. Its cleanup code may handle this exception. Unhandled deletion errors, deletion of another room and deletion during a conversation refuse the turn. LiveTxt never contacts a room service.
 
 The builder rewrites the recognized wait in the generated SDK bundle. The original file stays unchanged. The entrypoint can hold its resources open while the SDK processes a text turn. On `end: true`, the session closes, entrypoint cleanup completes, then shutdown callbacks run. Other requests discard the interpreter and reconstruct from the caller's signed state on the next turn. A fresh interpreter cannot preserve external resources between messages. Unrelated events, arbitrary background loops, alternate listener shapes and waits for a real participant are outside this contract. Portable preflight directs the recognized pattern to the SDK. Replay and live-media checks still apply.
 
@@ -336,7 +357,7 @@ The SDK supports sequential `aiohttp.ClientSession` lookups with GET and JSON PO
 
 ### Dormant I/O paths in mixed projects
 
-Use `livetxt deploy worker.py --guard-io --plan` to inspect the SDK container route. Test locally with `livetxt dev worker.py --guard-io --simulate`. This option can accompany `--guard-realtime`. Use it only if the application's selected text path avoids AWS. A plain `import boto3` in bundled application source can load, but accessing a client or resource rejects the turn with HTTP 409, even inside an exception handler. No AWS client is created. An initializer that constructs an SQS client even when its queue is disabled will still fail. This option does not cover third-party imports or provide a sandbox.
+Use `livetxt deploy worker.py --guard-io --plan` to inspect the SDK container route. Test locally with `livetxt dev worker.py --guard-io --simulate`. This option can accompany `--guard-realtime`. Use it only if the application's selected text path avoids AWS. A plain `import boto3` in bundled application source can load, but accessing a client or resource rejects the turn with HTTP 409, even inside an exception handler. No AWS client is created. An initializer that constructs an SQS client even when its queue is disabled will still fail. During setup before session start, this option also allows construction and closure of an inactive `api.LiveKitAPI` handle. Accessing a service on that handle refuses the entire turn with HTTP 409 even when the application catches the error. This option does not cover third-party imports or provide a sandbox.
 
 Read-only built-in `open()` calls in bundled source are restricted to files supplied with `--asset`. Undeclared reads reject the turn with HTTP 409. Writes remain blocked. Additional container dependencies require one self-contained requirements manifest. Flatten local `-r` and `-c` includes with the project's dependency tooling before building.
 

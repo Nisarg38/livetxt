@@ -1204,7 +1204,10 @@ class Project:
                     "livekit.api.LiveKitAPI",
                     "livekit.api.livekit_api.LiveKitAPI",
                 ):
-                    msg = f"{where}: {call} will reject the turn with HTTP 409 in text mode"
+                    if self.guard_io:
+                        msg = f"{where}: {call} is inactive before session.start. Server operations reject the turn with HTTP 409"
+                    else:
+                        msg = f"{where}: {call} will reject the turn with HTTP 409 in text mode"
                     self.runtime_guards.append(msg)
                     self.warnings.append(msg)
                 elif call.split(".")[-1] in {
@@ -1295,6 +1298,46 @@ class CloseWaits(ast.NodeVisitor):
         self.scope = outer
 
     def visit_FunctionDef(self, node):
+        # A synchronous decorated room listener may set the latch after
+        # logging. Do not infer closure from a conditional or nested set().
+        if self.scope is not None and isinstance(node, ast.FunctionDef):
+            events, listeners = self.scope
+            for decorator in node.decorator_list:
+                if (
+                    not isinstance(decorator, ast.Call)
+                    or not isinstance(decorator.func, ast.Attribute)
+                    or decorator.func.attr != "on"
+                    or not isinstance(decorator.func.value, ast.Attribute)
+                    or decorator.func.value.attr != "room"
+                    or not isinstance(decorator.func.value.value, ast.Name)
+                    or len(decorator.args) != 1
+                    or not isinstance(decorator.args[0], ast.Constant)
+                    or decorator.args[0].value != "disconnected"
+                ):
+                    continue
+                shadowed = {
+                    a.arg
+                    for a in (
+                        *node.args.posonlyargs,
+                        *node.args.args,
+                        *node.args.kwonlyargs,
+                        node.args.vararg,
+                        node.args.kwarg,
+                    )
+                    if a is not None
+                }
+                shadowed.update(
+                    n.id
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                )
+                for stmt in node.body:
+                    if isinstance(stmt, (ast.Return, ast.Raise)):
+                        break
+                    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                        for event in events - shadowed:
+                            if ast.unparse(stmt.value) == f"{event}.set()":
+                                listeners[event] = ast.unparse(decorator.func.value)
         # An async callback can also be nested inside a synchronous factory.
         outer = self.scope
         self.scope = None
