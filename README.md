@@ -81,6 +81,26 @@ Serialize updates per conversation. Persist the accepted request ID, result and 
 
 Tools run directly. The incoming ID is available as `ctx.job.id`, `os.environ["LIVETXT_REQUEST_ID"]` or `livetxt.request_id()`. No HTTP or MCP traffic is intercepted. Your backend must deduplicate writes, including writes committed before a failed turn. Use the authorized tenant, conversation, request ID and a stable operation identifier as a unique key. Commit it and the result alongside the mutation and reject changed arguments for the same key.
 
+### Durable retries in your backend
+
+The optional [SQLite caller](examples/durable_caller.py) runs the public library. It stores the full successful response before returning it to the client. From the repository root with `LIVETXT_KEY` set, run this twice, including in separate interpreters.
+
+```sh
+python - <<'PYTHON'
+import os
+from pathlib import Path
+from examples.durable_caller import submit
+
+turn = submit(
+    Path.home() / ".livetxt-example", "tenant-a/user-7", "thread-1", "message-1",
+    "add 4", worker="worker.py", key=os.environ["LIVETXT_KEY"].encode(),
+)
+print(turn["messages"], turn["state"]["signature"])
+PYTHON
+```
+
+Both calls print the same messages and signature. Derive the principal from your authenticated session. Use a private directory per deployment. A repeated ID reads the stored result even after later turns. Always let the caller select the latest state for new messages. [Storage, concurrency and crash limits](docs/limits.md#caller-owned-retries) apply.
+
 ## Plain Docker
 
 ```sh

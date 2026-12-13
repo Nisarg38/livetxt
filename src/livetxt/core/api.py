@@ -57,18 +57,22 @@ class Responses:
                         return 409, {
                             "error": "Request ID reused with different input or state"
                         }
-                    return item[2]
+                    return 200, json.loads(item[2])
             result = perform()
             if result[0] == 200:
                 with self.lock:
-                    self.items[key] = time.monotonic() + 60, fingerprint, result
+                    self.items[key] = (
+                        time.monotonic() + 60,
+                        fingerprint,
+                        encode(result[1]),
+                    )
                     self.items.move_to_end(key)
                     if len(self.items) > 32:
                         self.items.popitem(last=False)
             return result
 
 
-def run(worker, key, data, invoke=child, cache=None):
+def run(worker, key, data, invoke=child, cache=None, *, factory=None):
     if not isinstance(data, dict) or set(data) - {
         "id",
         "conversation",
@@ -120,7 +124,7 @@ def run(worker, key, data, invoke=child, cache=None):
         if body["id"] == request["id"]:
             if body["request"] != digest(request):
                 return 409, {"error": "Request ID reused with different input"}
-            return 200, dict(body["result"], state=previous)
+            return 200, json.loads(encode(dict(body["result"], state=previous)))
 
     def perform():
         config_key = hmac.digest(
@@ -149,13 +153,18 @@ def run(worker, key, data, invoke=child, cache=None):
         )
         state["signature"] = sign(state)
         result = dict(output, state=state)
-        if len(encode(result)) > 1_500_000:
+        raw = encode(result)
+        if len(raw) > 1_500_000:
             return 413, {"error": "Conversation exceeds the state budget"}
-        return 200, result
+        # Separate the mutable response lists from the signed copy in state.
+        return 200, json.loads(raw)
 
     if cache is None:
         return perform()
-    return cache.call((identity, request["id"]), digest(data), perform)
+    scope = sign(["livetxt.cache.v1", str(worker), identity])
+    return cache.call(
+        (scope, request["id"]), digest([factory, request, previous]), perform
+    )
 
 
 class TurnError(Exception):
@@ -186,6 +195,7 @@ def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
             request,
             invoke=partial(child, model_factory=factory),
             cache=cache,
+            factory=factory,
         )
     except subprocess.TimeoutExpired as exc:
         raise TurnError(504, "Worker turn timed out") from exc
