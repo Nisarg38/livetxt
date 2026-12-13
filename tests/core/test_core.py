@@ -305,3 +305,31 @@ def test_recording_options_are_refused(tmp_path):
             path, dict(id="a", conversation="b", input="hi"), key=secrets.token_bytes()
         )
     assert err.value.status == 422
+
+
+def test_callable_resource_requires_rebuild():
+    from dataclasses import dataclass
+    from typing import Any
+    from livetxt.core.state import Unsupported, userdata
+
+    class Catalog:
+        def __call__(self):
+            return "lookup"
+
+        @classmethod
+        def from_bytes(cls, raw):
+            return cls()
+
+        def serialize(self):
+            return b"read-only"
+
+    @dataclass
+    class Data:
+        catalog: Any
+
+    saved = userdata(Data(Catalog()))
+    assert saved["catalog"]["sha256"]
+    assert userdata(Data(Catalog()), saved).catalog() == "lookup"
+    for replacement in (None, {}, {"nested": 0}):
+        with pytest.raises(Unsupported, match="initializer"):
+            userdata(Data(replacement), saved)

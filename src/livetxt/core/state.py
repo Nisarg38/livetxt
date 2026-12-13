@@ -72,6 +72,18 @@ def resources(data):
     return found
 
 
+def contains_resource(value):
+    if isinstance(value, dict):
+        if (
+            set(value) == {"resource", "sha256"}
+            and isinstance(value["sha256"], str)
+            and len(value["sha256"]) == 64
+        ):
+            return True
+        return any(map(contains_resource, value.values()))
+    return isinstance(value, list) and any(map(contains_resource, value))
+
+
 def convert(value, saved):
     if saved is None:
         return None
@@ -83,10 +95,10 @@ def convert(value, saved):
             return {
                 k: dependency(v) or userdata(v)
                 for k, v in fields.items()
-                if not callable(v)
+                if not inspect.isroutine(v)
             }
         for k, v in fields.items():
-            if callable(v):
+            if inspect.isroutine(v):
                 if k in saved:
                     raise Unsupported("Userdata callback changed")
                 continue
@@ -96,6 +108,8 @@ def convert(value, saved):
                         "Rebuilt userdata resource differs from signed state"
                     )
                 continue
+            if not dataclasses.is_dataclass(v) and contains_resource(saved[k]):
+                raise Unsupported("Missing userdata resource initializer")
             restored = (
                 userdata(v, saved[k])
                 if dataclasses.is_dataclass(v)
@@ -103,12 +117,15 @@ def convert(value, saved):
             )
             object.__setattr__(value, k, restored)
         return value
+    if saved is not DUMP and contains_resource(saved):
+        raise Unsupported("Missing userdata resource initializer")
     codec = TypeAdapter(type(value))
-    return (
-        codec.dump_python(value, mode="json")
-        if saved is DUMP
-        else codec.validate_json(json.dumps(saved))
-    )
+    if saved is not DUMP:
+        return codec.validate_json(json.dumps(saved))
+    result = codec.dump_python(value, mode="json")
+    if contains_resource(result):
+        raise Unsupported("Reserved userdata resource fingerprint")
+    return result
 
 
 def snapshot(session):

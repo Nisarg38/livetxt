@@ -2,7 +2,7 @@
 
 Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. A clean install currently selects 1.9.2. The generated container pins 1.8.11. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
-**Alpha.** Eight of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+**Alpha.** Nine of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
 
 ## Three turns with an upstream agent
 

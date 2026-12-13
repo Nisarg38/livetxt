@@ -19,7 +19,7 @@ Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factor
 
 ## Read-only dependencies
 
-An entrypoint may create an object such as a seeded catalog and put it in a userdata dataclass. LiveTxt compares its class and SHA-256 digest of its public serialized bytes before and after the turn, and again on resume. It retains the fresh instance and its callbacks. Only the fingerprint travels in caller state. The serializer must be deterministic, side-effect-free and cover every meaningful field. The digest cannot protect behavior omitted by the serializer. A different rebuild or a mutation detected at the turn boundary returns 422. The check provides no rollback for external writes.
+An entrypoint may create an object such as a seeded catalog and put it in a userdata dataclass. LiveTxt compares its class and SHA-256 digest of its public serialized bytes before and after the turn, and again on resume. It retains the fresh instance and its callbacks. Only the fingerprint travels in caller state. Objects with exactly the keys `resource` and `sha256` and a 64-character hash are reserved for these fingerprints. A missing initializer fails on resume, including in loosely typed fields. The serializer must be deterministic, side-effect-free and cover every meaningful field. The digest cannot protect behavior omitted by the serializer. A different rebuild or a mutation detected at the turn boundary returns 422. The check provides no rollback for external writes.
 
 ## HTTP v1
 
