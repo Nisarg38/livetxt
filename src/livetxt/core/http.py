@@ -10,7 +10,7 @@ import socket
 from .api import Responses, TurnError, encode, run_turn
 
 
-def application(worker, key, token=None, *, max_workers=2):
+def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
     if token is not None and (
@@ -20,7 +20,9 @@ def application(worker, key, token=None, *, max_workers=2):
     cache = Responses(max_workers)
 
     def dispatch(raw):
-        return run_turn(worker, json.loads(raw), key=key, cache=cache)
+        return run_turn(
+            worker, json.loads(raw), key=key, cache=cache, userdata_codec=userdata_codec
+        )
 
     async def app(scope, receive, send):
         async def respond(status, value):
@@ -71,7 +73,7 @@ def application(worker, key, token=None, *, max_workers=2):
     return app
 
 
-def serve(worker, port, local):
+def serve(worker, port, local, userdata_codec=None):
     import uvicorn
 
     key = os.getenv("LIVETXT_KEY") or (secrets.token_hex(32) if local else "")
@@ -85,7 +87,7 @@ def serve(worker, port, local):
         sock.listen()
         server = uvicorn.Server(
             uvicorn.Config(
-                application(worker, key.encode(), token),
+                application(worker, key.encode(), token, userdata_codec=userdata_codec),
                 lifespan="off",
                 ws="none",
                 access_log=False,

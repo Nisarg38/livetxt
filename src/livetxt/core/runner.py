@@ -7,8 +7,12 @@ from .compat import open_worker, run_once
 from .state import events, snapshot
 
 
-async def execute(file, request, prior, model_factory, config_key):
-    session = await open_worker(file, request, prior, model_factory, config_key)
+async def execute(
+    file, request, prior, model_factory, config_key, codec=None, transfers=()
+):
+    session = await open_worker(
+        file, request, prior, model_factory, config_key, codec, transfers
+    )
     seen = {i.id for i in session.history.items} if prior else set()
     if request["input"]:
         await session.run(user_input=request["input"])
@@ -30,10 +34,18 @@ async def execute(file, request, prior, model_factory, config_key):
 
 
 def main():
-    file, request, prior, factory, config_key = json.load(sys.stdin)
+    file, request, prior, factory, config_key, codec, transfers = json.load(sys.stdin)
     try:
         result = run_once(
-            execute(Path(file), request, prior, factory, bytes.fromhex(config_key))
+            execute(
+                Path(file),
+                request,
+                prior,
+                factory,
+                bytes.fromhex(config_key),
+                codec,
+                transfers,
+            )
         )
         raw = json.dumps(result, allow_nan=False)
     except Exception as exc:

@@ -67,9 +67,45 @@ def mixed_models(tree):
     return optional
 
 
-def preflight(worker, *, check_models=True):
+def preflight(worker, *, check_models=True, defer_transfers=False):
     tree = ast.parse(worker.read_bytes())
     optional = mixed_models(tree)
+    # A transfer available as a tool can remain dormant on a text route.
+    imports = {
+        (node.module, alias.name)
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and not node.level
+        for alias in node.names
+        if alias.asname is None
+    }
+    deferred = (
+        {
+            call: fn.name
+            for fn in tree.body
+            if isinstance(fn, ast.AsyncFunctionDef)
+            and any(
+                ast.unparse(d) in ("function_tool", "function_tool()")
+                for d in fn.decorator_list
+            )
+            for stmt in fn.body
+            for call in ast.walk(stmt)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "WarmTransferTask"
+        }
+        if defer_transfers
+        and {
+            ("livekit.agents.llm", "function_tool"),
+            ("livekit.agents.beta.workflows", "WarmTransferTask"),
+        }
+        <= imports
+        else {}
+    )
+    if deferred:
+        warnings.warn(
+            "Warm transfer requires a live room. Unavailable tools: "
+            + ", ".join(sorted(set(deferred.values()))),
+            stacklevel=2,
+        )
     if optional and check_models:
         warnings.warn(
             f"Realtime model on {', '.join(sorted(set(optional.values())))}. "
@@ -77,7 +113,7 @@ def preflight(worker, *, check_models=True):
             stacklevel=2,
         )
     for node in ast.walk(tree):
-        if node in optional:
+        if node in optional or node in deferred:
             continue
         if not isinstance(node, ast.Call):
             continue
@@ -121,3 +157,5 @@ def preflight(worker, *, check_models=True):
             raise ValueError(
                 "Realtime model detected. Select a text LLM before running roomless."
             )
+
+    return sorted(set(deferred.values()))

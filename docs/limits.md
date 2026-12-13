@@ -66,3 +66,27 @@ The caller can recover a lost response after its transaction commits. If a tool 
 One ASGI application runs at most two SDK children concurrently by default. Set `max_workers` on the ASGI factory to match available memory. Queueing adds to the 90-second child timeout. Concurrent duplicates that reach the same pending request share its outcome, including failures. A changed request with that ID returns 409. Only successful results remain cached after completion. Responses include `Cache-Control: no-store`.
 
 The HTTP server's process-local cache holds at most 32 successes for 60 seconds. A retry with no `state` and one with `state: null` are equivalent. Cache entries are scoped by signing key, resolved worker path and conversation identity. If you supply a model factory, keep its path and implementation stable for the life of the deployment. A change of path on a cached request conflicts. The signed state covers the entrypoint source, not imported files or provider settings.
+
+## Custom userdata
+
+If a worker keeps a custom object in userdata, a trusted backend can provide a self-contained UTF-8 Python file with two synchronous functions. For example, for an existing counter object with an integer field, use
+
+```python
+def dump(data):
+    return {"count": data.count}
+
+def restore(data, saved):
+    data.count = saved["count"]
+```
+
+Pass the file as `userdata_codec=path` to `run_turn` or `application`, or use `--userdata-codec path` with `dev`, `package` or `deploy`. The HTTP request cannot select a codec. The child executes the same source bytes that the parent bound to the signed state and cache. Even a comment change requires a new conversation. Package imports and dependency versions are outside the digest. The build copies only the named codec file alongside the normal worker bundle.
+
+The codec takes responsibility for **all** userdata, including resources that the default serializer treats as immutable. Return a fresh JSON value from `dump`. Preserve existing objects and shared references in `restore`, mutate them in place and return None. Restoration must reproduce the signed JSON exactly. Invalid codecs and failed round trips return 422. A round trip cannot detect a field that `dump` omitted. JSON object order can change in transit. Reconstruct any necessary ordering before passing a value into a prompt.
+
+The state is readable by its holder. Keep it in the authenticated backend. Never include credentials or sensitive records in a codec. Prefer opaque backend references for shared data. A codec runs as trusted worker code and cannot resume a coroutine, recreate a room or make a write idempotent.
+
+## Dormant transfer tools
+
+The CLI and ASGI server reject recognized warm transfer calls upfront. A library test host can set `run_turn(..., defer_transfers=True)` to exercise text paths on a worker with a direct `WarmTransferTask` call inside a top-level asynchronous `@function_tool`. This narrow check requires unaliased imports from `livekit.agents.beta.workflows` and `livekit.agents.llm` and a plain decorator without arguments. Other recognized SIP operations remain blocked.
+
+The SDK still sees and can select the tool. A completed call to a flagged tool or an attempted construction of the SDK transfer task fails the turn with 422 and no next state. **Tool code can already have run**, including external writes before the constructor. Use this option only for isolated tests with safe dependencies. It provides no pre-tool veto or rollback.

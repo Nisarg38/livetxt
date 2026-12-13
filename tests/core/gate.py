@@ -88,7 +88,10 @@ def steps(key):
         second = [tool("record_intro", name="Ada", intro_notes="Engineer"), "Email?"]
         return [["hello", first], ["Ada, engineer", second]]
     if key.startswith("healthcare"):
-        first = ["Welcome", tool("retrieve_available_doctors"), "Doctors"]
+        return [
+            ["hello", ["Welcome", tool("retrieve_available_doctors"), "Doctors"]],
+            ["again", [tool("retrieve_available_doctors"), "Doctors again"]],
+        ]
     if "/mcp/" in key:
         first = ["Hello", tool("get_weather", location="Paris"), "Sunny"]
     if "llamaindex" in key:
@@ -298,6 +301,13 @@ async def reference(file, seq, model):
         data = session._userdata
 
         def project(v):
+            if type(v).__name__ == "FakeDatabase":
+                return json.loads(
+                    json.dumps(
+                        dict(patients=v.patient_records, doctors=v.doctor_records),
+                        default=lambda x: x.isoformat(),
+                    )
+                )
             if dataclasses.is_dataclass(v):
                 return {
                     f.name: project(getattr(v, f.name))
@@ -415,7 +425,7 @@ def continuous(file, payload):
     return json.loads(p.stdout.split("\nGATE ")[-1])
 
 
-def exercise(file, key):
+def exercise(file, key, codec=None):
     import secrets
 
     from jsonschema import Draft202012Validator
@@ -470,7 +480,14 @@ def exercise(file, key):
 
     def conflict(req, factory):
         try:
-            run_turn(file, req, key=secret, model_factory=factory)
+            run_turn(
+                file,
+                req,
+                key=secret,
+                model_factory=factory,
+                userdata_codec=codec,
+                defer_transfers=codec is not None,
+            )
         except TurnError as exc:
             assert exc.status == 409, exc
             return
@@ -490,7 +507,14 @@ def exercise(file, key):
                 f"['fixture']({tmp!r})\n"
             )
             try:
-                body = run_turn(file, req, key=secret, model_factory=factory)
+                body = run_turn(
+                    file,
+                    req,
+                    key=secret,
+                    model_factory=factory,
+                    userdata_codec=codec,
+                    defer_transfers=codec is not None,
+                )
             except TurnError as exc:
                 if task_inputs and "suspended AgentTask" in str(exc):
                     assert exc.status == 422 and req["id"] == "0"
@@ -507,7 +531,17 @@ def exercise(file, key):
             retry = dict(req, state=json.loads(json.dumps(body["state"])))
             # Any accidental re-execution of a retry must fail the gate.
             factory.write_text('raise RuntimeError("Retry started a worker")')
-            assert run_turn(file, retry, key=secret, model_factory=factory) == body
+            assert (
+                run_turn(
+                    file,
+                    retry,
+                    key=secret,
+                    model_factory=factory,
+                    userdata_codec=codec,
+                    defer_transfers=codec is not None,
+                )
+                == body
+            )
             conflict(dict(retry, input="changed"), factory)
             conflict(dict(retry, conversation="other"), factory)
             return dict(body, model_inputs=inputs)
@@ -585,6 +619,26 @@ def exercise(file, key):
             (uid,) = group[0]["userdata"]["order"]["items"]
             normalized = json.loads(json.dumps(group).replace(uid, "<order>"))
             group[:] = normalized
+    if key.startswith("healthcare"):
+        rows = json.loads(json.dumps(rows))
+        for group in (rows, expected):
+            amounts = [
+                [
+                    row.pop("outstanding_balance")
+                    for row in r["userdata"]["database"]["patients"]
+                ]
+                for r in group
+            ]
+            assert amounts[0] == amounts[1] and len(amounts[0]) == 2
+        try:
+            cold(
+                dict(input="Transfer", id="2", conversation="test", state=state),
+                [tool("transfer_to_human"), "Unavailable"],
+            )
+        except TurnError as exc:
+            assert exc.status == 422 and "WarmTransferTask" in str(exc), exc
+        else:
+            raise AssertionError("Transfer did not fail closed")
     if rows != expected:
         for i, (a, b) in enumerate(zip(rows, expected, strict=True)):
             for k in a:
@@ -698,6 +752,14 @@ def gate(archive, select):
                 )
             except TurnError as exc:
                 if exc.status == 422 and key in REFUSALS and REFUSALS[key] in str(exc):
+                    if key.startswith("healthcare"):
+                        exercise(
+                            file, key, Path(__file__).with_name("healthcare_codec.py")
+                        )
+                        print(
+                            "Additional configured healthcare lookup matched, transfer refused",
+                            flush=True,
+                        )
                     refused.append(key)
                     print(key, "refused", exc.status, str(exc), flush=True)
                 else:

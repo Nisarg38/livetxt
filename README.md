@@ -75,6 +75,8 @@ LiveTxt runs the entrypoint and prewarm anew on each turn. It captures one SDK s
 
 Set `LIVETXT_KEY` to a random secret of at least 32 characters for continuity across restarts. Development otherwise generates a temporary key. Set a separate `LIVETXT_TOKEN` to require bearer authentication. The container requires both. State is HMAC-signed, readable, and bound to the entrypoint file digest and conversation identifiers. Keep it private, use a distinct signing key per application, and authenticate the user in your backend.
 
+If your worker keeps a custom object in userdata, a trusted backend can supply an [in-place userdata codec](docs/limits.md#custom-userdata) without editing the agent. The codec controls which fields enter the caller-readable state.
+
 ## Retries and writes
 
 Serialize updates per conversation. Persist the accepted request ID, result and next state atomically. Resending the latest ID and identical request with its returned state recovers the result across clean restarts. A changed request with that ID returns 409. One server also collapses simultaneous retries and remembers up to 32 successful requests for 60 seconds. A cold instance with only stale state cannot know that a response was lost. Keep a durable response cache in your backend for those retries and for older IDs.

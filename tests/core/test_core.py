@@ -989,3 +989,79 @@ if __name__ == "__main__":
             key=secrets.token_bytes(32),
         )
     assert error.value.status == 422
+
+
+def test_host_userdata_codec(tmp_path):
+    from livetxt.core import TurnError, run_turn
+    from livetxt.core.api import Responses
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("@dataclass\nclass Counter", "class Counter")
+    )
+    codec = tmp_path / "storage.py"
+    codec.write_text(
+        "def dump(data): return [data.count]\ndef restore(data, saved): data.count = saved[0]\n"
+    )
+    options = dict(key=secrets.token_bytes(32), cache=Responses(), userdata_codec=codec)
+    req = dict(id="a", conversation="demo", input="hi")
+    first = run_turn(worker, req, **options)
+    assert first["state"]["memory"]["userdata"] == [1]
+    again = dict(req, id="b", state=first["state"])
+    assert run_turn(worker, again, **options)["state"]["memory"]["userdata"] == [2]
+    with pytest.raises(TurnError) as err:
+        run_turn(worker, dict(req, userdata_codec="storage.py"), **options)
+    assert err.value.status == 400
+    codec.write_text(codec.read_text() + "# changed\n")
+    with pytest.raises(TurnError) as err:
+        run_turn(worker, again, **options)
+    assert err.value.status == 409
+    root = tmp_path / "context"
+    root.mkdir()
+    package(worker, root, codec)
+    assert (root / "app/.livetxt-userdata.py").read_bytes() == codec.read_bytes()
+    assert "userdata_codec=" in (root / "Dockerfile").read_text()
+
+
+def test_codec_refuses_inexact_roundtrip_and_invalid_output():
+    from livetxt.core.state import Codec, Unsupported
+
+    for expression in ("True", "float('nan')", "(1,)", "{1: 'a'}"):
+        codec = Codec(
+            f"def dump(data): return {expression}\ndef restore(data, saved): pass"
+        )
+        with pytest.raises(Unsupported):
+            codec({}, 1)
+    for body in ("return {}", "raise RuntimeError('secret')", "saved[0] = 2"):
+        codec = Codec(f"def dump(data): return [2]\ndef restore(data, saved): {body}")
+        with pytest.raises(Unsupported, match="codec failed") as err:
+            codec({}, [1])
+        assert "secret" not in str(err.value)
+
+
+def test_warm_transfer_constructor_is_sticky(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "ctx.userdata.count += 1",
+            """from livekit.agents.beta.workflows import WarmTransferTask as Transfer
+        try:
+            Transfer(target_phone_number="unused", sip_trunk_id="unused")
+        except Exception:
+            pass
+        ctx.userdata.count += 1""",
+        )
+    )
+    with pytest.raises(TurnError, match="WarmTransferTask") as err:
+        run_turn(
+            worker,
+            dict(id="a", conversation="test", input="go"),
+            key=secrets.token_bytes(32),
+        )
+    assert err.value.status == 422

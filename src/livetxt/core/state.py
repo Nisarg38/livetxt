@@ -45,6 +45,44 @@ def userdata(value, saved=DUMP):
         ) from exc
 
 
+class Codec:
+    """Trusted host code. Only JSON data may cross the process boundary."""
+
+    def __init__(self, source):
+        try:
+            module = {"__name__": "livetxt_userdata"}
+            exec(compile(source, "<userdata>", "exec"), module)
+            self.dump, self.restore = module["dump"], module["restore"]
+            if not all(
+                callable(f) and not inspect.iscoroutinefunction(f)
+                for f in (self.dump, self.restore)
+            ):
+                raise ValueError
+        except Exception:
+            raise Unsupported("Invalid userdata codec") from None
+
+    def __call__(self, data, saved=DUMP):
+        from .api import encode
+
+        try:
+            if saved is not DUMP:
+                expected = encode(saved)
+                if self.restore(data, json.loads(expected)) is not None:
+                    raise ValueError
+            raw = self.dump(data)
+            encoded = encode(raw)
+            result = json.loads(encoded)
+            if result != raw:
+                raise ValueError
+            if saved is DUMP:
+                return result
+            if encoded != expected:
+                raise ValueError
+            return data
+        except Exception:
+            raise Unsupported("Userdata codec failed to preserve JSON state") from None
+
+
 def dependency(value):
     """Only rebind a freshly constructed, byte-identical resource."""
     if not (
@@ -240,7 +278,7 @@ def snapshot(session):
     session.check_boundary()
     agent = session.current_agent
     data = data_of(session)
-    if resources(data) != session.text_resources:
+    if session.text_resources is not None and resources(data) != session.text_resources:
         raise Unsupported(
             "A userdata resource changed during the turn. Persist writes in your backend."
         )
@@ -257,7 +295,7 @@ def snapshot(session):
         if isinstance(agent.instructions, str)
         else vars(agent.instructions),
         chat_ctx=chat_state(agent, session),
-        userdata=userdata(data),
+        userdata=session.text_userdata(data),
     )
 
 

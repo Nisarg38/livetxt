@@ -24,7 +24,9 @@ def digest(data):
     return hashlib.sha256(encode(data)).hexdigest()
 
 
-def child(worker, request, memory, *, config_key, model_factory=None):
+def child(
+    worker, request, memory, *, config_key, model_factory=None, codec=None, transfers=()
+):
     env = {
         k: v for k, v in os.environ.items() if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN")
     }
@@ -32,7 +34,9 @@ def child(worker, request, memory, *, config_key, model_factory=None):
         [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
         env=env,
         cwd=worker.parent,
-        input=encode([str(worker), request, memory, model_factory, config_key]),
+        input=encode(
+            [str(worker), request, memory, model_factory, config_key, codec, transfers]
+        ),
         stdout=subprocess.PIPE,
         timeout=90,
     )
@@ -84,7 +88,7 @@ class Responses:
         return status, json.loads(raw)
 
 
-def run(worker, key, data, invoke=child, cache=None, *, factory=None):
+def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None):
     if not isinstance(data, dict) or set(data) - {
         "id",
         "conversation",
@@ -115,6 +119,9 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None):
             request.get("to"),
         ]
     )
+
+    if codec is not None:
+        identity = digest(["userdata.v1", identity, codec])
 
     def sign(body):
         return hmac.digest(key, encode(body), "sha256").hex()
@@ -185,7 +192,16 @@ class TurnError(Exception):
         self.status = status
 
 
-def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
+def run_turn(
+    worker,
+    request,
+    *,
+    key: bytes,
+    cache=None,
+    model_factory=None,
+    userdata_codec=None,
+    defer_transfers=False,
+):
     """Run one turn using the /v1/run JSON contract, raising TurnError on refusal."""
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
@@ -197,7 +213,7 @@ def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(400, "Invalid request JSON") from exc
     try:
-        preflight(path, check_models=False)
+        transfers = preflight(path, check_models=False, defer_transfers=defer_transfers)
     except OSError as exc:
         raise TurnError(500, "Worker unavailable") from exc
     except (TypeError, ValueError, RecursionError) as exc:
@@ -206,11 +222,19 @@ def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
         factory = (
             str(Path(model_factory).resolve(strict=True)) if model_factory else None
         )
+        codec = (
+            Path(userdata_codec).read_bytes().decode("utf8")
+            if userdata_codec is not None
+            else None
+        )
         status, result = run(
             path,
             key,
             request,
-            invoke=partial(child, model_factory=factory),
+            invoke=partial(
+                child, model_factory=factory, codec=codec, transfers=transfers
+            ),
+            codec=codec,
             cache=cache,
             factory=factory,
         )

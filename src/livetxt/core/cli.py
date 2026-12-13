@@ -11,7 +11,7 @@ from .http import serve
 from .policy import preflight
 
 
-def package(worker, root):
+def package(worker, root, userdata_codec=None):
     # Use a fresh allowlisted context so project secrets and old builds stay out.
     package = Path(__file__).parent
     app = root / "app"
@@ -88,6 +88,8 @@ def package(worker, root):
         package / "http.py",
     ]:
         shutil.copyfile(file, root / file.relative_to(package.parent.parent))
+    if userdata_codec is not None:
+        shutil.copyfile(userdata_codec, root / "app" / ".livetxt-userdata.py")
     deps = worker.parent / "requirements.txt"
     extra = "livekit-plugins-openai==1.8.11\n" if needs_openai else ""
     (root / "requirements.txt").write_text(
@@ -115,7 +117,13 @@ EXPOSE 8080
                 "-c",
                 "from livetxt.core.http import serve; serve("
                 + repr("app/" + worker.name)
-                + ",8080,False)",
+                + ",8080,False"
+                + (
+                    ",userdata_codec='app/.livetxt-userdata.py'"
+                    if userdata_codec is not None
+                    else ""
+                )
+                + ")",
             ]
         )
         + "\n"
@@ -149,7 +157,16 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="Always enabled for deploy"
     )
+    parser.add_argument(
+        "--userdata-codec",
+        type=Path,
+        help="Trusted Python file defining dump(data) and restore(data, saved)",
+    )
     args = parser.parse_args()
+    if args.userdata_codec is not None:
+        if not args.userdata_codec.is_file():
+            parser.error("Missing userdata codec")
+        compile(args.userdata_codec.read_bytes().decode("utf8"), "<userdata>", "exec")
     worker = args.worker.resolve()
     if not worker.is_file():
         parser.error("Worker file not found")
@@ -158,12 +175,12 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     if args.command == "dev":
-        return serve(worker, args.port, True)
+        return serve(worker, args.port, True, args.userdata_codec)
     if args.command == "package":
         if args.out.exists():
             parser.error("Select a new --out directory")
         args.out.mkdir(parents=True)
-        package(worker, args.out)
+        package(worker, args.out, args.userdata_codec)
         print(f"Container context in {args.out}")
         return
     wrangler = shutil.which("wrangler") or next(
@@ -177,7 +194,7 @@ def main():
     if not wrangler:
         parser.error("Install Wrangler 4.173.1 locally to check the Cloudflare bundle")
     with tempfile.TemporaryDirectory() as tmp:
-        package(worker, Path(tmp))
+        package(worker, Path(tmp), args.userdata_codec)
         print(
             "SDK container plan + Wrangler edge dry run. No image build or upload.",
             flush=True,

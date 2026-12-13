@@ -29,6 +29,14 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | **Matched** | **10/18** | **10/18** |
 | Additional state_tracking example | Pass | Pass |
 
+### Separate configured lookup
+
+The unmodified healthcare example still receives 422 at preflight by default. On both SDKs a separate library-only test supplied a [45-line codec](../tests/core/healthcare_codec.py) for the public synthetic database and enabled [deferred transfer refusal](limits.md#dormant-transfer-tools). The worker called `retrieve_available_doctors` twice, once per cold process. The test compared both calls with a continuous SDK session, including model input containing the doctor records. Random balances must remain constant within each conversation. Their initial values differ across independent runs and are excluded from the cross-run comparison. A third input selecting the transfer tool returned 422. No credentials or live SIP calls were used.
+
+This covers only the unauthenticated directory lookup. It earns no additional baseline credit. Authenticated profiles, payments and appointments involve suspended tasks or dynamic tools. Never use this synthetic fixture codec with real patient data.
+
+### Comparison method
+
 The harness verifies archive SHA-256 before extraction and rechecks all 83 Python files afterward. A fresh interpreter handles each candidate turn. An independent host runs one continuous SDK session per comparison. We compare ordered messages, tool calls and parsed arguments, outputs and error flags, handoffs, active class, agent ID, ordered agent tool IDs and instructions, projected userdata, active chat and cumulative session history. Both histories include SDK configuration updates, tool changes and handoff agent IDs. Generated item IDs, timestamps and metrics are excluded. We also check same-ID responses with returned state, changed retries and cross-user state rejection. Two concurrent basic-agent conversations have separate continuous references. HTTP tests separately exercise simultaneous same-ID submissions, a restarted ASGI server, a cross-class handoff and tool errors.
 
 Every candidate now calls public `run_turn` with the upstream entrypoint path. The test host supplies an offline model factory in a temporary directory, installs test inference providers and records model inputs outside the signed response. The production library performs preflight, launches its ordinary worker subprocess, restores the conversation, validates the outcome and signs state. The gate validates each new request and successful result against the v1 schema. It checks that a retry with the returned state gives the same result, even after replacing the factory with one that would raise immediately if loaded. Changing input or swapping conversations must give 409. The check covers retries after receiving state. A lost response still requires caller-side deduplication.
@@ -135,4 +143,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 754 lines, SDK compatibility 464, ASGI 95, CLI and Cloudflare packaging 262. Total 1,575 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 860 lines, SDK compatibility 481, ASGI 97, CLI and Cloudflare packaging 285. Total 1,723 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

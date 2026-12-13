@@ -17,6 +17,7 @@ from livekit.agents import llm
 
 from .policy import voice_model
 from .state import (
+    Codec,
     Unsupported,
     data_of,
     defaults_tag,
@@ -39,12 +40,12 @@ async def noop(*args, **kwargs):
     pass
 
 
-async def restore(initial, data, state, ctx, config_key):
+async def restore(initial, data, state, ctx, config_key, convert=userdata):
     saved = state["userdata"]
     if saved is not None and data is None:
         raise Unsupported("Missing userdata initializer")
-    data = userdata(data, saved)
-    if userdata(data) != saved:
+    data = convert(data, saved)
+    if convert(data) != saved:
         raise Unsupported("Rebuilt userdata does not match the signed state")
     agent = initial
     context = state["chat_ctx"]
@@ -128,9 +129,18 @@ class Media:
         raise Unsupported("Background audio requires a live room")
 
 
-async def open_worker(file, request, prior, model_factory, config_key):
+async def open_worker(
+    file, request, prior, model_factory, config_key, codec=None, unavailable=()
+):
     # These bindings exist only inside this single-request child process.
     os.environ["LIVETXT_REQUEST_ID"] = request["id"]
+    from livekit.agents.beta.workflows import WarmTransferTask
+
+    def refuse_transfer(*args, **kwargs):
+        errors.append("WarmTransferTask requires a live room")
+        raise Unsupported(errors[-1])
+
+    WarmTransferTask.__new__ = staticmethod(refuse_transfer)
     captured = []
     sessions = []
     handles = []
@@ -174,6 +184,12 @@ async def open_worker(file, request, prior, model_factory, config_key):
             super().__init__(turn_handling={"turn_detection": None}, **kwargs)
             self.provider_failed = False
             self.on("error", self.observe_error)
+            if unavailable:
+                self.on("function_tools_executed", self.observe_transfer)
+
+        def observe_transfer(self, event):
+            if any(call.name in unavailable for call in event.function_calls):
+                errors.append("WarmTransferTask requires a live room")
 
         def observe_error(self, event):
             if getattr(event.error, "recoverable", False) is not True:
@@ -236,11 +252,12 @@ async def open_worker(file, request, prior, model_factory, config_key):
             sessions.append(self)
             self.text_entry, self.text_job = agent, ctx
             self.text_agents, self.text_key = {}, config_key
-            self.text_resources = resources(data_of(self))
+            self.text_userdata = Codec(codec) if codec is not None else userdata
+            self.text_resources = resources(data_of(self)) if codec is None else None
             if prior:
                 try:
                     agent, self.userdata, active, history = await restore(
-                        agent, data_of(self), prior, ctx, config_key
+                        agent, data_of(self), prior, ctx, config_key, self.text_userdata
                     )
                 except (KeyError, ValueError, TypeError, ImportError) as exc:
                     raise Unsupported(
