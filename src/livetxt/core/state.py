@@ -228,7 +228,12 @@ def chat_state(agent, session):
     for item in session.history.to_dict(exclude_timestamp=False)["items"]:
         i = indexes.get(item["id"])
         history.append(i if i is not None and active["items"][i] == item else item)
-    return dict(active, session_items=history, current=agent_state(session))
+    return dict(
+        active,
+        session_items=history,
+        current=agent_state(session),
+        defaults=session.text_defaults,
+    )
 
 
 def snapshot(session):
@@ -256,21 +261,40 @@ def snapshot(session):
     )
 
 
+def startup_fields(data):
+    if dataclasses.is_dataclass(data):
+        return {f.name: getattr(data, f.name) for f in dataclasses.fields(data)}
+    return data if type(data) is dict else {}
+
+
+SCALARS = (str, bool, int, float, type(None))
+
+
+def defaults_tag(data, key):
+    values = {k: v for k, v in startup_fields(data).items() if type(v) in SCALARS}
+    raw = json.dumps(values, sort_keys=True, allow_nan=False).encode()
+    return hmac.digest(key, b"startup:" + raw, "sha256").hex()
+
+
+def references(data):
+    if type(data) in SCALARS:
+        return
+    yield data
+    children = (
+        data if isinstance(data, (list, tuple)) else startup_fields(data).values()
+    )
+    for child in children:
+        yield from references(child)
+
+
 def startup_guard(session):
     """Keep signed state authoritative through the remainder of the entrypoint."""
     agent = session.current_agent
     data = data_of(session)
-    fields = dataclasses.fields(data) if dataclasses.is_dataclass(data) else ()
-    original = (
-        {f.name: getattr(data, f.name) for f in fields}
-        if fields
-        else data.copy()
-        if type(data) is dict
-        else {}
-    )
+    original = startup_fields(data).copy()
+    bound = list(references(data))
 
     def encoded():
-        # Compare JSON types exactly (notably true versus 1) and freeze nested values.
         return json.dumps(snapshot(session), sort_keys=True, allow_nan=False)
 
     expected = encoded()
@@ -280,24 +304,23 @@ def startup_guard(session):
             raise Unsupported(
                 "Entrypoint replaced the restored agent or userdata after start"
             )
-        # Restore scalar defaults in place. Replacing a container can detach
-        # references held by tools or event handlers, even on equal JSON.
-        for key, value in original.items():
-            current = getattr(data, key) if fields else data.get(key, DUMP)
-            if current is value:
-                continue
-            if not all(
-                type(v) in (str, int, bool, float, type(None)) for v in (current, value)
-            ):
-                raise Unsupported(
-                    "Entrypoint replaced a restored userdata field after start"
-                )
-            if fields:
-                object.__setattr__(data, key, value)
-            else:
-                data[key] = value
-        if encoded() != expected:
-            raise Unsupported("Entrypoint changed restored state after start")
+        live = list(references(data))
+        if len(live) != len(bound) or any(a is not b for a, b in zip(live, bound)):
+            raise Unsupported("Entrypoint replaced restored references after start")
+        if encoded() == expected:
+            return
+        # Only a repeat of the first startup's scalar defaults may be undone.
+        if session.text_defaults == defaults_tag(data, session.text_key):
+            current = startup_fields(data)
+            for key, value in original.items():
+                if type(value) in SCALARS and type(current.get(key, DUMP)) in SCALARS:
+                    if type(data) is dict:
+                        data[key] = value
+                    else:
+                        object.__setattr__(data, key, value)
+            if encoded() == expected:
+                return
+        raise Unsupported("Entrypoint changed restored state after start")
 
     return verify
 

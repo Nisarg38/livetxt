@@ -19,6 +19,7 @@ from .policy import voice_model
 from .state import (
     Unsupported,
     data_of,
+    defaults_tag,
     name,
     resources,
     scalar_tag,
@@ -247,8 +248,15 @@ async def open_worker(file, request, prior, model_factory, config_key):
                     active, exclude_invalid_function_calls=False
                 )
                 self.history.items[:] = history
+                self.text_defaults = prior["chat_ctx"].get("defaults")
                 verify_startup = startup_guard(self)
             return result if options.get("capture_run") else None
+
+        def run(self, **kwargs):
+            if prior and booting:
+                errors.append("Entrypoint cannot start a second run while restoring")
+                raise Unsupported(errors[-1])
+            return super().run(**kwargs)
 
         def update_agent(self, agent):
             if prior and booting:
@@ -411,6 +419,8 @@ async def open_worker(file, request, prior, model_factory, config_key):
         if verify_startup is None:
             raise Unsupported("Entrypoint did not finish restoring the session")
         verify_startup()
+    else:
+        session.text_defaults = defaults_tag(data_of(session), config_key)
     booting = False
     session.text_errors = errors
     session.text_handles = handles

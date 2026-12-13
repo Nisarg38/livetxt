@@ -799,6 +799,8 @@ def test_post_start_scalar_defaults_and_callbacks(tmp_path):
     "change",
     [
         "session.userdata = Counter()",
+        "session.userdata.count = 6789",
+        'await session.run(user_input="second run")',
         "session.history.items.clear()",
         'await session.current_agent.update_instructions("changed")',
         "session.update_agent(Assistant())",
@@ -836,3 +838,39 @@ def test_post_start_conflict_refused_before_input(tmp_path, change):
         run_turn(worker, dict(request, id="two", state=first["state"]), key=key)
     assert error.value.status == 422
     assert not marker.exists()
+
+
+def test_equal_nested_replacement_cannot_detach_handler(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "session = AgentSession[Counter](llm=Offline(), userdata=Counter())",
+            """seen = []
+    session = AgentSession(llm=Offline(), userdata={"history": {"items": seen}})
+    @session.on("function_tools_executed")
+    def record(event):
+        seen.append("observed")""",
+        )
+        .replace(
+            "ctx.userdata.count += 1\n        return ctx.userdata.count",
+            'return len(ctx.userdata["history"]["items"])',
+        )
+        .replace(
+            "room=ctx.room)",
+            """room=ctx.room)
+    if ctx.job.id == "two":
+        history = session.userdata["history"]
+        history["items"] = list(history["items"])""",
+        )
+    )
+    key = secrets.token_bytes(32)
+    req = {"conversation": "A", "input": "count", "id": "one"}
+    state = run_turn(worker, req, key=key)["state"]
+    assert state["memory"]["userdata"]["history"]["items"] == ["observed"]
+    with pytest.raises(TurnError, match="references") as error:
+        run_turn(worker, dict(req, id="two", state=state), key=key)
+    assert error.value.status == 422
