@@ -203,6 +203,9 @@ def test_asgi_configuration_and_invalid_requests(tmp_path):
             for payload, headers, expected in (
                 (b"{}", [auth, auth], 401),
                 (b'{"metadata":{"v":NaN}}', [auth], 400),
+                (b'{"state":{},"state":null}', [auth], 400),
+                (b'{"metadata":{"a":1,"a":2}}', [auth], 400),
+                (rb'{"conversation":"a","id":"1","input":"\ud800"}', [auth], 400),
                 (b'{"conversation":"a","id":"1","input":"hi"}', [auth], 500),
             ):
                 response = await client.post(
@@ -332,3 +335,60 @@ def test_serialized_agent_data_restores_order_after_js():
     memory = json.loads(encode(json.loads(raw)))  # parent to child
     unpack_memory(memory)
     assert json.dumps(memory["chat_ctx"]["current"]["data"]) == json.dumps(data)
+
+
+def test_large_signed_state_fits_next_turn_and_cold_retry(tmp_path):
+    import asyncio
+    import httpx
+    from livetxt.core.http import application
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("count: int = 0", "count: int = 0\n    catalog: str = 'x' * 900_000")
+    )
+    key = secrets.token_bytes(32)
+    request = dict(
+        id="one", conversation="large", input="hi", metadata={"blob": "y" * 1_200_000}
+    )
+
+    async def send(data, status=200):
+        # Recreate the HTTP host so a warm cache cannot hide retry failures.
+        app = application(worker, key)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+        ) as client:
+            response = await client.post("/v1/run", json=data)
+            assert response.status_code == status, response.text[:100]
+            if status != 200:
+                assert set(response.json()) == {"error"}
+            return response.json()
+
+    async def exercise():
+        first = await send(request)
+        retry = dict(request, state=first["state"])
+        assert len(json.dumps(retry)) > 2_000_000
+        assert await send(retry) == first
+        await send(dict(retry, input="different"), 409)
+        second = await send(dict(retry, id="two"))
+        assert second["messages"] == ["2. hi"]
+        await send(dict(retry, state={"padding": "z" * 1_500_000}), 413)
+        await send(dict(retry, input="z" * 900_000), 413)
+        await send(dict(request, input="z" * 900_000), 413)
+        await send(dict(retry, input="z" * 2_000_000), 413)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("value", ["bad\0id", "bad\udc00id"])
+def test_invalid_request_id_fails_before_loading_worker(value, tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text('raise AssertionError("should never run")')
+    with pytest.raises(TurnError) as err:
+        run_turn(
+            worker,
+            dict(conversation="a", id=value, input="hi"),
+            key=secrets.token_bytes(32),
+        )
+    assert err.value.status == 400

@@ -7,7 +7,16 @@ import os
 import secrets
 import socket
 
-from .api import Responses, TurnError, encode, run_turn
+from .api import RESULT_LIMIT, Responses, TurnError, encode, run_turn
+
+REQUEST_LIMIT = 2_000_000
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return value
 
 
 def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
@@ -20,8 +29,20 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
     cache = Responses(max_workers)
 
     def dispatch(raw):
+        data = json.loads(raw, object_pairs_hook=unique_object)
+        if len(raw) > REQUEST_LIMIT:
+            # A retry can include both the full original input and our signed result.
+            if not isinstance(data, dict) or not isinstance(data.get("state"), dict):
+                raise TurnError(413, "Request too large")
+            fields = {k: v for k, v in data.items() if k != "state"}
+            payload = encode(fields, ascii_only=False)
+            if (
+                len(payload) > REQUEST_LIMIT
+                or len(encode(data["state"])) > RESULT_LIMIT
+            ):
+                raise TurnError(413, "Request too large")
         return run_turn(
-            worker, json.loads(raw), key=key, cache=cache, userdata_codec=userdata_codec
+            worker, data, key=key, cache=cache, userdata_codec=userdata_codec
         )
 
     async def app(scope, receive, send):
@@ -58,7 +79,7 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
             if part["type"] == "http.disconnect":
                 return
             raw.extend(part.get("body", b""))
-            if len(raw) > 2_000_000:
+            if len(raw) > REQUEST_LIMIT + RESULT_LIMIT:
                 return await respond(413, {"error": "Request too large"})
             if not part.get("more_body"):
                 break

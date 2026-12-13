@@ -14,9 +14,16 @@ from functools import partial
 from pathlib import Path
 
 
-def encode(data):
+RESULT_LIMIT = 1_500_000
+
+
+def encode(data, *, ascii_only=True):
     return json.dumps(
-        data, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
+        data,
+        ensure_ascii=ascii_only,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
     ).encode()
 
 
@@ -104,6 +111,8 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
         for k in ("id", "conversation", "input")
     ):
         return 400, {"error": "Expected a nonempty conversation, id and input"}
+    if "\0" in data["id"]:
+        return 400, {"error": "Request ID cannot contain a null character"}
     if not isinstance(data.get("metadata", {}), dict) or any(
         not isinstance(data.get(k, ""), str) for k in ("from", "to")
     ):
@@ -173,7 +182,7 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
         state["signature"] = sign(state)
         result = dict(output, state=state)
         raw = encode(result)
-        if len(raw) > 1_500_000:
+        if len(raw) > RESULT_LIMIT:
             return 413, {"error": "Conversation exceeds the state budget"}
         # Separate the mutable response lists from the signed copy in state.
         return 200, json.loads(raw)
@@ -209,7 +218,7 @@ def run_turn(
 
     path = Path(worker).resolve()
     try:
-        encode(request)
+        encode(request, ascii_only=False)
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(400, "Invalid request JSON") from exc
     try:

@@ -177,8 +177,17 @@ async function run() {
     const retry = await send(a);
     assert.equal(retry.messages.at(-1), "Result 5");
     assert.deepEqual(retry, native ? await send(a) : committed);
+    // A legal request can exceed 2 MB once the caller returns signed state.
+    const large = {...a, conversation:"large", metadata:{padding:"x".repeat(1999000)}};
+    const first = await send(large);
+    const repeated = {...large, state:first.state};
+    assert(Buffer.byteLength(JSON.stringify(repeated)) > 2000000);
     const state = retry.state;
     await coldStart();
+    assert.deepEqual(await send(repeated), first);
+    await send({...repeated, input:"add 6"}, 409);
+    const advanced = await send({...repeated, id:"2"});
+    assert.equal(advanced.state.memory.userdata.count, 10);
     assert.deepEqual(await send({...a, state}), retry);
     await send({...a, state, input:"add 6"}, 409);
     await send({...a, state, conversation:"b"}, 409);
