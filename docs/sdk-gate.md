@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 9 of 18 upstream examples (50%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-The matrix uses the runtime from `8ae4354`. After starting the full runs we added checks for when the confirmation tool appears and when the parent tool enters history. We reran both workflow examples with these checks on both SDK versions.
+The full matrix ran at `008b335`. The subsequent cache scheduling and ASGI changes at `533e2f4` were verified separately with the retry and concurrency tests, fresh containers and local Wrangler dry run. The SDK execution and state reconstruction code is unchanged between these revisions.
 
 The fixture is the same [LiveKit Agents examples archive](https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a) for both SDKs. The list is frozen in [gate.py](../tests/core/gate.py) and includes all 18 text candidates from the 29 entrypoints. Eleven media-only entrypoints were excluded before testing. A later discovery of a realtime or telephony dependency stays in the denominator. The current SDK was resolved from [PyPI](https://pypi.org/project/livekit-agents/1.9.2/).
 
@@ -61,11 +61,11 @@ A run exits 0 when all selected examples match, 1 when only known refusals remai
 
 ## Fresh-install and request checks
 
-A local clone of `0bfb8dc` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. This does not verify a public clone or download. The public repository has not been updated by this local work.
+A local clone of `533e2f4` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
 
-All 44 focused checks passed on both SDKs, including credential-free agent and session model strings, runtime and CLI refusal of recognized voice model IDs, and conflicting shared references. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
+At `008b335` all 46 focused checks passed on both SDKs, including credential-free agent and session model strings, runtime and CLI refusal of recognized voice model IDs, and conflicting shared references. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
 
 ### Repeated initialization after session start
 
@@ -75,6 +75,18 @@ A local counter worker assigned 10 after `session.start()` and incremented the c
 
 Two focused workers reproduced a reset to a constructor default after the first handoff. The same-class case also restored a removed transfer tool on the next request. The tests now check that a specialist resumes with the original store and that a same-class successor retains only the selected tool through another restart. Three negative cases exercise a conflicting same-name constructor argument, a changed public counter and a replacement tool with the same ID. A fourth test checks mutation across a nested task. A changed environment setting must also fail before a tool runs, with no extra plaintext field in the response. These checks are separate from the unmodified upstream examples.
 
+### Concurrency and retry verification
+
+At `533e2f4` all five checks in the following command passed on both versions. Two of these checks were added after the 46-test run.
+
+```sh
+python -m pytest -q tests/core/test_retries.py tests/core/test_core.py::test_cli_cold_restart_concurrency_handoff
+```
+
+The library check shares a cache across signing keys and mutates returned data to detect accidental aliasing. The scheduler check uses two colliding keys from the former striped locking scheme and verifies that an overlapping duplicate shares its failure. The ASGI check covers invalid configuration, duplicate credentials, non-finite JSON and a missing worker. The CLI test covers concurrent users, handoff, restart and conflict handling.
+
+The [caller example](../examples/durable_caller.py) test runs separate Python callers with simultaneous duplicate deliveries and a second principal. It terminates a caller after SQLite commit and before response delivery, retries in a new process, verifies a previous result after a newer turn and checks the actual tool invocation log. This does not test a crash between the tool write and SQLite commit. That window requires backend deduplication.
+
 ### Separate hosted demo
 
 On 13 December 2026 the pinned upstream `state_tracking.py` completed the three-turn `--provider --model gpt-6-luna` demo through the OpenAI Responses API with LiveKit Agents and the OpenAI plugin at 1.8.11. The run used the public library, a new interpreter per turn and a synthetic conversation. It observed `adjust_rapport`, `return_to_main` and a same-class handoff. Rapport remained 12 through the final turn. SHA-256 matched before and after. This single live run is separate from the scripted matrix and the offline benchmark. It does not establish output repeatability, microphone input or voice parity.
@@ -83,30 +95,30 @@ On 13 December 2026 the pinned upstream `state_tracking.py` completed the three-
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `eff9151`, all six fresh containers passed. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The wheel and image build context contained identical runtime sources. Cloudflare verification was limited to a Wrangler dry run.
+At `533e2f4`, all six fresh containers passed. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
 
 ## Container measurement
 
-Measured at local revision `eff9151` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `533e2f4` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,038 ms |
-| Server process launch to healthy | 570 ms |
-| First turn after health | 2,144 ms |
-| Warm p50, turns 2–20 | 2,081 ms |
-| Warm p95, turns 2–20 | 2,140 ms |
-| Peak sampled aggregate RSS | 154,496 KiB |
+| Docker launch to healthy, local image | 1,058 ms |
+| Server process launch to healthy | 580 ms |
+| First turn after health | 2,126 ms |
+| Warm p50, turns 2–20 | 2,115 ms |
+| Warm p95, turns 2–20 | 2,149 ms |
+| Peak sampled aggregate RSS | 154,260 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-2773 3511 4377 5244 6109 6977 7846 8715 9583 10457
-11328 12194 13066 13935 14805 15676 16544 17413 18282 19151
+2773 3510 4376 5244 6113 6980 7847 8715 9584 10457
+11326 12197 13067 13936 14806 15677 16547 17413 18282 19151
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 661 lines, SDK compatibility 433, ASGI 84, CLI and Cloudflare packaging 252. Total 1,430 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 688 lines, SDK compatibility 433, ASGI 95, CLI and Cloudflare packaging 252. Total 1,468 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
