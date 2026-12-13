@@ -2048,8 +2048,7 @@ class Journal:
         # first. Never skip a record or execute a fresh request to catch up.
         import asyncio
 
-        pending = getattr(self, "pending_speech", None)
-        if self.replaying and pending and pending():
+        if self.replaying and getattr(self, "speech_step", None) == self.index:
             records = self.steps[self.index]["records"]
             key = digest([kind, payload])
             target = next(

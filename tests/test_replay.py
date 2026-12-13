@@ -150,15 +150,15 @@ def test_cached_result_preserves_pending_speech_order(tmp_path, monkeypatch, kin
     async def check():
         prior = {"journal": live.save()}
         tape = mod.Journal({"id": "two"}, prior, reject)
-        waiting = asyncio.Event()
+        tape.speech_step = tape.index
+        started = asyncio.Event()
 
-        def pending():
-            waiting.set()
-            return True
+        async def cached():
+            started.set()
+            return await tape.replay_result(kind, "request")
 
-        tape.pending_speech = pending
-        result = asyncio.create_task(tape.replay_result(kind, "request"))
-        await asyncio.wait_for(waiting.wait(), timeout=1)
+        result = asyncio.create_task(cached())
+        await asyncio.wait_for(started.wait(), timeout=1)
         assert not result.done() and tape.cursor == 0
         assert tape.record("datetime.now", []) == 10
         assert tape.record("time.time", []) == 11
@@ -167,7 +167,7 @@ def test_cached_result_preserves_pending_speech_order(tmp_path, monkeypatch, kin
 
         for speech, payload in [(False, "request"), (True, "changed")]:
             mismatch = mod.Journal({"id": "two"}, prior, reject)
-            mismatch.pending_speech = lambda speech=speech: speech
+            mismatch.speech_step = mismatch.index if speech else mismatch.index - 1
             with pytest.raises(mod.Failure, match="Replay diverged"):
                 await mismatch.replay_result(kind, payload)
             assert mismatch.cursor == 0

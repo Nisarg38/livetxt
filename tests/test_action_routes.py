@@ -242,3 +242,52 @@ def test_invalid_routes_fail_before_entrypoint(entry):
     )
     assert code == 503 and "state" not in body, body
     assert "LIVETXT_ACTION_URLS" in body["error"]
+
+
+@pytest.mark.parametrize("mcp_first", [False, True])
+def test_named_slot_and_mcp_bind_one_input(tmp_path, mcp_first):
+    from livetxt.action_protocol import _mcp_body
+    from livetxt.receipts import transact_mcp
+
+    database = tmp_path / "mixed.db"
+    secret, sid = secrets.token_hex(32), secrets.token_hex(16)
+    request = dict(
+        channel="sms", conversation="c", id="1", input="tea", _text_session=sid
+    )
+    request.update({"from": "1", "to": "2"})
+    writes = []
+
+    def invoke(mcp):
+        raw = (
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}'
+            if mcp
+            else b"{}"
+        )
+        route = {} if mcp else dict(endpoint="https://example.org/ship", slot="ship")
+        headers = action_headers(
+            secret, request, _mcp_body(raw) if mcp else raw, **route
+        )
+        auth = {
+            "authorize" if mcp else "authorize_session": lambda *_: TextBinding(
+                "owner", sid
+            )
+        }
+        handler = transact_mcp if mcp else transact
+        return handler(
+            database,
+            secret,
+            headers,
+            raw,
+            **auth,
+            **route,
+            apply=lambda *_: writes.append(mcp) or {"ok": True},
+        )
+
+    invoke(mcp_first)
+    request["input"] = "coffee"
+    with pytest.raises(ActionConflict):
+        invoke(not mcp_first)
+    assert writes == [mcp_first]
+    request["input"] = "tea"
+    assert invoke(not mcp_first) == {"ok": True}
+    assert writes == [mcp_first, not mcp_first]

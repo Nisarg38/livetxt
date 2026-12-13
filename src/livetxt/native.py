@@ -851,10 +851,6 @@ def sdk_modules(turn):
             super().__init__(**options(kw, True))
             self._text_handles = []
             self._text_pending = []
-            self._pending_say = set()
-            turn.journal.pending_speech = lambda: any(
-                not h.done() for h in self._pending_say
-            )
             self._text_activations = {}
 
             @self.on("conversation_item_added")
@@ -912,8 +908,9 @@ def sdk_modules(turn):
 
                 text = capture(text)
             handle = super().say(text, **kwargs)
-            self._pending_say.add(handle)
-            handle.add_done_callback(self._pending_say.discard)
+            # A speech handle can finish before its scheduled listeners run.
+            # Keep replay eligible until this turn's journal boundary.
+            turn.journal.speech_step = turn.journal.index
             self._text_handles.append(handle)
             if not kwargs.get("add_to_chat_ctx", True):
 

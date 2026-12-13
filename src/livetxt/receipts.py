@@ -420,7 +420,15 @@ def _transaction(
         db.execute("""CREATE TABLE IF NOT EXISTS livetxt_receipts(
             operation TEXT PRIMARY KEY, principal TEXT NOT NULL,
             request TEXT NOT NULL, content TEXT NOT NULL, result TEXT NOT NULL)""")
-        if route_endpoint is not None:
+        business_call = mcp and sync_tool is None
+        business_write = business_call or (
+            not mcp and setup_endpoint is None and event_endpoint is None
+        )
+        if business_write:
+            db.execute("""CREATE TABLE IF NOT EXISTS livetxt_rejections(
+                operation TEXT NOT NULL, principal TEXT NOT NULL, request TEXT NOT NULL,
+                content TEXT NOT NULL, result TEXT NOT NULL,
+                PRIMARY KEY(operation, content))""")
             # A lost response can leave only one slot committed. A later
             # slot must still refer to the same input and session.
             db.execute("""CREATE TABLE IF NOT EXISTS livetxt_route_inputs(
@@ -437,6 +445,15 @@ def _transaction(
             if binding != (principal, request):
                 raise ActionConflict()
             if route_slot != "default":
+                # A database upgraded from before named slots may already
+                # contain an MCP receipt or a recoverable validation error.
+                owners = db.execute(
+                    "SELECT principal,request FROM livetxt_receipts WHERE operation=? "
+                    "UNION SELECT principal,request FROM livetxt_rejections WHERE operation=?",
+                    (operation, operation),
+                )
+                if any(owner != binding for owner in owners):
+                    raise ActionConflict()
                 operation = _action_hash("livetxt.write.slot.v1", operation, route_slot)
         row = db.execute(
             "SELECT principal,request,content,result FROM livetxt_receipts WHERE operation=?",
@@ -447,16 +464,8 @@ def _transaction(
                 raise ActionConflict()
             if row[2] == content:
                 return json.loads(row[3])
-        business_call = mcp and sync_tool is None
-        # Both HTTP actions and MCP mutations claim the same inbound write slot.
-        # An HTTP retry cannot replace an in-progress MCP correction.
-        if business_call or (
-            not mcp and setup_endpoint is None and event_endpoint is None
-        ):
-            db.execute("""CREATE TABLE IF NOT EXISTS livetxt_rejections(
-                operation TEXT NOT NULL, principal TEXT NOT NULL, request TEXT NOT NULL,
-                content TEXT NOT NULL, result TEXT NOT NULL,
-                PRIMARY KEY(operation, content))""")
+        # HTTP default actions and MCP mutations share a receipt slot.
+        if business_write:
             rejected = db.execute(
                 "SELECT principal,request,content FROM livetxt_rejections WHERE operation=?",
                 (operation,),
