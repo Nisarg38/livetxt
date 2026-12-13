@@ -21,6 +21,8 @@ from workers import WorkerEntrypoint, Response, fetch
 DEV: bool
 REVISION: str
 PROGRAMS: dict
+# A seeded first-turn retry can carry two signed states.
+REQUEST_LIMIT = 1_100_000 if "SESSION_SQLITE" in globals() else 600_000
 
 
 class Options(NS):
@@ -1045,23 +1047,43 @@ def schema(tool):
         props[name] = arg_schema(p.annotation)
         if p.default is p.empty:
             required.append(name)
-    return {
-        "type": "function",
-        "function": {
-            "name": tool.tool_name,
-            "description": tool.description,
-            "parameters": {"type": "object", "properties": props, "required": required},
-        },
-    }
+    # LiveKit's OpenAI plugin sends closed schemas for required scalar
+    # arguments. Keep optional defaults and open/nested schemas permissive.
+    strict = len(required) == len(props) and all(
+        field.get("type") in ("string", "integer", "number", "boolean")
+        for field in props.values()
+    )
+    parameters = {"properties": props}
+    if required:
+        parameters["required"] = required
+    parameters["type"] = "object"
+    function = {"name": tool.tool_name}
+    if strict:
+        function["strict"] = True
+        parameters["additionalProperties"] = False
+    function.update(description=tool.description, parameters=parameters)
+    return {"type": "function", "function": function}
 
 
 def public_data(value):
     try:
         if hasattr(type(value), "__pydantic_fields__"):
             return value.model_dump(mode="json")
-        raw = asdict(value) if is_dataclass(value) else value
-        encode(raw)
-        return raw
+        from datetime import date, time
+        from uuid import UUID
+
+        def supported(item):
+            if isinstance(item, (date, time)):
+                return item.isoformat()
+            if isinstance(item, UUID):
+                return str(item)
+            if isinstance(item, Enum):
+                return item.value
+            if is_dataclass(item):
+                return asdict(item)
+            raise TypeError("Unsupported userdata type")
+
+        return json.loads(json.dumps(value, default=supported, allow_nan=False))
     except (TypeError, ValueError, RecursionError):
         return None
 
@@ -2612,7 +2634,9 @@ class Turn:
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + key,
             },
-            body=encode(payload),
+            # Keep declaration order in the model-facing schema. Canonical
+            # sorting is reserved for signatures and journal comparisons.
+            body=json.dumps(payload, allow_nan=False, separators=(",", ":")),
         )
         if not response.ok:
             raise Failure(f"Provider HTTP {response.status}", 502)
@@ -2933,6 +2957,24 @@ class Turn:
 
         for name in ("randint", "random", "randrange", "uniform"):
             setattr(local_random, name, draw(name))
+
+        def choice(seq):
+            if not len(seq):
+                raise IndexError("Cannot choose from an empty sequence")
+            # Journal an index, never the object itself. A JSON round-trip
+            # would lose references shared with the caller's input sequence.
+            try:
+                choices = digest(list(seq))
+                index = draw("choice", lambda _: rng.randrange(len(seq)))(choices)
+            except (TypeError, ValueError, RecursionError):
+                turn.reject(
+                    Failure("random.choice needs a JSON-compatible sequence", 409)
+                )
+            except Failure as exc:
+                turn.reject(exc)
+            return seq[index]
+
+        local_random.choice = choice
         self.modules["random"] = local_random
 
         import datetime
@@ -3101,6 +3143,9 @@ class Turn:
                     module.__builtins__["open"] = sdk_asset_reader(self)
                 module.__livetxt_close_wait__ = self.wait_for_close
                 module.__livetxt_deny_file__ = self.deny_file
+                if hasattr(self, "sqlite_mkdir"):
+                    module.__livetxt_sqlite_mkdir__ = self.sqlite_mkdir
+                    module.__livetxt_sqlite_makedirs__ = self.sqlite_makedirs
             module.__package__ = PACKAGES[name]
             module.__file__ = FILES[name]
             if PACKAGES[name] == name:
@@ -3251,6 +3296,7 @@ class Turn:
             tagger=TextTagger(self),
             wait_for_participant=wait_for_participant,
             job=Options(
+                id="txt_" + self.identity[:24],
                 metadata=room.metadata,
                 room=room,
             ),
@@ -3378,6 +3424,7 @@ def normalize(data, route):
         "cancel",
         "end",
         "model_frames",
+        "sqlite_seed",
     }
     return {k: v for k, v in data.items() if k in fields}
 
@@ -3424,6 +3471,26 @@ def validate_request(data, key):
             )
         if previous["closed"]:
             raise Failure("Conversation closed", 409)
+    if "sqlite_seed" in data:
+        seed = data["sqlite_seed"]
+        if (
+            "SESSION_SQLITE" not in globals()
+            or previous is not None
+            or not isinstance(seed, dict)
+            or seed.get("closed") is not True
+            or seed.get("identity") != identity
+            or not isinstance(seed.get("sqlite_image"), str)
+        ):
+            raise Failure(
+                "Expected closed SQLite state for this identity and revision", 409
+            )
+        mac = seed.get("signature")
+        if not isinstance(mac, str) or not hmac.compare_digest(
+            mac.encode(),
+            sign(key, {k: v for k, v in seed.items() if k != "signature"}).encode(),
+        ):
+            raise Failure("Invalid session SQLite signature", 409)
+        data["sqlite_seed"] = seed["sqlite_image"]
     if previous and "metadata" in previous:
         if data.get("metadata", previous["metadata"]) != previous["metadata"]:
             raise Failure("Conversation metadata cannot change", 409)
@@ -3449,6 +3516,14 @@ async def process(data, env, key, sink=None, validated=None):
         result = await turn.run()
         turn.verify_appends()
         events = turn.events
+    if DEV and SIMULATION and not data.get("cancel") and "model_frames" in data:
+        unused = (
+            result.pop("_unused_frames", 0)
+            if ENGINE == "sdk"
+            else sum(1 for _ in turn.frames)
+        )
+        if unused:
+            events.append(dict(type="unused_model_frames", count=unused))
     seen[data["id"]] = fingerprint
     state = dict(result, version=version + 1, seen=seen, identity=identity)
     state["metadata"] = data.get("metadata", {})
@@ -3512,10 +3587,10 @@ class Default(WorkerEntrypoint):
             length = request.headers.get("Content-Length")
             if length and (not length.isdecimal() or len(length) > 20):
                 raise Failure("Invalid Content-Length", 400)
-            if length and int(length) > 600000:
+            if length and int(length) > REQUEST_LIMIT:
                 raise Failure("Body too large", 413)
             raw = await request.text()
-            if len(raw) > 600000:
+            if len(raw) > REQUEST_LIMIT:
                 raise Failure("Body too large", 413)
             if (
                 "application/x-www-form-urlencoded"

@@ -134,7 +134,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             if not size.isdecimal():
                 raise ValueError()
             n = int(size)
-            if n > 600000:
+            if n > REQUEST_LIMIT:
                 raise OverflowError()
             data = self.rfile.read(n)
             if len(data) != n:
@@ -151,7 +151,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             if not size or any(c not in b"0123456789abcdefABCDEF" for c in size):
                 raise ValueError()
             n = int(size, 16)
-            if n + len(data) > 600000:
+            if n + len(data) > REQUEST_LIMIT:
                 raise OverflowError()
             if not n:
                 # Discard bounded optional trailers, never treat them as headers.

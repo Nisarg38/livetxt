@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an opt-in SDK SQLite database for private conversation memory, signed transfer from closed sessions, and replay checks at each turn.
+- Preserve dates and UUIDs in structured userdata and replay random choices from JSON-compatible sequences. Report unused scripted model responses and fail mismatched CLI test scenarios.
+- Match LiveKit's strict OpenAI tool schemas for required scalar inputs and preserve field order when sending model requests.
+
 - Apply per-reply tool lists, preserve delegated model tool choice and expose mixed text and tool responses to streaming clients.
 - Match LiveKit 1.8.11 tool output formatting and mark unsupported raw object returns as tool errors. This changes the text sent to the model and the tool event payload.
 - Await SDK handoffs after moderation stops a reply. Route direct SDK model calls through the configured simulation or compatible provider and support scripted batches.

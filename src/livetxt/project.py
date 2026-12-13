@@ -68,6 +68,7 @@ class Project:
         append_event=None,
         text_model=None,
         sdk_assets=False,
+        session_sqlite=None,
     ):
         if text_model is not None and (
             not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+", text_model)
@@ -76,6 +77,17 @@ class Project:
             raise ValueError(
                 "--text-model requires a text provider/model ID such as openai/gpt-4o-mini"
             )
+        if session_sqlite is not None and (
+            engine != "sdk"
+            or not re.fullmatch(
+                r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(db|sqlite|sqlite3)",
+                session_sqlite,
+            )
+        ):
+            raise ValueError(
+                "--session-sqlite requires the SDK engine and a relative database filename"
+            )
+        self.session_sqlite = session_sqlite
         self.sdk_assets = sdk_assets and engine == "sdk"
         self.text_model = text_model
         self.replacements = []
@@ -171,6 +183,8 @@ class Project:
             self.errors.append(
                 f"{where}: missing local module {name}. Check the project root and generated source files."
             )
+            return
+        if self.session_sqlite and name == "sqlite3":
             return
         if top in (
             "sqlite3",
@@ -571,8 +585,31 @@ class Project:
                 if not isinstance(node, ast.Call):
                     continue
                 fn = canonical(node.func)
+                if self.session_sqlite and (
+                    fn == "os.makedirs"
+                    or (
+                        fn.endswith(".mkdir")
+                        and fn != "os.mkdir"
+                        and isinstance(node.func, ast.Attribute)
+                    )
+                ):
+                    helper = "__livetxt_sqlite_mkdir__"
+                    if fn == "os.makedirs":
+                        helper = "__livetxt_sqlite_makedirs__"
+                        arguments = node.args
+                    else:
+                        arguments = [node.func.value, *node.args]
+                    replacement = ast.Call(
+                        func=ast.Name(id=helper, ctx=ast.Load()),
+                        args=arguments,
+                        keywords=node.keywords,
+                    )
+                    guards.append((node, ast.unparse(replacement).encode()))
+                    continue
                 if not (
-                    fn == "os.open"
+                    self.session_sqlite
+                    and fn.endswith(".unlink")
+                    or fn == "os.open"
                     or fn.endswith((".write_text", ".write_bytes", ".mkdir"))
                     or (
                         fn.endswith(".open")
@@ -582,7 +619,7 @@ class Project:
                     )
                 ):
                     continue
-                if fn == "os.mkdir":
+                if fn == "os.mkdir" and not self.session_sqlite:
                     continue
                 warning = f"{self.files[name]}:{node.lineno}: {fn} will reject the turn with HTTP 409 in text mode"
                 self.runtime_guards.append(warning)
@@ -834,6 +871,7 @@ class Project:
                     resolved.startswith(("random.", "secrets."))
                     and resolved
                     not in (
+                        "random.choice",
                         "random.randint",
                         "random.random",
                         "random.randrange",

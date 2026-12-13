@@ -8,6 +8,8 @@ LiveTxt packages your existing agent entrypoint for text conversations. Keep run
 
 > Free for noncommercial use. Commercial use outside the license’s permitted purposes requires [prior written permission from Nisarg Patel](COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
 
+Agents that keep private conversation memory in SQLite can use the [SDK database binding](docs/reference.md#conversation-private-sqlite). Shared business records still need a caller-owned store.
+
 ## Run it locally
 
 Use Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22 and npm. Install from this checkout for the 2.0 CLI. The included [offline agent](worker.py) needs no provider key, Cloudflare account or LiveKit server. Initial dependency and runtime downloads require internet access.

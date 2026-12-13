@@ -147,6 +147,11 @@ def run_cases(
                 with response:
                     result = json.load(response)
                     match(response.status, step.get("status", 200), f"turn {n} status")
+                    for event in result.get("events", []):
+                        if event.get("type") == "unused_model_frames":
+                            raise ValueError(
+                                f"Turn {n} left {event['count']} scripted model frame(s) unused"
+                            )
                     match(result, step["expect"], f"turn {n}")
                     if response.status == 200:
                         states[key] = result["state"]

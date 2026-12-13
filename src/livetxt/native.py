@@ -299,6 +299,7 @@ async def native_request(data, previous, identity):
 def native_main():
     # Discard user stdout on the protocol pipe. Terminate at the boundary
     # without running application shutdown handlers on a suspended task.
+    turn = None
     channel = os.dup(1)
     os.dup2(2, 1)
     try:
@@ -310,9 +311,13 @@ def native_main():
         if turn.fault:
             raise turn.fault
         turn.verify_appends()
+        if hasattr(turn, "sqlite_export"):
+            result["sqlite_image"] = turn.sqlite_export()
+        if DEV and SIMULATION and "model_frames" in data:
+            result["_unused_frames"] = sum(1 for _ in turn.frames)
         payload = encode(dict(state=result, events=turn.events))
     except Exception as exc:
-        body, status = error(exc)
+        body, status = error(getattr(turn, "fault", None) or exc)
         payload = encode(dict(body, status=status))
     with os.fdopen(channel, "w") as dest:
         dest.write(payload)
@@ -385,6 +390,18 @@ def sdk_modules(turn):
             ):
                 return
             turn.reject(Failure("Unrecognized local MCP command", 409))
+        if "SESSION_SQLITE" in globals() and event in (
+            "os.mkdir",
+            "sqlite3.enable_load_extension",
+            "sqlite3.load_extension",
+        ):
+            turn.reject(
+                Failure("Unsupported operation with session SQLite: " + event, 409)
+            )
+        if event == "sqlite3.connect" and "SESSION_SQLITE" in globals():
+            if getattr(turn, "sqlite_uri", None) and args[0] == turn.sqlite_uri:
+                return
+            turn.reject(Failure("Undeclared SQLite connection", 409))
         replay = turn.journal.replaying
         if not replay and not fixture and not offline:
             return
@@ -429,7 +446,13 @@ def sdk_modules(turn):
         turn.fault = Failure(f"Unrecorded I/O during {scope}: {event}", 409)
         raise turn.fault
 
-    if turn.journal.replaying or fixture or offline or local_stdio:
+    if (
+        turn.journal.replaying
+        or fixture
+        or offline
+        or local_stdio
+        or "SESSION_SQLITE" in globals()
+    ):
         sys.addaudithook(replay_guard)
 
     def fault(exc):
@@ -440,6 +463,9 @@ def sdk_modules(turn):
         vars(view).update(vars(module))
         vars(view).update(overrides)
         return view
+
+    if "SESSION_SQLITE" in globals():
+        install_session_database(turn, proxy, SESSION_SQLITE, Failure)
 
     class Stream(llm.LLMStream):
         async def _run(self):
@@ -1008,6 +1034,7 @@ def sdk_modules(turn):
                 return cls(**kwargs)
 
             with_groq = with_ollama
+            with_openrouter = with_ollama
 
         inference.LLM = DirectModel
         for name in ("openai", "anthropic", "google", "groq"):
@@ -1106,6 +1133,8 @@ async def sdk_finish(turn):
         while pending:
             turn.event("message", text=pending.pop(0)[1])
         userdata = public_data(getattr(session, "_userdata", None))
+        if hasattr(turn, "sqlite_checkpoint"):
+            turn.sqlite_checkpoint()
         turn.journal.record("sdk.boundary", [agent, userdata, waiting])
         if not turn.journal.advance():
             break

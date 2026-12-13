@@ -1244,8 +1244,9 @@ def test_alias_preflight(tmp_path):
 import datetime as dt
 from os import remove as delete
 from time import time as now
-from random import choice as pick
+from random import choice as pick, shuffle as mix
 def f():
+    mix([0,1])
     dt.datetime.now()
     delete("ignored")
     pick([0,1])
@@ -1257,7 +1258,8 @@ def f():
     assert any(
         "time.time" in w for w in Project(entry, "python", "portable").replay_risks
     )
-    for name in ("os.remove", "random.choice"):
+    assert not any("random.choice" in risk for risk in project.replay_risks)
+    for name in ("os.remove", "random.shuffle"):
         assert any(name in risk for risk in project.replay_risks)
 
 
@@ -1269,12 +1271,16 @@ from uuid import uuid4
 from time import time as now
 import time
 server = AgentServer()
+from random import choice as pick
+options = [{"code": "A"}, {"code": "B"}]
+selected = pick(options)
+assert any(selected is item for item in options)
 initial_tick = time.monotonic()
 stamp = (str(initial_tick), str(now()), str(uuid4()), datetime.utcnow().isoformat(), datetime.now(timezone.utc).isoformat())
 @function_tool
 async def identity() -> str:
     assert time.monotonic() >= initial_tick
-    return "|".join(stamp)
+    return selected["code"] + "|".join(stamp)
 @server.rtc_session()
 async def start(ctx):
     await AgentSession(llm="openai/gpt-4o-mini").start(

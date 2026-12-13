@@ -45,3 +45,39 @@ def test_bad_model_result_fails_before_commit(tmp_path, monkeypatch, reply):
     with pytest.raises(mod.Failure) as exc:
         asyncio.run(mod.process(data, env, "test"))
     assert exc.value.status == 502
+
+
+def test_openai_required_scalar_schema_matches_sdk(tmp_path, monkeypatch):
+    mod = bundle(tmp_path, monkeypatch, APPROVAL.read_text())
+
+    def add(quantity: int):
+        """Add units to the shared cart."""
+
+    def back():
+        """Go back."""
+
+    def optional(quantity: int = 1):
+        """Add one by default."""
+
+    def schema(fn):
+        fn.tool_name = fn.__name__
+        fn.description = fn.__doc__
+        return mod.schema(fn)["function"]
+
+    assert schema(add) == {
+        "name": "add",
+        "strict": True,
+        "description": add.__doc__,
+        "parameters": {
+            "properties": {"quantity": {"type": "integer"}},
+            "required": ["quantity"],
+            "type": "object",
+            "additionalProperties": False,
+        },
+    }
+    assert schema(back)["parameters"] == {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": False,
+    }
+    assert "strict" not in schema(optional)

@@ -65,6 +65,7 @@ def build(
     assets=(),
     append_event=None,
     shared_append=None,
+    session_sqlite=None,
     stdio_action=None,
     stdio_flags=(),
     stdio_unset=(),
@@ -76,6 +77,7 @@ def build(
         append_event=append_event,
         text_model=text_model,
         sdk_assets=bool(assets),
+        session_sqlite=session_sqlite,
     )
     for warning in project.runtime_guards:
         print("Guard:", warning, file=sys.stderr)
@@ -195,6 +197,17 @@ def build(
         )
     if problems := append_blockers(project, shared_append):
         raise ValueError("\n".join(problems))
+    if session_sqlite:
+        print(
+            "SQLite is private to this conversation. No existing database is read or updated.",
+            file=sys.stderr,
+        )
+        runtime = (
+            f"SESSION_SQLITE={session_sqlite!r}\n"
+            + Path(__file__).with_name("sqlite_session.py").read_text()
+            + "\n"
+            + runtime
+        )
     if offline_sdk:
         runtime = "OFFLINE_SDK=True\n" + runtime
     if append_event:
@@ -336,6 +349,7 @@ def select_cloudflare(args):
         and not portable.legacy_sse
         and not args.requirements
         and not args.append_event
+        and not getattr(args, "session_sqlite", None)
         and not args.asset
         and not args.env
     ):
@@ -348,6 +362,7 @@ def select_cloudflare(args):
         append_event=args.append_event,
         text_model=args.text_model,
         sdk_assets=bool(args.asset),
+        session_sqlite=getattr(args, "session_sqlite", None),
     )
     if args.plan:
         for warning in sdk.runtime_guards:
@@ -366,6 +381,8 @@ def select_cloudflare(args):
         reason = "explicit requirements"
     elif args.append_event:
         reason = "file append event policy"
+    elif getattr(args, "session_sqlite", None):
+        reason = "explicit conversation-private SQLite database"
     elif args.asset:
         reason = "explicit SDK assets"
     elif args.env:
@@ -510,7 +527,14 @@ def main():
         metavar="MODULE:TOOL",
         help="Simulated SDK dev only. Route one discovered MCP tool to a signed loopback action handler.",
     )
+    parser.add_argument(
+        "--session-sqlite",
+        metavar="PATH",
+        help="Replay an initially empty, conversation-private SDK database. Never opens a real database file.",
+    )
     args = parser.parse_args()
+    if args.session_sqlite is not None and args.action in ("play", "test"):
+        parser.error("--session-sqlite requires check, build, dev or deploy")
     if (
         args.stdio_flag or args.stdio_unset or args.stdio_action is not None
     ) and args.action != "dev":
@@ -549,14 +573,14 @@ def main():
     if args.asset and not (
         args.engine == "sdk"
         and (
-            args.action in ("build", "deploy")
+            args.action in ("check", "build", "deploy")
             and args.target in ("python", "cloudflare")
             or args.action == "dev"
             and args.target == "python"
         )
     ):
         parser.error(
-            "--asset requires Python SDK dev/build or Cloudflare SDK build/deploy"
+            "--asset requires SDK check, Python SDK dev/build or Cloudflare SDK build/deploy"
         )
     if args.fixture and not (
         dev and args.simulate and args.target == "python" and args.engine == "sdk"
@@ -635,8 +659,12 @@ def main():
                 target,
                 args.engine,
                 append_event=args.append_event,
+                session_sqlite=args.session_sqlite,
+                sdk_assets=bool(args.asset),
                 text_model=args.text_model,
             )
+            if args.asset:
+                read_assets(project, args.asset)
             if args.engine == "sdk":
                 from .fixture import review_id
 
@@ -669,6 +697,7 @@ def main():
             target,
             args.engine,
             fixture=args.fixture,
+            session_sqlite=args.session_sqlite,
             stdio_action=args.stdio_action,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,

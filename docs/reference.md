@@ -207,6 +207,23 @@ livetxt deploy worker.py --append-event results.csv --plan
 - A successful turn returns a `file_append` event containing `id`, `filename` and `text`. The caller must persist the fragment or an outbox entry with the next state, deduplicate on event ID and reject changed content for that ID. Treat the filename as a logical destination. Never join untrusted filenames to a disk path. Replayed turns suppress already recorded events. LiveTxt writes no shared CSV file.
 - Both options work with local Python SDK development and Cloudflare SDK builds. Automatic deploy selects the container path. The SDK still needs its Python dependencies installed. In text mode `Agent.chat_ctx` omits SDK configuration records added on resume. The full session history retains those events. A completed `on_enter` that raised an error fails the turn.
 
+### Conversation-private SQLite
+
+For an SDK agent using a small database as private conversation memory, declare its exact relative path. This opts into an empty in-memory database. LiveTxt never opens or updates a database file at that path.
+
+```bash
+livetxt check worker.py --target python --engine sdk --session-sqlite data/items.db
+livetxt dev worker.py --target python --engine sdk --session-sqlite data/items.db --simulate
+livetxt deploy worker.py --session-sqlite data/items.db --plan
+```
+
+Automatic deployment selects the SDK container. Supply application dependencies with `--requirements` and read-only resources with `--asset` as needed. The worker must initialize its tables on startup. Connections to the declared path share a database inside one SDK turn. The next request reconstructs the database by replaying the signed journal and checks the database digest at each prior boundary. Commit or roll back open transactions before returning.
+
+- Return the complete signed `state` on each turn. For a **new** conversation after `end: true`, optionally supply the prior closed state in `sqlite_seed` instead of `state`, on the first turn only. Use the same build, channel, conversation ID, sender, recipient and authenticated text identity. A seed carries the database forward. Chat history starts fresh. Use a new request ID and preserve the original seed on an identical retry.
+- A database image is compressed and encoded in `state.sqlite_image`. Signatures protect integrity. The caller can read the data, including private fields. Store it on a trusted server. The raw database limit is 1 MiB and the total state limit is 500,000 characters, including the replay journal and any initial seed.
+- Use one authoritative caller per conversation. Serialize requests and atomically persist the next state, inbound ID and outgoing messages. Concurrent branches can lose updates. A process exit before the caller saves state discards private commits. External writes still require their own idempotency mechanism.
+- This mode cannot provide a shared inventory, cross-user transactions, imported database files or a durable server-side ledger. Use a caller-owned service for those. Undeclared paths, attachments, file deletion, many pragmas and nondeterministic SQL functions fail the turn. Supported SQL clocks include `datetime('now')`, `CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`, including column defaults. Creating the declared parent with `Path.mkdir` or `os.makedirs` and `exist_ok=True` is virtual. SQLite bundles accept request bodies up to 1,100,000 bytes so a retry can carry both the seed and the new state. Run trusted code only.
+
 ### Build and deployment
 
 ```sh
