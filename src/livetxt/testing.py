@@ -99,7 +99,14 @@ def match(actual, expected, path):
 
 
 def run_cases(
-    worker, target, cases, engine="portable", requirements=None, *, text_model=None
+    worker,
+    target,
+    cases,
+    engine="portable",
+    requirements=None,
+    *,
+    text_model=None,
+    end_call="refuse",
 ):
     steps = json.loads(cases.read_text())
     if not isinstance(steps, list) or not steps:
@@ -121,6 +128,8 @@ def run_cases(
             engine,
             "--simulate",
         ]
+        if end_call != "refuse":
+            command.extend(["--end-call", end_call])
         if text_model:
             command.extend(["--text-model", text_model])
         if requirements:

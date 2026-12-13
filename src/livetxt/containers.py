@@ -79,6 +79,8 @@ def local_edge(root, args, name, wrangler):
         "--name",
         name,
     ]
+    if getattr(args, "end_call", "refuse") == "close":
+        command.extend(["--end-call", "close"])
     if getattr(args, "guard_io", False):
         command.append("--guard-io")
     if args.guard_realtime:

@@ -240,28 +240,79 @@ class Agent(Options):
         pass
 
 
-class EndCallTool:
+class CloseReason(str, Enum):
+    USER_INITIATED = "user_initiated"
+    ERROR = "error"
+    JOB_SHUTDOWN = "job_shutdown"
+    PARTICIPANT_DISCONNECTED = "participant_disconnected"
+    TASK_COMPLETED = "task_completed"
+
+
+class Toolset:
+    class ToolCalledEvent(Options):
+        pass
+
+    class ToolCompletedEvent(Options):
+        pass
+
+
+class EndCallTool(Toolset):
+    @property
+    def tools(self):
+        return [self]
+
     id = "end_call"
     tool_name = "end_call"
-    description = "Request end of conversation"
+    # LiveKit Agents 1.8.11 beta/tools/end_call.py, Apache-2.0 (see NOTICE).
+    description = """
+Ends the current call and disconnects immediately.
+
+Call when:
+- The user clearly indicates they are done (e.g., “that’s all, bye”).
+
+Do not call when:
+- The user asks to pause, hold, or transfer.
+- Intent is unclear.
+
+This is the final action the agent can take.
+Once called, no further interaction is possible with the user.
+Don't generate any other text or response when the tool is called.
+"""
 
     def __init__(
         self,
         *,
         extra_description="",
         delete_room=True,
-        end_instructions=None,
+        end_instructions="say goodbye to the user",
         ignore_on_enter=False,
         on_tool_called=None,
         on_tool_completed=None,
     ):
         self.extra_description = extra_description
         self.delete_room = delete_room
-        if extra_description:
-            self.description += " " + extra_description
+        self.end_instructions = end_instructions
+        self.flags = ToolFlag.IGNORE_ON_ENTER if ignore_on_enter else ToolFlag.NONE
+        self.on_tool_called = on_tool_called
+        self.on_tool_completed = on_tool_completed
+        self.description += "\n" + extra_description
 
-    async def __call__(self):
-        raise Failure("Voice termination unavailable", 409)
+    async def __call__(self, ctx):
+        turn = ctx.session.turn
+        turn.begin_text_close()
+        try:
+            if self.on_tool_called:
+                await self.on_tool_called(
+                    Toolset.ToolCalledEvent(ctx=ctx, arguments={})
+                )
+            event = Toolset.ToolCompletedEvent(ctx=ctx, output=self.end_instructions)
+            if self.on_tool_completed:
+                await self.on_tool_completed(event)
+            return turn.finish_close_tool(event.output, Agent)
+        except Failure as exc:
+            turn.reject(exc)
+        except Exception:
+            turn.reject(Failure("EndCallTool callback failed", 409))
 
 
 class Server(Options):
@@ -508,8 +559,19 @@ class EventEmitter(Options):
 
         return register(callback) if callback else register
 
+    def once(self, event, callback=None):
+        def register(fn):
+            def invoke(*args):
+                self._handlers[event].remove(invoke)
+                return fn(*args)
+
+            self.on(event, invoke)
+            return fn
+
+        return register(callback) if callback else register
+
     async def emit(self, kind, **kw):
-        for f in getattr(self, "_handlers", {}).get(kind, []):
+        for f in list(getattr(self, "_handlers", {}).get(kind, [])):
             await resolve(f(Options(type=kind, **kw)))
 
 
@@ -597,6 +659,8 @@ class SessionBase(EventEmitter):
             await self.drain()
 
     def update_agent(self, agent):
+        if getattr(self.turn, "ending_text", False):
+            self.turn.reject(Failure("Cannot hand off during text closure", 409))
         if getattr(self, "in_tool", False):
             self.next_agent = agent
             return Handle(lambda: resolve(None))
@@ -782,6 +846,16 @@ class SessionBase(EventEmitter):
             calls = frame.get("calls", [frame])
             if not isinstance(calls, list) or not calls or len(calls) > 16:
                 raise Failure("Invalid tool batch", 502)
+            if getattr(self.turn, "ending_text", False):
+                self.turn.reject(Failure("Tool requested after text closure", 409))
+            if len(calls) > 1 and any(
+                isinstance(c, dict)
+                and isinstance(tools.get(c.get("name")), EndCallTool)
+                for c in calls
+            ):
+                self.turn.reject(
+                    Failure("EndCallTool must be the only tool in its batch", 409)
+                )
             stop = True
             for call in calls:
                 if not await self.invoke(call, tools):
@@ -1100,7 +1174,17 @@ class Snapshot:
         self.ids, self.nodes = {}, []
         self.types = {
             c.__name__: c
-            for c in (Agent, Options, OpenAI, Realtime, EndCallTool, History, Message)
+            for c in (
+                Agent,
+                Options,
+                OpenAI,
+                Realtime,
+                EndCallTool,
+                History,
+                Message,
+                ToolFlag,
+                CloseReason,
+            )
         }
         if hasattr(turn, "text_model"):
             self.types["TextModel"] = turn.text_model
@@ -1121,9 +1205,20 @@ class Snapshot:
     def tool_ref(self, agent, tool):
         # Resolve identity at save time. Display names are scoped to a toolset.
         if isinstance(tool, EndCallTool):
+            if tool.end_instructions is not None and not isinstance(
+                tool.end_instructions, str
+            ):
+                raise NeedsReplay("Rebind dynamic closing instructions")
+            if tool.on_tool_called or tool.on_tool_completed:
+                raise NeedsReplay("Rebind EndCallTool callbacks through replay")
             return [
                 "builtin",
-                [tool.extra_description, tool.delete_room],
+                [
+                    tool.extra_description,
+                    tool.delete_room,
+                    tool.end_instructions,
+                    bool(tool.flags & ToolFlag.IGNORE_ON_ENTER),
+                ],
                 tool.tool_name,
             ]
         if inspect.ismethod(tool) and tool.__self__ is agent:
@@ -1153,7 +1248,12 @@ class Snapshot:
         elif module == "method":
             tool = getattr(agent, key, None)
         else:
-            tool = EndCallTool(extra_description=key[0], delete_room=key[1])
+            tool = EndCallTool(
+                extra_description=key[0],
+                delete_room=key[1],
+                end_instructions=key[2],
+                ignore_on_enter=key[3],
+            )
         if getattr(tool, "tool_name", None) != expected:
             raise Failure("Snapshot tool binding changed", 409)
         return tool
@@ -2541,6 +2641,22 @@ class Turn:
         self.appended_values = []
         self.frames = iter(data.get("model_frames", []))
 
+    def begin_text_close(self):
+        if not globals().get("END_CALL_CLOSE"):
+            self.reject(Failure("Voice termination unavailable", 409))
+        if getattr(self, "ending_text", False):
+            self.reject(Failure("Repeated EndCallTool invocation", 409))
+        self.ending_text = True
+        self.journal.request["end"] = True
+
+    def finish_close_tool(self, output, agent_type):
+        if any(isinstance(item, agent_type) for item in (output if isinstance(output, tuple) else (output,))):
+            self.reject(Failure("Cannot hand off during text closure", 409))
+        return output
+
+    def close_reason(self):
+        return getattr(self, "shutdown_reason", "user_initiated" if getattr(self, "ending_text", False) else "end")
+
     def verify_setup(self):
         if self.restore_setup and (
             self.setup_index != len(self.setup)
@@ -2804,6 +2920,7 @@ class Turn:
                 MCPToolset=MCPToolset, MCPServerHTTP=MCPServerHTTP, MCPToolOptions=dict
             ),
             ToolFlag=ToolFlag,
+            Toolset=Toolset,
             function_tool=function_tool,
             ToolError=ToolError,
             ChatContext=History,
@@ -2933,6 +3050,7 @@ class Turn:
             ),
             SpeechCreatedEvent=Options,
             CloseEvent=Options,
+            CloseReason=CloseReason,
             ErrorEvent=Options,
             function_tool=function_tool,
             get_job_context=lambda required=True: turn.ctx,
@@ -3587,12 +3705,16 @@ class Turn:
             self.settled()
             self.journal.advance()
         if self.journal.request.get("end"):
+            if isinstance(s.current_agent, TextTask) and not s.current_agent.done():
+                self.reject(Failure("Task still pending", 409))
             if hasattr(s.current_agent, "on_exit"):
                 await s.current_agent.on_exit()
+            await s.drain()
+            await s.emit("close", reason=CloseReason.USER_INITIATED, error=None)
             await self.disconnect_room()
             for cb in self.callbacks:
                 await resolve(
-                    cb(getattr(self, "shutdown_reason", "end"))
+                    cb(self.close_reason())
                     if inspect.signature(cb).parameters
                     else cb()
                 )

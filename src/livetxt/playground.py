@@ -169,7 +169,13 @@ def play(args, name):
     with tempfile.TemporaryDirectory(dir=runtime) as scratch:
         try:
             os.chdir(scratch)
-            root = build(worker, name, target=args.target, engine=args.engine)
+            root = build(
+                worker,
+                name,
+                target=args.target,
+                engine=args.engine,
+                end_call=getattr(args, "end_call", "refuse"),
+            )
         finally:
             os.chdir(directory)
         if args.target == "workers":

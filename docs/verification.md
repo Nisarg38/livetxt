@@ -112,11 +112,14 @@ Run the following commands from the project root. The last two commands use an u
 ```sh
 python -m pytest -q tests/test_conformance.py
 python tests/workerd_conformance.py
+python tests/upstream_close.py
 git clone https://github.com/livekit-examples/python-agents-examples.git ../python-agents-examples
 git -C ../python-agents-examples checkout --detach 2d0b212b2dfefd46f32eabfd49b03938f4872048
 python tests/upstream_conformance.py ../python-agents-examples
 python tests/upstream_state.py ../python-agents-examples --workers
 ```
+
+The standalone `upstream_close.py` check hash-verifies the upstream basic agent and compares greeting, weather lookup and farewell against a continuous LiveKit Agents 1.8.11 session. It runs release bundles on local workerd and both CPython engines with a scripted loopback OpenAI endpoint. It compares conversation history, tool arguments, outputs and closure, checks retries and refuses late input. The reference records the shutdown request and skips room deletion. This test uses no live model or phone service.
 
 The six fast examples exercise a tool with random output across a cold restart and shutdown from inside a tool. Four portable examples exercise content moderation, model output rewriting and participant-based instructions. These checks execute seven turns in total. The separate local workerd tests cover UTF-8 asset inclusion, invalid state before streaming, a default model delta and the reply before an agent handoff.
 

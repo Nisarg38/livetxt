@@ -182,7 +182,8 @@ class Bot(Agent):
     assert status == 200 and body["messages"] == [], body
 
 
-def test_sdk_end_call_retains_original_model_description():
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_sdk_end_call_retains_original_model_description(engine):
     from livekit.agents.beta.tools import EndCallTool
 
     extra = "Only after the customer confirms."
@@ -200,7 +201,7 @@ class Bot(Agent):
     ) as mock:
         ((status, body),) = run_agent(
             source,
-            engine="sdk",
+            engine=engine,
             simulate=False,
             turns=[{"input": "Hello"}],
             env_extra={

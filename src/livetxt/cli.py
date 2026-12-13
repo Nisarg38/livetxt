@@ -103,7 +103,10 @@ def build(
     mcp_env=None,
     stdio_flags=(),
     stdio_unset=(),
+    end_call="refuse",
 ):
+    if end_call not in ("refuse", "close"):
+        raise ValueError("Expected --end-call refuse or close")
     project = Project(
         path,
         target,
@@ -359,6 +362,8 @@ def build(
                 "Assets require Python or Cloudflare SDK builds without fixtures"
             )
         runtime = f"SDK_ASSETS={read_assets(project, assets or [])!r}\n" + runtime
+    if end_call == "close":
+        runtime = "END_CALL_CLOSE = True\n" + runtime
     revision = hashlib.sha256(
         (
             runtime
@@ -601,6 +606,12 @@ def main():
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
     parser.add_argument(
+        "--end-call",
+        choices=["refuse", "close"],
+        default="refuse",
+        help="Map LiveKit EndCallTool to text closure without room deletion (default: refuse).",
+    )
+    parser.add_argument(
         "--guard-io",
         action="store_true",
         help="SDK only. Guard dormant AWS and LiveKit API clients and reject undeclared file reads.",
@@ -748,6 +759,11 @@ def main():
     ):
         parser.error(
             "--guard-realtime requires check, build, dev or deploy without a fixture or --text-model"
+        )
+    if args.end_call == "close":
+        print(
+            "EndCallTool closes text only. No call or room will be terminated.",
+            file=sys.stderr,
         )
     automatic = args.action == "deploy" and args.target is None and args.engine is None
     if args.plan and not automatic:
@@ -897,6 +913,7 @@ def main():
                 args.engine,
                 args.requirements,
                 text_model=args.text_model,
+                end_call=args.end_call,
             )
             return
         if args.cases:
@@ -936,6 +953,7 @@ def main():
                 report["shared_append"] = args.shared_append
             if target == "python" and args.engine == "sdk":
                 report["review_id"] = fingerprint
+            report["end_call"] = args.end_call
             report["engine"] = args.engine
             if args.engine == "sdk":
                 report["state"] = "bounded SDK replay"
@@ -961,6 +979,7 @@ def main():
             mcp_env=args.mcp_env,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
+            end_call=args.end_call,
             offline_sdk=args.offline_sdk,
             text_model=args.text_model,
             assets=args.asset,

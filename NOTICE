@@ -27,3 +27,9 @@ src/livetxt/workflows/*.txt
   These are unchanged Python sources with .txt extensions. The portable builder
   substitutes request-local text APIs for SDK-relative imports and Field metadata
   in the generated program. Original license terms apply to the upstream code.
+
+src/livetxt/runtime.py, EndCallTool.description
+  Unmodified END_CALL_DESCRIPTION from LiveKit Agents 1.8.11
+  Copyright LiveKit, Inc. and contributors
+  https://github.com/livekit/agents/blob/agents%401.8.11/livekit-agents/livekit/agents/beta/tools/end_call.py
+  Apache License 2.0, included in examples/LICENSE

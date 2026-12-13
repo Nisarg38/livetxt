@@ -145,6 +145,7 @@ def run_agent(
     env_extra=None,
     extra_files=None,
     run_from_other_cwd=False,
+    end_call="refuse",
 ):
     """Build and dispatch HTTP turns against a worker path or inline Python source."""
     orig_cwd = os.getcwd()
@@ -178,6 +179,7 @@ def run_agent(
                 simulate=simulate,
                 target="python",
                 engine=engine,
+                end_call=end_call,
             )
             if run_from_other_cwd:
                 os.chdir(run_td)

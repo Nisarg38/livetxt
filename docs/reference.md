@@ -26,7 +26,15 @@ A Worker that imports Pydantic uses uvx and pinned pywrangler to sync Pydantic 2
 
 Use `on_user_turn_completed(turn_ctx, new_message)` to inject retrieval results into the current generation. Edits to that temporary context expire before the next user turn. Use `update_chat_ctx()` for deliberate changes to the agent's history. A completed portable task returns its new user and assistant messages to the parent. Its private tool exchanges stay local to the task.
 
-The SDK adapter waits for unawaited greeting and moderation speech before sending the response. Calling `shutdown(drain=False)` interrupts queued speech and prevents further model output. Constructing an `EndCallTool` with voice options is supported. Invoking it returns a conflict because no call exists.
+The SDK adapter waits for unawaited greeting and moderation speech before sending the response. Calling `shutdown(drain=False)` interrupts queued speech and prevents further model output. By default, an agent can construct LiveKit’s `EndCallTool` but invoking it returns HTTP 409 because no voice call exists.
+
+### Closing a text conversation
+
+Use `livetxt dev worker.py --end-call close` to let the built-in tool end a text conversation. Pass the same option to `build`, `test` or `deploy` for that behavior. The policy is part of the bundle revision. A request cannot enable it or resume a state issued under the other policy.
+
+Both engines run the tool callbacks, use the resulting instructions for the farewell (unless the output is `None`), and run session cleanup. The default shutdown reason for this tool is `user_initiated`. Explicit job shutdown takes precedence. The response ends with a `closed` event and `state.closed=true`. No room deletion, SIP operation or carrier hangup is attempted, even with `delete_room=True`. A mixed batch containing this tool, a later tool request during farewell or an attempted handoff from its callbacks fails with HTTP 409.
+
+Persist the returned state before delivering the farewell. Repeating the last request with that state returns a duplicate with no new output. A fresh message against a closed conversation returns HTTP 409. Retrying from older state can run callbacks again. Use durable idempotency keys for any external writes in cleanup or callbacks. Portable agents with custom callbacks can require bounded replay.
 
 An inbound message goes through `on_user_turn_completed`. A programmatic `generate_reply(user_input=...)` skips that hook. On portable, `generate_reply` accepts a temporary `chat_ctx`, a list of tool names in `tools` and a first-generation `tool_choice`. An empty list offers no tools. The portable runtime honors `ToolFlag.IGNORE_ON_ENTER` for greeting generation. It accepts `ToolFlag.CANCELLABLE` but cannot interrupt an already executing synchronous tool. A tool that calls `session.update_agent()` leaves the current agent in charge of the follow-up reply, then enters the requested agent.
 

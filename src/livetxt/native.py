@@ -699,6 +699,71 @@ def sdk_modules(turn):
             kw["llm"] = Model(kw.get("llm"))
         return kw
 
+    def guard_close_node(node):
+        # Inspect the final node output. A custom node can add, split or remove
+        # provider calls. The SDK starts tools while chunks are still arriving.
+        from functools import wraps
+
+        @wraps(node)
+        def checked(chat_ctx, tools, model_settings):
+            response = node(chat_ctx, tools, model_settings)
+            if asyncio.iscoroutine(response):
+
+                async def awaited():
+                    result = await response
+                    return (
+                        stream(result, tools)
+                        if hasattr(result, "__aiter__")
+                        else result
+                    )
+
+                return awaited()
+            return (
+                stream(response, tools) if hasattr(response, "__aiter__") else response
+            )
+
+        async def stream(response, tools):
+            buffered = []
+            names = []
+            try:
+                async for chunk in response:
+                    delta = getattr(chunk, "delta", None)
+                    calls = getattr(delta, "tool_calls", None) or ()
+                    if calls and getattr(turn, "ending_text", False):
+                        turn.reject(Failure("Tool requested after text closure", 409))
+                    names.extend(c.name for c in calls)
+                    if (
+                        len(names) > 1
+                        and "end_call" in names
+                        and any(
+                            isinstance(
+                                getattr(getattr(t, "_func", None), "__self__", None),
+                                TextEndCall,
+                            )
+                            for t in tools
+                        )
+                    ):
+                        turn.reject(
+                            Failure(
+                                "EndCallTool must be the only tool in its batch", 409
+                            )
+                        )
+                    if not names:
+                        yield chunk
+                    elif len(buffered) >= 4096:
+                        turn.reject(
+                            Failure("Too many chunks after tool selection", 413)
+                        )
+                    else:
+                        buffered.append(chunk)
+                for chunk in buffered:
+                    yield chunk
+            finally:
+                if hasattr(response, "aclose"):
+                    await resolve(response.aclose())
+
+        return checked
+
     class TextHistory:
         def __init__(self, **kw):
             self._text_servers = kw.pop("mcp_servers", agents.NOT_GIVEN)
@@ -707,6 +772,14 @@ def sdk_modules(turn):
             if tools:
                 kw["tools"] = [t for t in tools if not isinstance(t, MCPToolset)]
             super().__init__(**kw)
+            # Wrap inherited nodes and any later instance-level replacement.
+            if "llm_node" not in vars(self):
+                self.llm_node = self.llm_node
+
+        def __setattr__(self, name, value):
+            if name == "llm_node" and callable(value):
+                value = guard_close_node(value)
+            super().__setattr__(name, value)
 
         async def update_tools(self, tools):
             if self._activity is None:
@@ -817,6 +890,11 @@ def sdk_modules(turn):
             if getattr(self, "_closing_text", False):
                 await super().drain()
 
+        def update_agent(self, agent):
+            if getattr(turn, "ending_text", False):
+                turn.reject(Failure("Cannot hand off during text closure", 409))
+            return super().update_agent(agent)
+
         def shutdown(self, *, drain=True):
             if not drain:
                 turn.abort_generation = True
@@ -892,7 +970,19 @@ def sdk_modules(turn):
         # Keep the SDK's model-facing schema, flags and custom instructions.
         # Only the actual room operation is unavailable to a text session.
         async def _end_call(self, ctx: agents.RunContext):
-            turn.reject(Failure("Voice termination unavailable", 409))
+            turn.begin_text_close()
+            try:
+                output = await super()._end_call(ctx)
+                return turn.finish_close_tool(output, agents.Agent)
+            except Failure as exc:
+                turn.reject(exc)
+            except Exception:
+                turn.reject(Failure("EndCallTool callback failed", 409))
+
+        def _on_session_close(self, ev):
+            # The text runner owns shutdown callbacks. Never register the
+            # SDK's room deletion callback or terminate a LiveKit process.
+            pass
 
     class TextTransfer:
         def __init__(self, *args, **kwargs):
@@ -1288,7 +1378,7 @@ async def sdk_finish(turn):
         await turn.entry_task
         for cb in turn.callbacks:
             await resolve(
-                cb(getattr(turn, "shutdown_reason", "end"))
+                cb(turn.close_reason())
                 if inspect.signature(cb).parameters
                 else cb()
             )
