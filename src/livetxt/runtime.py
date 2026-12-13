@@ -1630,7 +1630,7 @@ def http_adapter(turn, *, mcp=False, discovery=False):
 
             def restore(value):
                 if discovery and isinstance(value, dict) and "catalog_z" in value:
-                    value = unpack_catalog(value["catalog_z"])
+                    value = unpack_catalog(value["catalog_z"], turn)
                 if action:
                     if isinstance(value, dict):
                         reject_action(
@@ -1663,6 +1663,12 @@ def http_adapter(turn, *, mcp=False, discovery=False):
                     raise ConnectError("Upstream connection failed", 502)
                 return Reply(*value)
 
+            # Signed MCP discovery is read-only and can interleave with
+            # application setup. Keep both sequences strict within their lane.
+            catalog_setup = setup and discovery and json.get("method") in (
+                "initialize", "notifications/initialized", "ping", "tools/list"
+            )
+
             def remember(value):
                 stored = value
                 if (
@@ -1670,20 +1676,26 @@ def http_adapter(turn, *, mcp=False, discovery=False):
                     and json.get("method") == "tools/list"
                     and isinstance(value, list)
                 ):
-                    stored = pack_catalog(value)
+                    stored = pack_catalog(value, turn)
                 if setup:
-                    turn.setup.append([key, stored])
+                    entries.append([key, stored])
                 else:
                     tape.record("http", key, stored)
                 return restore(value)
 
             if setup:
-                n = turn.setup_index
-                turn.setup_index += 1
+                if catalog_setup:
+                    entries = turn.mcp_setup
+                    n = turn.mcp_setup_index
+                    turn.mcp_setup_index += 1
+                else:
+                    entries = turn.setup
+                    n = turn.setup_index
+                    turn.setup_index += 1
                 if turn.restore_setup:
-                    if n >= len(turn.setup) or turn.setup[n][0] != key:
+                    if n >= len(entries) or entries[n][0] != key:
                         turn.reject(Failure("Setup HTTP replay diverged", 409))
-                    return restore(turn.setup[n][1])
+                    return restore(entries[n][1])
             elif tape.replaying:
                 return restore(tape.record("http", key))
             elif turn.booting and turn.previous:
@@ -2516,6 +2528,8 @@ class Turn:
         self.restore_setup = previous is not None
         self.setup = (previous or {}).get("setup", [])
         self.setup_index = 0
+        self.mcp_setup = (previous or {}).get("mcp_setup", [])
+        self.mcp_setup_index = 0
         self.scheduled_depth = 0
         self.suspended = False
         self.journal = Journal(data, previous, self.reject)
@@ -2525,6 +2539,13 @@ class Turn:
         self.sink = sink
         self.appended_values = []
         self.frames = iter(data.get("model_frames", []))
+
+    def verify_setup(self):
+        if self.restore_setup and (
+            self.setup_index != len(self.setup)
+            or self.mcp_setup_index != len(self.mcp_setup)
+        ):
+            self.reject(Failure("Setup HTTP history incomplete", 409))
 
     def in_setup(self):
         return not hasattr(self, "session") or (
@@ -3550,8 +3571,7 @@ class Turn:
         await self.server.entrypoint_fnc(self.ctx)
         if getattr(self, "fault", None):
             raise self.fault
-        if self.restore_setup and self.setup_index != len(self.setup):
-            raise Failure("Setup HTTP history incomplete", 409)
+        self.verify_setup()
         self.booting = False
         if not hasattr(self, "session"):
             raise Failure("Entrypoint did not start AgentSession")

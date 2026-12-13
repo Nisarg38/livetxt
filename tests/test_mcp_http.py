@@ -521,3 +521,82 @@ def test_catalog_replay_roundtrip():
     packed = pack_catalog(original)
     assert len(json.dumps(packed)) < len(text) // 4
     assert unpack_catalog(packed["catalog_z"]) == original
+
+
+def test_catalog_dictionary_is_private_and_preserves_changes():
+    import hashlib
+    import zlib
+    from types import SimpleNamespace
+
+    from livetxt.mcp_http import pack_catalog, unpack_catalog
+
+    live = [SimpleNamespace(), SimpleNamespace()]
+    cold = [SimpleNamespace(), SimpleNamespace()]
+    tapes = [[], []]
+    for n in range(3):
+        for i in range(2):
+            text = "".join(
+                hashlib.sha256(f"{i}-{j}".encode()).hexdigest() for j in range(220)
+            )
+            response = [200, text + str(n), {"date": str(n)}, None]
+            blob = pack_catalog(response, live[i])["catalog_z"]
+            tapes[i].append((blob, response))
+            if n:
+                assert len(blob) < len(tapes[i][0][0]) // 10
+    for n in range(3):
+        for i in (1, 0):
+            blob, response = tapes[i][n]
+            assert unpack_catalog(blob, cold[i]) == response
+    with pytest.raises(zlib.error):
+        unpack_catalog(tapes[0][1][0])
+
+
+def test_discovery_replays_independently_of_setup_lookup(tmp_path, monkeypatch):
+    import asyncio
+    import runpy
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    root = build(
+        project(tmp_path), "shop", target="python", engine="sdk", mcp_http="shop.server"
+    )
+    mod = SimpleNamespace(**runpy.run_path(str(root / "main.py")))
+    url = "https://example.invalid/mcp"
+
+    def record(method):
+        body = mod.encode({"method": method})
+        key = mod.digest(
+            ["POST", url, {"content-type": "application/json"}, body, False, False]
+        )
+        return [key, [200, method, {}, None]]
+
+    prior = {
+        "history": [],
+        "active_history": [],
+        "snapshot": None,
+        "setup": [record("lookup")],
+        "mcp_setup": [record("initialize"), record("tools/list")],
+    }
+
+    async def resume(order):
+        turn = mod.Turn({"id": "2"}, SimpleNamespace(), prior, "identity", None)
+        for method in order:
+            client = mod.http_adapter(turn, discovery=method != "lookup").AsyncClient()
+            response = await client.post(url, json={"method": method})
+            assert response.text == method
+        turn.verify_setup()
+
+    for valid in (
+        ["initialize", "lookup", "tools/list"],
+        ["lookup", "initialize", "tools/list"],
+    ):
+        asyncio.run(resume(valid))
+    for invalid in (
+        ["initialize", "lookup"],
+        ["initialize", "tools/list"],
+        ["tools/list", "initialize", "lookup"],
+        ["initialize", "changed"],
+    ):
+        with pytest.raises(mod.Failure) as exc:
+            asyncio.run(resume(invalid))
+        assert exc.value.status == 409

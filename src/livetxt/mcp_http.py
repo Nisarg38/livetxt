@@ -22,18 +22,37 @@ if TYPE_CHECKING:
     MCP_CALLER_ENV: bool = False
 
 
-def pack_catalog(response):
-    """Keep each live schema check, including wire order, within the replay budget."""
+def pack_catalog(response, turn=None):
+    """Reuse the first compressed catalog in this conversation, never across users."""
     raw = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode()
     if len(raw) < 1024:
         return response
-    data = base64.b64encode(zlib.compress(raw)).decode()
-    return {"catalog_z": data} if len(data) + 32 < len(raw) else response
+    seed = getattr(turn, "catalog_seed", b"")
+    codec = zlib.compressobj(zdict=seed)
+    data = base64.b64encode(codec.compress(raw) + codec.flush()).decode()
+    if len(data) + 32 >= len(raw):
+        return response
+    if turn is not None and not seed:
+        turn.catalog_seed = raw[-32768:]
+    return {"catalog_z": data}
 
 
-def unpack_catalog(data):
-    # Only called for authenticated state from this revision.
-    return json.loads(zlib.decompress(base64.b64decode(data)))
+def unpack_catalog(data, turn=None):
+    # Replay consumes the same authenticated sequence of complete responses.
+    seed = getattr(turn, "catalog_seed", b"")
+    codec = zlib.decompressobj(zdict=seed)
+    try:
+        raw = codec.decompress(base64.b64decode(data, validate=True)) + codec.flush()
+        if not codec.eof or codec.unused_data:
+            raise ValueError("Incomplete or trailing catalog data")
+        value = json.loads(raw)
+    except (ValueError, zlib.error):
+        if turn is not None:
+            turn.reject(Failure("MCP catalog replay diverged", 409))
+        raise
+    if turn is not None and not seed:
+        turn.catalog_seed = raw[-32768:]
+    return value
 
 
 def install_mcp_http(turn, proxy):

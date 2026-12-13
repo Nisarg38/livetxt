@@ -855,8 +855,7 @@ def sdk_modules(turn):
             self._tools = await session_tools(
                 turn, self.tools, llm.function_tool, llm.ToolError
             )
-            if turn.restore_setup and turn.setup_index != len(turn.setup):
-                turn.reject(Failure("Setup HTTP history incomplete", 409))
+            turn.verify_setup()
             turn.session = self
 
             @self.on("error")
@@ -1299,6 +1298,7 @@ async def sdk_finish(turn):
         mode="replay",
         engine="sdk",
         setup=turn.setup,
+        **({"mcp_setup": turn.mcp_setup} if turn.mcp_setup else {}),
         journal=turn.journal.save(),
         agent=agent,
         history=history,
@@ -1315,8 +1315,7 @@ async def sdk_entry(turn):
     await asyncio.wait((job, turn.close_ready), return_when=asyncio.FIRST_COMPLETED)
     if job.done():
         await job
-    if turn.restore_setup and turn.setup_index != len(turn.setup):
-        raise Failure("Setup HTTP history incomplete", 409)
+    turn.verify_setup()
     if not hasattr(turn, "session"):
         raise Failure("Entrypoint did not start AgentSession")
     turn.booting = False
