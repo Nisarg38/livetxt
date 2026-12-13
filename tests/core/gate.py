@@ -119,6 +119,12 @@ def script():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from demo import script as make_model
     from livekit.agents import NOT_GIVEN
+    from livekit.agents.llm.utils import build_legacy_openai_schema
+
+    def describe(tool):
+        if hasattr(tool.info, "raw_schema"):
+            return tool.info.raw_schema
+        return build_legacy_openai_schema(tool, internally_tagged=True)
 
     model = make_model()
     model.inputs = []
@@ -129,6 +135,9 @@ def script():
             dict(
                 history=history(chat_ctx.to_dict()),
                 tools=sorted(tool.info.name for tool in tools or []),
+                schemas=json.loads(
+                    json.dumps([describe(tool) for tool in tools or []])
+                ),
                 choice="(unset)"
                 if kwargs.get("tool_choice") is NOT_GIVEN
                 else kwargs.get("tool_choice"),
