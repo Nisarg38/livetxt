@@ -953,3 +953,39 @@ def test_package_openai_agent_dependency(tmp_path):
         assert [s for s in lines if s.startswith("livekit-plugins-openai")] == [
             requirement
         ]
+
+
+@pytest.mark.parametrize("model", ["RealtimeModel", "DuplexModel"])
+def test_voice_constructor_alias_is_sticky(tmp_path, model, monkeypatch):
+    monkeypatch.delenv("LIVEKIT_API_KEY", raising=False)
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(f"""
+from livekit.agents import Agent, AgentSession, AgentServer, cli
+from livekit.agents.inference import {model} as Voice
+
+class Example(Agent):
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        try:
+            Voice("unused")
+        except Exception:
+            yield "No voice available"
+
+server = AgentServer()
+
+@server.rtc_session()
+async def job(ctx):
+    session = AgentSession(llm="openai/gpt-4.1-mini")
+    await session.start(agent=Example(instructions="Example"))
+
+if __name__ == "__main__":
+    cli.run_app(server)
+""")
+    with pytest.raises(TurnError, match="Realtime model unavailable") as error:
+        run_turn(
+            worker,
+            {"conversation": "alias", "id": "1", "input": "hello"},
+            key=secrets.token_bytes(32),
+        )
+    assert error.value.status == 422

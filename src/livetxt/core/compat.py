@@ -1,6 +1,5 @@
 """All SDK host adaptations. This module is loaded only in a disposable child."""
 
-import ast
 import asyncio
 import importlib
 import inspect
@@ -16,7 +15,7 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
-from .policy import mixed_models, voice_model
+from .policy import voice_model
 from .state import (
     Unsupported,
     data_of,
@@ -163,7 +162,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
             ):
                 kwargs.pop(key, None)
             model = kwargs.get("llm")
-            if isinstance(model, (str, llm.RealtimeModel)):
+            if isinstance(model, (str, llm.RealtimeModel, llm.DuplexModel)):
                 require_text(model)
             self.unconfigured = (
                 isinstance(model, str)
@@ -192,7 +191,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
             super().emit(event, arg)
 
         async def _update_activity(self, agent, **kw):
-            if isinstance(agent.llm, llm.RealtimeModel):
+            if isinstance(agent.llm, (llm.RealtimeModel, llm.DuplexModel)):
                 require_text(agent.llm)
             if (
                 self.unconfigured
@@ -296,8 +295,17 @@ async def open_worker(file, request, prior, model_factory, config_key):
         def generate_reply(self, **kwargs):
             return self._speech(super().generate_reply, **kwargs)
 
+    def refuse_voice(cls, *args, **kwargs):
+        errors.append("Realtime model unavailable in text mode. Select a text LLM.")
+        raise Unsupported(errors[-1])
+
+    # Reject inherited constructors before plugin credential or network setup.
+    llm.RealtimeModel.__new__ = llm.DuplexModel.__new__ = staticmethod(refuse_voice)
+
     def require_text(model):
-        if isinstance(model, llm.RealtimeModel) or voice_model(model):
+        if isinstance(model, (llm.RealtimeModel, llm.DuplexModel)) or voice_model(
+            model
+        ):
             reason = (
                 "Realtime, duplex or translation model detected. Select a text LLM."
             )
@@ -380,24 +388,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
     app = sys.modules["__main__"] = ModuleType("__main__")
     app.__file__ = str(file)
     sys.argv[:] = [str(file)]
-    source = file.read_bytes()
-    if mixed_models(ast.parse(source)):
-        try:
-            from livekit.plugins import openai
-        except ImportError as exc:
-            raise Unsupported(
-                "Install livekit-plugins-openai for this mixed worker"
-            ) from exc
-
-        class UnsupportedRealtime(openai.realtime.RealtimeModel):
-            def __new__(cls, *args, **kwargs):
-                errors.append(
-                    "Realtime model unavailable in text mode. Select a text LLM."
-                )
-                raise Unsupported(errors[-1])
-
-        openai.realtime.RealtimeModel = UnsupportedRealtime
-    code = compile(source, str(file), "exec")
+    code = compile(file.read_bytes(), str(file), "exec")
     exec(code, vars(app))
     if len(captured) != 1:
         raise Unsupported("Expected one cli.run_app registration")
