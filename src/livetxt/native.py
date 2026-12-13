@@ -39,19 +39,96 @@ def sdk_asset_reader(turn):
     return read
 
 
+# Local simulation only. Rebuild server-local memory by replaying the same
+# requests in a new process. Never run this transport against a real backend.
+STDIO_BOOT = """
+import os, runpy, sys
+sys.path[:0] = [os.getcwd(), *sys.argv[2:]]
+name = sys.argv[1]
+sys.argv[:] = [name]
+marker = os.open(".refused", os.O_APPEND | os.O_WRONLY | os.O_CREAT, 0o600)
+def audit(event, args):
+    if event == "open":
+        if isinstance(args[0], int) or not args[2] & (
+            os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND
+        ):
+            return
+    elif event not in {
+        "socket.getaddrinfo", "socket.connect", "socket.sendto", "socket.bind",
+        "os.system", "os.remove", "os.rename", "os.truncate", "os.rmdir",
+        "os.mkdir", "os.symlink", "os.link", "os.exec", "os.posix_spawn",
+        "subprocess.Popen", "sqlite3.connect"
+    }:
+        return
+    if event == "socket.bind" and args[1] == ("::1", 0):
+        # urllib3 probes IPv6 by binding an ephemeral loopback socket.
+        # Deny the bind but let it handle missing IPv6 normally.
+        raise OSError("IPv6 unavailable in local MCP simulation")
+    os.write(marker, event.encode())
+    os._exit(73)
+sys.addaudithook(audit)
+try:
+    runpy.run_module(name, run_name="__main__", alter_sys=True)
+except Exception as exc:
+    os.write(marker, b"startup:" + type(exc).__name__.encode("ascii", "replace")[:40])
+    raise
+"""
+
+
+def local_stdio_modules(turn, proxy):
+    from contextlib import asynccontextmanager
+    import mcp.client.stdio as stdio
+    import mcp
+
+    @asynccontextmanager
+    async def connect(params, *args, **kw):
+        if (
+            params.command != sys.executable
+            or len(params.args) != 2
+            or params.args[0] != "-m"
+            or params.args[1] not in LOCAL_STDIO
+            or params.cwd is not None
+        ):
+            turn.reject(Failure("Unrecognized local MCP command", 409))
+        child = params.model_copy(
+            update={"args": list(turn.stdio_commands[params.args[1]][1:])}
+        )
+        async with stdio.stdio_client(child, *args, **kw) as streams:
+            yield streams
+
+    turn.modules["mcp"] = proxy(
+        mcp, client=proxy(mcp.client, stdio=proxy(stdio, stdio_client=connect))
+    )
+
+
 def run_sdk_child(*args, **kwargs):
-    if "SDK_ASSETS" not in globals():
+    if "SDK_ASSETS" not in globals() and "LOCAL_STDIO" not in globals():
         return subprocess.run(*args, **kwargs)
     # The parent owns cleanup even when the child times out or uses os._exit.
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as directory:
-        for name, content in SDK_ASSETS.items():
+        for name, content in (
+            globals().get("STDIO_FILES", globals().get("SDK_ASSETS", {})).items()
+        ):
             file = Path(directory) / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(content.encode("utf-8"))
-        return subprocess.run(*args, cwd=directory, **kwargs)
+        result = subprocess.run(*args, cwd=directory, **kwargs)
+        marker = Path(directory) / ".refused"
+        if "LOCAL_STDIO" in globals() and marker.exists() and marker.stat().st_size:
+            with marker.open("rb") as f:
+                reason = f.read(50).decode("ascii", "ignore")
+            if reason.startswith("startup:"):
+                raise Failure(
+                    "Local MCP server failed. Check module dependencies and required configuration ("
+                    + reason.removeprefix("startup:")
+                    + ")",
+                    409,
+                )
+            raise Failure("Unrecorded I/O in local MCP simulation: " + reason, 409)
+        return result
 
 
 async def native_request(data, previous, identity):
@@ -168,7 +245,21 @@ def sdk_modules(turn):
 
     offline = globals().get("OFFLINE_SDK", False)
 
+    local_stdio = "LOCAL_STDIO" in globals()
+    if local_stdio:
+        turn.stdio_commands = {
+            name: (sys.executable, "-I", "-B", "-c", STDIO_BOOT, name, *sys.path)
+            for name in LOCAL_STDIO
+        }
+
     def replay_guard(event, args):
+        if local_stdio and event == "subprocess.Popen":
+            if (
+                args[0] == sys.executable
+                and tuple(args[1]) in turn.stdio_commands.values()
+            ):
+                return
+            turn.reject(Failure("Unrecognized local MCP command", 409))
         replay = turn.journal.replaying
         if not replay and not fixture and not offline:
             return
@@ -213,7 +304,7 @@ def sdk_modules(turn):
         turn.fault = Failure(f"Unrecorded I/O during {scope}: {event}", 409)
         raise turn.fault
 
-    if turn.journal.replaying or fixture or offline:
+    if turn.journal.replaying or fixture or offline or local_stdio:
         sys.addaudithook(replay_guard)
 
     def fault(exc):
@@ -804,6 +895,8 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
+    if local_stdio:
+        local_stdio_modules(turn, proxy)
     if "APPEND_EVENT" in globals():
         turn.modules["aiofiles"] = append_adapter(turn, APPEND_EVENT)
     if fixture:

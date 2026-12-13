@@ -102,6 +102,7 @@ class Project:
         self.workflows = False
         self.legacy_sse = False
         self.mcp_client = False
+        self.local_stdio = set()
         self.dependencies = set()
         self.external = set()
         self.external_paths = set()
@@ -700,6 +701,32 @@ class Project:
             elif isinstance(node, ast.Call):
                 call = ast.unparse(node.func)
                 resolved = canonical(node.func)
+                if resolved in (
+                    "mcp.StdioServerParameters",
+                    "mcp.client.stdio.StdioServerParameters",
+                ):
+                    params = {kw.arg: kw.value for kw in node.keywords}
+                    argv = params.get("args")
+                    command = params.get("command")
+                    if (
+                        command
+                        and canonical(command) == "sys.executable"
+                        and isinstance(argv, (ast.List, ast.Tuple))
+                        and len(argv.elts) == 2
+                        and all(isinstance(a, ast.Constant) for a in argv.elts)
+                        and argv.elts[0].value == "-m"
+                        and isinstance(argv.elts[1].value, str)
+                        and all(
+                            part.isidentifier()
+                            for part in argv.elts[1].value.split(".")
+                        )
+                        and self.location(argv.elts[1].value)
+                    ):
+                        self.local_stdio.add(argv.elts[1].value)
+                        self.mcp_client = True
+                        self.warnings.append(
+                            f"{where}: local MCP module requires isolated SDK simulation"
+                        )
                 if resolved.split(".")[-1] in (
                     "MCPToolset",
                     "MCPServerHTTP",

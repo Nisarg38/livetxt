@@ -17,6 +17,31 @@ import zipfile
 WRANGLER = "4.173.1"
 
 
+def local_server_sources(project):
+    # Only the local server's reachable Python files. Never copy configuration
+    # directories, credentials, or the installed environment.
+    files = {}
+    for name in sorted(project.local_stdio):
+        entry = project.location(name)
+        if entry.name == "__init__.py":
+            raise ValueError("Use an explicit MCP server module")
+        server = Project(entry, "python", "sdk")
+        for rel in server.files.values():
+            file = (server.root / rel).resolve()
+            if not file.is_relative_to(project.root) or file.suffix != ".py":
+                raise ValueError("MCP module escaped the application source root")
+            files[file.relative_to(project.root).as_posix()] = file.read_text()
+    return files
+
+
+def stdio_blocker(project):
+    names = ", ".join(sorted(project.local_stdio))
+    return (
+        f"Direct Python MCP subprocess ({names}) needs a replay-safe server binding. "
+        "Use dev --target python --engine sdk --simulate for isolated local testing."
+    )
+
+
 def append_blockers(project, binding):
     return [
         f"Unbound shared append to {name}. For a write-only list use "
@@ -105,6 +130,17 @@ def build(
     runtime = (
         Path(__file__).with_name("action_protocol.py").read_text() + "\n" + runtime
     )
+    if project.local_stdio and not fixture_source:
+        if not (dev and simulate and engine == "sdk"):
+            raise ValueError(stdio_blocker(project))
+        if offline_sdk:
+            raise ValueError("--offline-sdk forbids starting a local MCP subprocess")
+        if assets:
+            raise ValueError("Isolated MCP simulation cannot share an asset directory")
+        runtime = (
+            f"LOCAL_STDIO={sorted(project.local_stdio)!r}\n"
+            f"STDIO_FILES={local_server_sources(project)!r}\n" + runtime
+        )
     if shared_append is not None:
         binding = bind_append(project, shared_append)
         runtime = f"SHARED_APPEND={binding!r}\n" + runtime
@@ -272,6 +308,8 @@ def select_cloudflare(args):
         for warning in sdk.runtime_guards:
             print("Guard:", warning, file=sys.stderr)
     blockers = list(dict.fromkeys(sdk.errors + sdk.replay_risks))
+    if sdk.local_stdio:
+        blockers.append(stdio_blocker(sdk))
     if args.plan and (incompatible or blockers):
         explain_blockers("Workers", portable.errors)
         explain_blockers("SDK container", blockers)
@@ -540,6 +578,8 @@ def main():
                 )
             if args.shared_append is not None:
                 bind_append(project, args.shared_append)
+            if project.local_stdio:
+                project.errors.append(stdio_blocker(project))
             project.errors.extend(append_blockers(project, args.shared_append))
             report = project.report()
             if args.shared_append is not None:
