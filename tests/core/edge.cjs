@@ -1,4 +1,4 @@
-// Load the generated module unchanged. Only the platform Container handle is local.
+// Load the generated module unchanged. Use native Docker or a fault-injecting Container handle.
 const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { randomBytes } = require("node:crypto");
 const { readFileSync } = require("node:fs");
@@ -6,8 +6,9 @@ const { resolve } = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const assert = require("node:assert/strict");
 
-const [folder, image] = process.argv.slice(2);
-assert(folder && image, "usage: node tests/core/edge.cjs CONTEXT IMAGE");
+const [folder, image, mode] = process.argv.slice(2);
+const native = mode === "--native";
+assert(folder && image && (!mode || native), "usage: node tests/core/edge.cjs CONTEXT IMAGE [--native]");
 const config = JSON.parse(readFileSync(resolve(folder, "wrangler.jsonc")));
 const edge = readFileSync(resolve(folder, config.main), "utf8");
 const token = randomBytes(32).toString("hex");
@@ -101,6 +102,24 @@ export class Local extends DurableObject {
   }
 }`;
 function runtime(secrets) {
+  if (native) {
+    const [binding] = config.durable_objects.bindings;
+    const [app] = config.containers;
+    assert.equal(binding.class_name, app.class_name);
+    assert(config.migrations.some(m => m.new_sqlite_classes.includes(app.class_name)));
+    return new Miniflare(convertV4MiniflareOptions({
+      port:0, host:"127.0.0.1", containerEngine:"unix:///var/run/docker.sock",
+      workers:[{
+        name:config.name, compatibilityDate:config.compatibility_date,
+        modules:true, modulesRoot:resolve(folder), scriptPath:resolve(folder, config.main),
+        bindings:secrets,
+        durableObjects:{[binding.name]:{
+          className:app.class_name, useSQLite:true,
+          container:{images:Object.keys(app.images).map(name => ({name, image}))},
+        }},
+      }],
+    }));
+  }
   return new Miniflare(convertV4MiniflareOptions({
     port:0, host:"127.0.0.1", workers:[{
       name:config.name, compatibilityDate:config.compatibility_date,
@@ -116,6 +135,11 @@ function runtime(secrets) {
 }
 async function run() {
   let mf = runtime({...bindings, LIVETXT_KEY:token});
+  async function coldStart() {
+    if (!native) return restart();
+    await mf.dispose();
+    mf = runtime(bindings);
+  }
   async function send(data, status=200, auth=token, method="POST", path="/v1/run") {
     const r = await mf.dispatchFetch("http://localhost"+path, {
       method, headers:{ Authorization:"Bearer "+auth, "Content-Type":"application/json" },
@@ -140,29 +164,32 @@ async function run() {
     await send(a, 405, token, "GET");
     await send(a, 404, token, "GET", "/missing");
     assert.equal(probes, 0);
-    restart();
+    await coldStart();
     await send({}, 400);
-    assert(probes >= 2);
+    if (!native) assert(probes >= 2);
     await send({...a, input:"a".repeat(2000001)}, 413);
-    const before = posts;
-    drop = true;
-    await send(a, 503);
-    assert.equal(posts, before + 1);
-    assert.equal(committed.messages.at(-1), "Result 5");
+    if (!native) {
+      const before = posts;
+      drop = true;
+      await send(a, 503);
+      assert.equal(posts, before + 1);
+    }
     const retry = await send(a);
-    assert.deepEqual(retry, committed);
+    assert.equal(retry.messages.at(-1), "Result 5");
+    assert.deepEqual(retry, native ? await send(a) : committed);
     const state = retry.state;
-    restart();
+    await coldStart();
     assert.deepEqual(await send({...a, state}), retry);
     await send({...a, state, input:"add 6"}, 409);
     await send({...a, state, conversation:"b"}, 409);
     const next = await send({...a,state,id:"2",input:"account"});
     assert(next.events.some(e => e.type==="handoff" && e.agent==="specialist"));
     assert.equal(next.state.memory.userdata.count, 5);
-    restart();
+    await coldStart();
     const last = await send({...a, state:next.state, id:"3", input:"check"});
     assert.deepEqual(last.messages, ["Account for a"]);
-    console.log("Edge HTTP, auth, health retries, lost response, isolation and handoff passed");
+    console.log(native ? "Native Docker, auth, retries, isolation and handoff passed"
+      : "Edge HTTP, auth, health retries, lost response, isolation and handoff passed");
   } finally {
     try {
       await mf.dispose();

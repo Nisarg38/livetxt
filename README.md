@@ -141,6 +141,8 @@ livetxt deploy worker.py
 
 This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. If there is no requirements file and bundled source directly imports `livekit.plugins.openai`, it adds the matching OpenAI plugin. Supply other dependencies explicitly. Packaging follows local Python imports and sibling Markdown files referenced by literal filenames or a literal `*.md` glob. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
 
+After the Docker build and `npm ci`, run the [local front door check](docs/sdk-gate.md#local-worker-and-sdk-container) with `node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local`. It runs the generated Worker in workerd and the SDK in Docker. The default test injects connection failures. Add `--native` to exercise Miniflare’s Docker connection with the pinned proxy image.
+
 ## Optional engines and license
 
 The [previous CLI](docs/legacy.md) remains available under `livetxt legacy`. It owns portable Workers, replay, receipts, I/O adapters and Relay. These modules are excluded from the default SDK container.

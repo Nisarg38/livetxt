@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-The final full runs used runtime `bdebc71` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
+The latest full runs used runtime `10d4d26` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -73,6 +73,8 @@ A run exits 0 when all selected examples match, 1 when only known refusals remai
 
 ## Fresh-install and request checks
 
+At `10d4d26`, all 62 tests under `tests/core` passed on each SDK. A fresh local clone with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
+
 A local clone of `4bc6bb8` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
@@ -128,34 +130,55 @@ docker build -t livetxt-sdk:otel .livetxt/otel
 python tests/core/mixed_image.py livetxt-sdk:otel
 ```
 
+## Local Worker and SDK container
+
+The generated Worker and SDK image from `10d4d26` ran locally with Wrangler 4.173.1's workerd and Miniflare. Build the root `worker.py` image with the README commands and install the locked Node dependencies with `npm ci`. Both checks use temporary credentials.
+
+```sh
+node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local
+node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local --native
+```
+
+The first check substitutes the platform container handle and sends HTTP to the SDK inside a network-disabled Docker container. It forces a failed health probe and drops a completed POST response. The Worker returns 503 without sending the POST twice. Retrying with the same ID recovers the original result from that server's short-lived cache.
+
+The second check uses Miniflare's native Docker connection through `/var/run/docker.sock` and the generated Durable Object binding. It requires the local SDK image and the pinned public proxy image in Docker.
+
+```sh
+docker pull cloudflare/proxy-everything:3cb1195@sha256:0ef6716c52430096900b150d84a3302057d6cd2319dae7987128c85d0733e3c8
+```
+
+The ARM64 test host inherited `net.ipv4.conf.all.src_valid_mark=1` in the proxy network namespace. Native startup timed out until we set it to 0 inside each disposable proxy namespace. The test does not change host settings or apply this workaround automatically.
+
+Both checks passed invalid configuration, bearer authentication, route, method, malformed request and size checks. The counter tool returned five. After a cold restart the JavaScript client resubmitted the signed state, recovered the same response and received 409 on input or conversation mismatch. A second restart preserved the specialist handoff. Wrangler also completed a dry run. These checks exclude hosted scheduling, remote image builds and public network traffic.
+
 ## Cold container restart
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `bdebc71`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
+At `bdebc71`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte.
 
 ## Container measurement
 
-Measured at local revision `bdebc71` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `10d4d26` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 992 ms |
-| Server process launch to healthy | 564 ms |
-| First turn after health | 2,132 ms |
-| Warm p50, turns 2–20 | 2,113 ms |
-| Warm p95, turns 2–20 | 2,340 ms |
-| Peak sampled aggregate RSS | 154,956 KiB |
+| Docker launch to healthy, local image | 1,050 ms |
+| Server process launch to healthy | 582 ms |
+| First turn after health | 2,219 ms |
+| Warm p50, turns 2–20 | 2,114 ms |
+| Warm p95, turns 2–20 | 2,481 ms |
+| Peak sampled aggregate RSS | 154,948 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-2853 3589 4458 5324 6190 7053 7919 8787 9657 10532
-11401 12272 13142 14011 14882 15754 16622 17492 18361 19229
+2970 3756 4674 5593 6509 7428 8347 9263 10179 11105
+12026 12947 13869 14791 15712 16633 17555 18476 19398 20320
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 900 lines, SDK compatibility 489, ASGI 97, CLI and Cloudflare packaging 286. Total 1,772 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 937 lines, SDK compatibility 489, ASGI 97, CLI and Cloudflare packaging 294. Total 1,817 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
