@@ -872,6 +872,15 @@ def sdk_modules(turn):
                 and item.cr_code.co_name == "aclose"
             )
 
+        # A single best-effort update has no sibling effects to reorder.
+        # Keep this exception within network-disabled offline simulation.
+        if (
+            offline
+            and len(items) == 1
+            and return_exceptions is True
+            and inspect.iscoroutine(items[0])
+        ):
+            return asyncio.gather(*items, return_exceptions=True)
         if not all(map(supported, items)):
             for item in items:
                 if (

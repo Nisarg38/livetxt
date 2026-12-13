@@ -311,6 +311,7 @@ if __name__ == "__main__":
         'path.open("xb")',
         "os.open(path, os.O_CREAT | os.O_WRONLY)",
         "await asyncio.gather(asyncio.sleep(0))",
+        "await asyncio.gather(ctx.connect(), return_exceptions=True)",
     ],
 )
 def test_sdk_guard_rejects_before_commit(tmp_path, operation):
