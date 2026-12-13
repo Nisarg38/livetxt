@@ -1,6 +1,6 @@
 # Text runtime limits
 
-The supported unit is a completed text turn. The runtime snapshots the current agent's text ChatContext, instructions and userdata. It never replays previous tool calls.
+The supported unit is a completed text turn. The runtime snapshots the active agent's text ChatContext and instructions, cumulative session history and userdata. It never replays previous tool calls.
 
 | Worker behavior | Outcome |
 | --- | --- |
@@ -19,7 +19,7 @@ Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factor
 
 ## What survives a handoff
 
-The active agent's chat context survives a restart. The SDK rebuilds `session.history` for the current process. A tool reading that session-wide history cannot rely on seeing earlier turns or prior agents. LiveTxt suppresses the active agent's `on_enter` during restore to avoid repeating a greeting. Hooks installed only there are lost. Code after `session.start()` runs again and can overwrite restored state.
+The active agent's chat context and the cumulative `session.history` survive a restart independently. A specialist can read earlier messages and tool outputs through the session even if its own context starts empty. The signed state can therefore disclose messages and tool outputs from **all** agents to its holder. Keep it on a trusted backend. Only serialized SDK fields survive, including configuration records but excluding their in-memory tool objects. LiveTxt suppresses the active agent's `on_enter` during restore to avoid repeating a greeting. Hooks installed only there are lost. Code after `session.start()` runs again and can overwrite restored state.
 
 A same-class handoff uses the entrypoint's fresh instance on resume. For a different class, LiveTxt reconstructs the agent with restored `userdata` and required keyword-compatible parameters taken from matching userdata fields. Other optional arguments revert to defaults. A matching field name does not establish that it was the original constructor argument. Use this path only if the constructor is reproducible from those values. Instance-specific tools, IDs or configuration can otherwise change without an error.
 
@@ -33,7 +33,7 @@ An entrypoint may create an object such as a seeded catalog and put it in a user
 
 ## HTTP v1
 
-The [frozen schema](v1-run.schema.json) describes requests, responses and errors. State version 1 is opaque to callers. Preserve the entire returned JSON object. Changing the file or signing key invalidates prior state. No migration or durable server-side conversation storage is provided.
+The [frozen schema](v1-run.schema.json) describes requests, responses and errors. State version 1 is opaque to callers. Preserve the entire returned JSON object. Changing the file or signing key invalidates prior state. No migration or durable server-side conversation storage is provided. Earlier alpha snapshots without the cumulative history in `memory.chat_ctx` cannot supply it. Continuing one returns 422 and requires a new conversation.
 
 The ASGI server accepts 2,000,000 body bytes and emits at most 1,500,000 bytes per successful result. A worker child has 90 seconds. Invalid input returns 400, bad bearer authentication 401, state or retry conflict 409, size limit 413, unsupported behavior 422, worker failure 500 or timeout 504. SDK tool errors handled in conversation appear as tool outputs with `error: true`. An HTTP error never advances caller state. A tool may already have committed a write.
 
