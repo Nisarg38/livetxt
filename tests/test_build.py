@@ -194,3 +194,91 @@ def test_unhandled_generated_import_remains_a_build_error(tmp_path):
     )
     with pytest.raises(ValueError, match="missing local module stamp.generated"):
         collect(worker)
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+def test_optional_annotations_and_voice_config(engine):
+    from agent_harness import run_agent
+
+    source = """
+from __future__ import annotations
+from dataclasses import dataclass, fields
+from typing import TYPE_CHECKING, Optional
+from livekit.agents import Agent, AgentServer, AgentSession, cli
+from livekit.plugins import hume, assemblyai, minimax, openai
+from livekit.plugins.elevenlabs.tts import PronunciationDictionaryLocator
+if TYPE_CHECKING:
+    from unavailable import Registry
+
+@dataclass
+class Settings:
+    registry: Optional[Registry] = None
+    plan: Plan | None = None
+
+@dataclass
+class Plan:
+    name: str
+
+server = AgentServer()
+@server.rtc_session()
+async def entry(ctx):
+    assert fields(Settings)[1].type == Plan | None
+    voice = hume.VoiceById(id="demo")
+    locator = PronunciationDictionaryLocator(id="one",version_id="two")
+    session = AgentSession(llm=openai.LLM(model="gpt-4o-mini"), stt=assemblyai.STT(),tts=hume.TTS(voice=voice))
+    await session.start(agent=Agent(instructions="test",tts=minimax.TTS()))
+    await session.say(Settings(plan=Plan("ready")).plan.name)
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    [(status, body)] = run_agent(
+        source, engine=engine, turns=[{"input": "go", "model_frames": ["ok"]}]
+    )
+    assert status == 200 and body["messages"] == ["ready", "ok"], body
+
+
+def test_missing_sdk_dependency_is_actionable():
+    from agent_harness import run_agent
+
+    [(status, body)] = run_agent(
+        "import uninstalled_example_dependency",
+        engine="sdk",
+        turns=[{"input": "go", "model_frames": ["ok"]}],
+    )
+    assert status == 503 and "state" not in body, body
+    assert "uninstalled_example_dependency" in body["detail"]
+
+
+def test_audio_import_preserves_installed_model():
+    from agent_harness import run_agent
+
+    pytest.importorskip("livekit.plugins.openai")
+    source = """
+from livekit.plugins import hume, openai
+from livekit.agents import Agent, AgentServer, AgentSession, cli
+server = AgentServer()
+class Local(Agent):
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        yield openai.LLM.__module__
+
+@server.rtc_session()
+async def entry(ctx):
+    session = AgentSession(tts=hume.TTS(voice=hume.VoiceById(id="fixture")))
+    await session.start(agent=Local(instructions="test"))
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    [(status, body)] = run_agent(
+        source,
+        engine="sdk",
+        simulate=False,
+        env_extra={
+            "LIVETXT_BASE_URL": None,
+            "LIVETXT_MODEL": None,
+            "OPENAI_API_KEY": None,
+        },
+        turns=[{"input": "test"}],
+    )
+    assert status == 200 and body["messages"][0].startswith(
+        "livekit.plugins.openai."
+    ), body

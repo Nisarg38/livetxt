@@ -2843,9 +2843,15 @@ class Turn:
             ),
             groq=NS(LLM=lambda **kw: TextModel(provider="groq", **kw)),
             deepgram=NS(STT=SilentAudio, STTv2=SilentAudio, TTS=SilentAudio),
+            hume=NS(TTS=SilentAudio, VoiceById=Options),
+            assemblyai=NS(STT=SilentAudio),
+            minimax=NS(TTS=SilentAudio),
             cartesia=voice,
             silero=NS(VAD=NS(load=Options)),
-            elevenlabs=NS(STT=SilentAudio, TTS=SilentAudio, VoiceSettings=Options),
+            elevenlabs=NS(
+                STT=SilentAudio, TTS=SilentAudio, VoiceSettings=Options,
+                tts=NS(PronunciationDictionaryLocator=Options),
+            ),
             krisp=NS(voice_isolation_telephony=Options, auth=NS(livekit_cloud=Options)),
             ai_coustics=NS(
                 audio_enhancement=Options, EnhancerModel=NS(QUAIL_VF_S="QUAIL_VF_S")
@@ -3065,6 +3071,23 @@ class Turn:
                 # Prefer text adapters for covered plugins. Leave other installed
                 # SDK plugins available in this turn's isolated subprocess.
                 requested = parts[1:2] or list(fromlist or ())
+                # Project imports can mix pure audio and provider plugins.
+                # Resolve per name without mutating the installed SDK namespace.
+                audio_only = {"hume", "assemblyai", "minimax"}
+                if (
+                    not (SIMULATION or self.override_provider)
+                    and name == "livekit.plugins"
+                    and any(part in audio_only for part in requested)
+                ):
+                    result = ModuleType(name)
+                    for part in requested:
+                        if part in audio_only:
+                            value = getattr(self.voice_plugins, part)
+                        else:
+                            package = builtins.__import__(name, globals, locals, (part,), 0)
+                            value = getattr(package, part)
+                        setattr(result, part, value)
+                    return result
                 if (SIMULATION or self.override_provider) and requested:
                     for part in requested:
                         if not hasattr(self.voice_plugins, part):
@@ -3191,14 +3214,20 @@ class Turn:
                     and is_dataclass(cls)
                 ):
                     namespace = vars(module)
-                    hints = typing.get_type_hints(
-                        cls,
-                        namespace,
-                        dict(namespace, **vars(cls)),
-                        include_extras=True,
-                    )
+                    # TYPE_CHECKING-only names are valid in data containers.
+                    # Resolve each declared field independently so a missing
+                    # annotation does not hide resolvable tool parameters.
+                    local = dict(namespace, **vars(cls))
+                    declared = vars(cls).get("__annotations__", {})
                     for field in fields(cls):
-                        if field.name in cls.__annotations__:
+                        if field.name in declared:
+                            target = NS(__annotations__={field.name: declared[field.name]})
+                            try:
+                                hints = typing.get_type_hints(
+                                    target, namespace, local, include_extras=True
+                                )
+                            except (NameError, AttributeError):
+                                continue
                             cls.__annotations__[field.name] = field.type = hints[
                                 field.name
                             ]

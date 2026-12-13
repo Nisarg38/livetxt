@@ -346,7 +346,16 @@ def native_main():
             result["_unused_frames"] = sum(1 for _ in turn.frames)
         payload = encode(dict(state=result, events=turn.events))
     except Exception as exc:
-        body, status = error(getattr(turn, "fault", None) or exc)
+        fault = getattr(turn, "fault", None) or exc
+        if isinstance(fault, ModuleNotFoundError):
+            missing = fault.name
+            fault = Failure(
+                "SDK dependency unavailable. Check the application bundle and requirements.",
+                503,
+            )
+            if DEV and missing:
+                fault.detail = f"Missing module: {missing[:160]}"
+        body, status = error(fault)
         payload = encode(dict(body, status=status))
     if getattr(turn, "read_children", None):
         reap_read_children(turn.read_children)
@@ -1103,6 +1112,9 @@ def sdk_modules(turn):
             with_openrouter = with_ollama
 
         inference.LLM = DirectModel
+        if sim:
+            turn.voice_plugins.aws = NS(LLM=DirectModel)
+            turn.voice_plugins.baseten = NS(LLM=DirectModel)
         for name in ("openai", "anthropic", "google", "groq"):
             getattr(turn.voice_plugins, name).LLM = DirectModel
         turn.modules["livekit"].plugins = turn.voice_plugins
