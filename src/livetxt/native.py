@@ -1116,8 +1116,6 @@ async def native_mcp(turn, toolset):
         bound = isinstance(server, MCPServerHTTP) and server.url == getattr(
             turn.env, "LIVETXT_MCP_RECEIPT_URL", None
         )
-        if bound and server.transport != "streamable_http":
-            turn.reject(Failure("MCP receipts require Streamable HTTP", 409))
         progress = bool(
             spec and (toolset.options.get(spec["name"]) or {}).get("report_progress")
         )
@@ -1146,6 +1144,7 @@ async def native_mcp(turn, toolset):
 
                         if bound:
                             client.follow_redirects = False
+                            client.max_redirects = 0
 
                             async def checked(response):
                                 if "x-livetxt-signature" in response.request.headers:

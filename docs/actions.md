@@ -109,7 +109,7 @@ An existing agent using LiveKit's Streamable HTTP MCP client can keep its source
 
 1. Enable signed text turns as above. Set `LIVETXT_MCP_RECEIPT_URL` to the exact effective MCP URL, including path and query. Use HTTPS or an explicit loopback IP for tests. Use a distinct URL from `LIVETXT_ACTION_URL`. Configure the same dedicated `LIVETXT_ACTION_KEY` on the runtime and trusted service. Keep ordinary MCP authentication in place.
 2. Both engines sign the raw JSON-RPC bytes of each `tools/call` at that URL. Initialization and discovery remain ordinary MCP requests. Route public reads separately. Check permissions for private reads. Never let a missing signature fall through to a mutation.
-3. In the service, reject duplicate security headers before converting headers to a dictionary. For each mutating tool, call the helper before any business effect.
+3. Pass raw ASGI header pairs or a multi-value header object to preserve duplicate detection. A plain dictionary loses same-name duplicates. For each mutating tool, call the helper before any business effect.
 
 ```python
 from livetxt.receipts import TextBinding, transact_mcp
@@ -129,6 +129,6 @@ result = transact_mcp(
 
 The service supplies `mutate(db, principal, payload)`. Validate `payload["name"]`, permissions and `payload["arguments"]`, write through that connection without committing, and return the MCP result object including any required structured content. Attach the current JSON-RPC ID to the response outside this transaction. Map `ActionDenied` to HTTP 403 and `ActionConflict` to HTTP 409. Never place either inside a successful tool response.
 
-The receipt covers one logical mutation per scope and inbound ID in a shared store. A public lookup can precede a retry. The same tool and arguments recover the saved result even if transport IDs or progress tokens change. A changed mutation conflicts. The service checks the active grant even for a saved result. After a lost response, retry with the original ID and input. This guarantee ends at the database transaction. Separate stores, arbitrary external writes, stdio and unconfigured servers need their own recovery policy.
+The receipt covers one logical mutation per scope and inbound ID in a shared store. A public lookup can precede a retry. The same tool and arguments recover the saved result even if transport IDs or progress tokens change. A changed mutation conflicts. The service checks the active grant even for a saved result. After a lost response, retry with the original ID and input. Rotate the action key on both ends together. The runtime replays saved results without signing old calls again. Retain the original state key and receipt database across rotation. This guarantee ends at the database transaction. Separate stores, arbitrary external writes, stdio and unconfigured servers need their own recovery policy.
 
 Run `python -m pytest -q tests/test_text_session.py tests/test_mcp_receipts.py` for local Worker and SDK coverage.

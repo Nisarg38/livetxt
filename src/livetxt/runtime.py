@@ -1386,7 +1386,7 @@ async def unsupported_room_delete(turn, *args, **kwargs):
     turn.fail(Failure("Voice room deletion unavailable", 409))
 
 
-def http_adapter(turn):
+def http_adapter(turn, *, mcp=False):
     """A request-scoped HTTPX subset. Replayed responses never call fetch."""
 
     class HTTPError(HTTPToolFailure):
@@ -1619,6 +1619,9 @@ def http_adapter(turn):
                 raise Failure("HTTP after task suspension is not replayable", 409)
             else:
                 n = tape.cursor
+            # Sign only fresh calls. A rotated key must not change the replay key.
+            if mcp and isinstance(json, dict) and json.get("method") == "tools/call":
+                h.update(mcp_receipt_headers(turn, url, body.encode()))
             if method not in ("GET", "HEAD"):
                 scope = "setup" if setup else ["input", tape.request["id"]]
                 h.setdefault("idempotency-key", digest([turn.identity, scope, n, key]))
@@ -1904,11 +1907,11 @@ class TextTask(Agent):
         return self._result
 
 
-def mcp_receipt_headers(turn, url, body):
+def validate_mcp_endpoint(turn, url):
     if getattr(turn, "fault", None):
         raise turn.fault
     if url != getattr(turn.env, "LIVETXT_MCP_RECEIPT_URL", None):
-        return {}
+        return False
     endpoint = urlsplit(url)
     if (
         endpoint.scheme != "https"
@@ -1923,6 +1926,12 @@ def mcp_receipt_headers(turn, url, body):
         turn.reject(
             Failure("Use a separate HTTPS or loopback MCP receipt endpoint", 503)
         )
+    return True
+
+
+def mcp_receipt_headers(turn, url, body):
+    if not validate_mcp_endpoint(turn, url):
+        return {}
     req = turn.journal.request
     if not req.get("_text_session") or turn.in_setup():
         turn.reject(Failure("MCP receipts require an authenticated text turn", 403))
@@ -1939,7 +1948,7 @@ def check_mcp_status(turn, status):
         turn.reject(Failure("MCP authorization denied", 403))
     if status == 409:
         turn.reject(Failure("MCP operation conflicts with a committed write", 409))
-    if not 200 <= status < 300:
+    if status != 200:
         turn.reject(Failure("MCP outcome unknown. Retry the same input ID.", 503))
 
 
@@ -2066,6 +2075,11 @@ class MCPToolset:
             turn.overridden_mcp = server
         if not isinstance(server, MCPServerHTTP) and ENGINE != "sdk":
             raise Failure("This MCP transport needs the SDK engine")
+        if isinstance(server, MCPServerHTTP) and validate_mcp_endpoint(
+            turn, override or server.url
+        ):
+            if not override and server.transport != "streamable_http":
+                turn.reject(Failure("MCP receipts require Streamable HTTP", 409))
         if not override and ENGINE == "sdk":
             catalog, call = await native_mcp(turn, self)
             return self.bind(turn, catalog, call, decorate, error)
@@ -2076,24 +2090,28 @@ class MCPToolset:
         if not override and server.transport == "sse":
             raise Failure("Legacy MCP SSE requires the SDK engine")
         headers = {**server.headers, "accept": "application/json, text/event-stream"}
-        client = http_adapter(turn).AsyncClient(timeout=server.timeout)
+        client = http_adapter(turn, mcp=True).AsyncClient(timeout=server.timeout)
 
         async def rpc(method, params, number, updates=None):
             body = dict(jsonrpc="2.0", method=method, params=params)
             if number is not None:
                 body["id"] = number
-            signed = (
-                mcp_receipt_headers(turn, url, encode(body).encode())
-                if method == "tools/call"
-                else {}
-            )
+            signed = method == "tools/call" and validate_mcp_endpoint(turn, url)
             try:
                 resp = await client.post(
                     url,
-                    headers={**headers, **signed},
+                    headers=headers,
                     json=body,
                     follow_redirects=False,
                 )
+            except HTTPToolFailure:
+                if signed:
+                    turn.reject(
+                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                    )
+                raise
+            except Failure as exc:
+                turn.reject(exc)
             except Exception:
                 if signed:
                     turn.reject(
@@ -2117,6 +2135,10 @@ class MCPToolset:
                     raise ValueError()
                 return payload["result"]
             except (ValueError, TypeError, KeyError):
+                if signed:
+                    turn.reject(
+                        Failure("MCP outcome unknown. Retry the same input ID.", 503)
+                    )
                 turn.reject(Failure("Invalid MCP JSON-RPC response", 502))
 
         init = await rpc(

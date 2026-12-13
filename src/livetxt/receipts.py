@@ -74,7 +74,13 @@ def _transaction(
     database, secret, headers, body, authorize, apply, mcp, require_session
 ):
     h = {}
-    for k, v in headers.items():
+    if hasattr(headers, "multi_items"):
+        headers = headers.multi_items()
+    elif hasattr(headers, "items"):
+        headers = headers.items()
+    for k, v in headers:
+        if isinstance(k, bytes) and isinstance(v, bytes):
+            k, v = k.decode("latin1"), v.decode("latin1")
         if not isinstance(k, str) or not isinstance(v, str):
             raise ActionDenied()
         if k.lower() in h and (

@@ -32,7 +32,7 @@ if __name__=="__main__":
 
 
 @contextmanager
-def shop(db, secret):
+def shop(db, secret, *, disconnect=True, redirect=None):
     service = MCPServer("shop")
     writes = []
     reads = []
@@ -77,7 +77,19 @@ def shop(db, secret):
             if not frame.get("more_body"):
                 break
         msg = json.loads(body)
-        headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+        if scope["path"] == "/redirected":
+            reads.append("redirected")
+        if msg["method"] == redirect and scope["path"] == "/mcp":
+            reads.append(redirect)
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 307,
+                    "headers": [(b"location", b"/redirected")],
+                }
+            )
+            return await send({"type": "http.response.body", "body": b""})
+        headers = httpx.Headers(scope["headers"])
         if msg["method"] != "tools/call" or msg["params"]["name"] == "lookup":
             if msg["method"] != "tools/call":
                 assert "x-livetxt-signature" not in headers
@@ -94,7 +106,12 @@ def shop(db, secret):
         status, data = 200, b""
         try:
             result = transact_mcp(
-                db, secret, headers, body, authorize=authorize, apply=apply
+                db,
+                secret() if callable(secret) else secret,
+                scope["headers"],
+                body,
+                authorize=authorize,
+                apply=apply,
             )
             data = json.dumps(
                 {"jsonrpc": "2.0", "id": msg["id"], "result": result}
@@ -113,7 +130,7 @@ def shop(db, secret):
                 ],
             }
         )
-        if len(writes) == 1 and status == 200:
+        if disconnect and len(writes) == 1 and status == 200:
             return  # disconnect after commit, before the response body
         await send({"type": "http.response.body", "body": data})
 
@@ -236,6 +253,12 @@ def test_signatures_bind_transport_and_exact_wire_body(tmp_path):
 
     for handler, headers, wire in [
         (transact, signed, body),
+        (
+            transact_mcp,
+            [(k.encode(), v.encode()) for k, v in signed.items()]
+            + [(b"x-livetxt-scope", signed["x-livetxt-scope"].encode())],
+            body,
+        ),
         (transact_mcp, plain, body),
         (transact_mcp, signed, body.replace(b'"id":1', b'"id":2')),
         (transact_mcp, signed | {"X-Livetxt-Scope": signed["x-livetxt-scope"]}, body),
@@ -249,3 +272,121 @@ def test_signatures_bind_transport_and_exact_wire_body(tmp_path):
                 authorize=unreachable,
                 apply=unreachable,
             )
+
+
+@pytest.mark.parametrize("target", ["workers", "python"])
+def test_rotation_and_unsigned_injection(tmp_path, monkeypatch, target):
+    session_key, state_key = secrets.token_hex(32), secrets.token_hex(32)
+    sid = secrets.token_hex(16)
+    db = tmp_path / "shop.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE orders(owner,item)")
+        conn.execute("CREATE TABLE grants(scope,account,session)")
+        conn.execute(
+            "INSERT INTO grants VALUES(?,?,?)",
+            (conversation_scope("http", "c", "c", ""), "account", sid),
+        )
+    with shop(db, lambda: secret, disconnect=False) as (remote, writes, _):
+        state = None
+        for i, item in enumerate(("forged", "tea", "coffee")):
+            secret = secrets.token_hex(32)
+            folder = tmp_path / str(i)
+            folder.mkdir()
+            env = {
+                "APP_URL": remote,
+                "LIVETXT_KEY": state_key,
+                "LIVETXT_DEV_KEY": state_key,
+                "LIVETXT_ACTION_KEY": secret,
+                "LIVETXT_MCP_RECEIPT_URL": remote,
+            }
+            body = {
+                "conversation": "c",
+                "input": item,
+                "id": str(i),
+                "state": state,
+                "model_frames": [{"name": "order", "args": {"item": item}}, "done"],
+            }
+            if i:
+                env["LIVETXT_SESSION_KEY"] = session_key
+                headers = session_headers(session_key, "/v1/run", sid, body)
+            else:
+                monkeypatch.delenv("LIVETXT_SESSION_KEY", raising=False)
+                body["_text_session"] = sid
+                headers = {}
+            with runner(folder, monkeypatch, SOURCE, target, env) as url:
+                r = httpx.post(url, json=body, headers=headers, timeout=90)
+                if not i:
+                    assert r.status_code == 403 and "state" not in r.json(), r.text[
+                        :160
+                    ]
+                else:
+                    assert r.status_code == 200, r.text[:160]
+                    state = r.json()["state"]
+                assert len(writes) == i
+        with sqlite3.connect(db) as conn:
+            assert conn.execute(
+                "SELECT item FROM orders ORDER BY rowid"
+            ).fetchall() == [("tea",), ("coffee",)]
+
+
+@pytest.mark.parametrize("target", ["workers", "python"])
+@pytest.mark.parametrize("stage", ["initialize", "tools/call"])
+def test_receipt_redirects_refused(tmp_path, monkeypatch, target, stage):
+    secret, key = secrets.token_hex(32), secrets.token_hex(32)
+    with (
+        shop(tmp_path / "unused", secret, redirect=stage) as (remote, writes, reads),
+        runner(
+            tmp_path,
+            monkeypatch,
+            SOURCE,
+            target,
+            {
+                "APP_URL": remote,
+                "LIVETXT_SESSION_KEY": key,
+                "LIVETXT_ACTION_KEY": secret,
+                "LIVETXT_MCP_RECEIPT_URL": remote,
+            },
+        ) as url,
+    ):
+        body = {
+            "conversation": "c",
+            "id": "1",
+            "input": "order",
+            "model_frames": [{"name": "order", "args": {"item": "tea"}}, "done"],
+        }
+        response = httpx.post(
+            url,
+            json=body,
+            headers=session_headers(key, "/v1/run", secrets.token_hex(16), body),
+            timeout=90,
+        )
+        assert response.status_code in (502, 503), response.text[:160]
+        assert "state" not in response.json()
+        assert reads and set(reads) == {stage} and not writes
+
+
+@pytest.mark.parametrize("engine", ["portable", "sdk"])
+@pytest.mark.parametrize("mode", ["overlap", "insecure", "legacy"])
+def test_invalid_receipt_configuration(engine, mode):
+    from agent_harness import run_agent
+
+    url = "http://localhost:1/mcp" if mode == "insecure" else "http://127.0.0.1:1/mcp"
+    source = SOURCE
+    if mode == "legacy":
+        source = source.replace(
+            'transport_type="streamable_http"',
+            'transport_type=os.getenv("APP_TRANSPORT")',
+        )
+    [(status, result)] = run_agent(
+        source,
+        engine=engine,
+        turns=[{"input": "hi", "model_frames": ["welcome"]}],
+        env_extra={
+            "APP_URL": url,
+            "APP_TRANSPORT": "sse",
+            "LIVETXT_MCP_RECEIPT_URL": url,
+            "LIVETXT_ACTION_URL": url if mode == "overlap" else None,
+        },
+    )
+    assert status == (409 if mode == "legacy" else 503), result
+    assert "state" not in result
