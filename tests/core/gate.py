@@ -302,6 +302,7 @@ async def reference(file, seq, model):
             userdata=project(data),
             model_inputs=model.inputs,
             history=history(session.current_agent.chat_ctx.to_dict()),
+            session_history=history(session.history.to_dict()),
             events=[],
         )
         for x in items:
@@ -334,11 +335,15 @@ def history(ctx):
                 "arguments",
                 "output",
                 "is_error",
+                "old_agent_id",
+                "new_agent_id",
+                "instructions",
+                "tools_added",
+                "tools_removed",
             )
             if k in x
         }
         for x in ctx["items"]
-        if x["type"] != "agent_config_update"
     ]
 
 
@@ -354,12 +359,17 @@ def extract(result):
         if e["type"] == "handoff":
             out.append(["handoff", e["agent"]])
     mem = result["state"]["memory"]
+    ctx = mem["chat_ctx"]
+    cumulative = [
+        ctx["items"][i] if isinstance(i, int) else i for i in ctx["session_items"]
+    ]
     assert result["messages"] == [
         e[2] for e in out if e[:2] == ["message", "assistant"]
     ]
     return dict(
         agent=mem["agent"].split(":")[-1],
-        history=history(mem["chat_ctx"]),
+        history=history(ctx),
+        session_history=history({"items": cumulative}),
         instructions=mem["instructions"],
         userdata=mem["userdata"],
         model_inputs=result["model_inputs"],

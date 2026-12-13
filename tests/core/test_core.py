@@ -556,3 +556,35 @@ def test_cli_refuses_voice_model_strings(tmp_path, model):
     worker.write_text(f"AgentSession(llm={model!r})")
     with pytest.raises(ValueError, match="text LLM"):
         preflight(worker)
+
+
+def test_session_history_after_cross_class_handoff(tmp_path):
+    """A specialist can read prior assistant turns outside its own context."""
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "worker.py")
+        .read_text()
+        .replace(
+            'yield "Account for "',
+            '''items = self.session.history.items
+        assert sum(i.type == "agent_handoff" for i in items) == 2
+        assert sum(i.type == "agent_config_update" for i in items) == 2
+        assert sum(i.type == "agent_config_update" for i in self.chat_ctx.items) == 1
+        assert [i.name for i in items if i.type == "function_call"] == ["add", "transfer"]
+        assert not any(i.type == "function_call" and i.name == "add" for i in self.chat_ctx.items)
+        yield "Previously: " + next(i.output for i in items if i.type == "function_call_output" and i.name == "add")
+        yield " for "''',
+        )
+    )
+    key = secrets.token_bytes(32)
+    state = None
+    for n, text in enumerate(("add 5", "account", "recap", "again")):
+        request = dict(id=str(n), conversation="test", input=text, state=state)
+        request["from"] = "Alice"
+        result = run_turn(worker, request, key=key)
+        state = result["state"]
+        if n >= 2:
+            assert result["messages"] == ["Previously: 5 for Alice"]
+            assert all(event["type"] == "message" for event in result["events"])

@@ -62,17 +62,28 @@ async def restore(initial, data, state):
                     else getattr(data, param.name)
                 )
         agent = cls(**kwargs)
-    await agent.update_chat_ctx(
-        llm.ChatContext.from_dict(state["chat_ctx"]),
-        exclude_invalid_function_calls=False,
+    context = state["chat_ctx"]
+    if "session_items" not in context:
+        raise Unsupported(
+            "State predates session history support. Start a new conversation."
+        )
+    active = llm.ChatContext.from_dict(context)
+    rows = context["session_items"]
+    distinct = iter(
+        llm.ChatContext.from_dict(
+            {"items": [row for row in rows if not isinstance(row, int)]}
+        ).items
     )
+    history = [
+        active.items[row] if isinstance(row, int) else next(distinct) for row in rows
+    ]
     instructions = state["instructions"]
     await agent.update_instructions(
         llm.chat_context.Instructions(**instructions)
         if isinstance(instructions, dict)
         else instructions
     )
-    return agent, data
+    return agent, data, active, history
 
 
 class RequireModel(llm.LLM):
@@ -179,7 +190,9 @@ async def open_worker(file, request, prior=None, model_factory=None):
             self.text_resources = resources(data_of(self))
             if prior:
                 try:
-                    agent, self.userdata = await restore(agent, data_of(self), prior)
+                    agent, self.userdata, active, history = await restore(
+                        agent, data_of(self), prior
+                    )
                 except (KeyError, ValueError, TypeError, ImportError) as exc:
                     raise Unsupported(
                         "Cannot restore agent or userdata from state"
@@ -192,6 +205,11 @@ async def open_worker(file, request, prior=None, model_factory=None):
             self.check_boundary()
             if prior:
                 agent.on_enter = enter
+                # Replace the fresh startup handoff/config on both public contexts.
+                await agent.update_chat_ctx(
+                    active, exclude_invalid_function_calls=False
+                )
+                self.history.items = history
             return result if options.get("capture_run") else None
 
         def _speech(self, method, *args, **kwargs):

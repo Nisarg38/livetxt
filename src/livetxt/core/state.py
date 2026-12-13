@@ -143,6 +143,18 @@ def convert(value, saved):
     return result
 
 
+def chat_state(agent, session):
+    # The active agent may see only a subset of the conversation. Share an
+    # item only when its complete serialized value matches, never by ID alone.
+    active = agent.chat_ctx.to_dict(exclude_timestamp=False)
+    indexes = {item["id"]: i for i, item in enumerate(active["items"])}
+    history = []
+    for item in session.history.to_dict(exclude_timestamp=False)["items"]:
+        i = indexes.get(item["id"])
+        history.append(i if i is not None and active["items"][i] == item else item)
+    return dict(active, session_items=history)
+
+
 def snapshot(session):
     session.check_boundary()
     agent = session.current_agent
@@ -151,7 +163,7 @@ def snapshot(session):
         raise Unsupported(
             "A userdata resource changed during the turn. Persist writes in your backend."
         )
-    for item in agent.chat_ctx.items:
+    for item in (*agent.chat_ctx.items, *session.history.items):
         if item.type == "message" and any(
             not isinstance(part, str) for part in item.content
         ):
@@ -163,9 +175,7 @@ def snapshot(session):
         instructions=agent.instructions
         if isinstance(agent.instructions, str)
         else vars(agent.instructions),
-        chat_ctx=agent.chat_ctx.to_dict(
-            exclude_timestamp=False, exclude_config_update=True
-        ),
+        chat_ctx=chat_state(agent, session),
         userdata=userdata(data),
     )
 
