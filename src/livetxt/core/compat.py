@@ -147,9 +147,6 @@ class Media:
     def load(cls, *args, **kwargs):
         return cls()
 
-    async def start(self, **kwargs):
-        raise Unsupported("Background audio requires a live room")
-
 
 async def open_worker(
     file, request, prior, model_factory, config_key, codec=None, unavailable=()
@@ -265,6 +262,8 @@ async def open_worker(
 
         async def start(self, agent, **options):
             nonlocal verify_startup
+            if errors:
+                raise Unsupported(errors[0])
             record = options.get("record", False)
             if record is not False and record is not agents.NOT_GIVEN:
                 errors.append("Recording requires a live room")
@@ -330,7 +329,8 @@ async def open_worker(
             return handle
 
         def say(self, *args, **kwargs):
-            if kwargs.get("audio") is not None:
+            audio = kwargs.get("audio")
+            if audio is not None and audio is not agents.NOT_GIVEN:
                 errors.append("Audio output requires a live room")
                 raise Unsupported(errors[-1])
             return self._speech(super().say, *args, **kwargs)
@@ -380,7 +380,29 @@ async def open_worker(
     ) = TextSession
     agents.cli.run_app = lambda server, **kw: captured.append(server)
     agents.inference.STT = agents.inference.TTS = agents.inference.TurnDetector = Media
-    agents.BackgroundAudioPlayer = Media
+
+    def refuse_background(cls, *args, **kwargs):
+        errors.append("Background audio requires a live room")
+        raise Unsupported(errors[-1])
+
+    # Stop before the SDK constructor allocates an RTC audio source. This also
+    # covers imports of the class from its defining module.
+    agents.BackgroundAudioPlayer.__new__ = staticmethod(refuse_background)
+
+    def guard_stream(prop, kind):
+        def attach(device, stream):
+            if stream is not None:
+                errors.append(f"{kind} requires a live room")
+                raise Unsupported(errors[-1])
+            prop.fset(device, stream)
+
+        return prop.setter(attach)
+
+    from livekit.agents.voice import io
+
+    for device in (io.AgentInput, io.AgentOutput):
+        device.audio = guard_stream(device.audio, "Audio")
+        device.video = guard_stream(device.video, "Video")
 
     def speech_adapter(adapter, field):
         class SpeechAdapter(adapter):
@@ -501,6 +523,8 @@ async def open_worker(
         add_shutdown_callback=lambda fn: None,
     )
     await entry(ctx)
+    if errors:
+        raise Unsupported(errors[0])
     if not sessions:
         raise Unsupported("Entrypoint did not start an AgentSession")
     sessions[0].check_boundary()

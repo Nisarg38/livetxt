@@ -1330,3 +1330,60 @@ def test_agent_collection_tracks_aliases_and_order():
     agent.settings = {"z": cart, "a": [object()]}
     with pytest.raises(Unsupported, match="Opaque agent collection"):
         tag()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "await agents.BackgroundAudioPlayer().start(room=ctx.room)",
+        "from livekit.agents.voice.background_audio import BackgroundAudioPlayer; BackgroundAudioPlayer().play('sound.mp3')",
+        "session.say('voice', audio=object())",
+        "session.input.audio = object()",
+        "session.output.audio = object()",
+        "session.input.video = object()",
+        "session.output.video = object()",
+    ],
+)
+def test_caught_media_operation_refuses_turn(tmp_path, operation):
+    from livetxt.core import TurnError, run_turn
+
+    file = tmp_path / "worker.py"
+    file.write_text(
+        WORKER.read_text()
+        .replace(
+            'await self.session.say("Welcome to "',
+            'open("entered", "w").close()\n        await self.session.say("Welcome to "',
+        )
+        .replace(
+            "    await session.start(agent=Assistant(), room=ctx.room)",
+            f"""    try:
+        {operation}
+    except Exception:
+        pass
+    await session.start(agent=Assistant(), room=ctx.room)""",
+        )
+    )
+    with pytest.raises(TurnError, match="requires a live room") as err:
+        run_turn(
+            file,
+            dict(conversation="a", id="1", input="hi"),
+            key=secrets.token_bytes(32),
+        )
+    assert err.value.status == 422
+    assert not (tmp_path / "entered").exists()
+
+
+def test_sdk_unspecified_audio_is_text(tmp_path):
+    from livetxt.core import run_turn
+
+    file = tmp_path / "worker.py"
+    file.write_text(
+        WORKER.read_text().replace(
+            'self.session.say("Welcome to " + self.session.userdata.store)',
+            'self.session.say("Welcome", audio=agents.NOT_GIVEN)',
+        )
+    )
+    result = run_turn(
+        file, dict(conversation="a", id="1", input="hi"), key=secrets.token_bytes(32)
+    )
+    assert result["messages"] == ["Welcome", "a said hi"]
