@@ -338,8 +338,12 @@ def build(
             runtime += "\n" + Path(__file__).with_name("native.py").read_text()
         runtime += "\nif __name__ == '__main__': serve()\n"
     if guard_io:
+        if fixture_source:
+            raise ValueError("--guard-io cannot be combined with fixtures")
         runtime = "GUARD_IO=True\n" + runtime
-    if assets or guard_io:
+        if not assets:
+            runtime = "SDK_ASSETS={}\n" + runtime
+    if assets:
         if engine != "sdk" or target not in ("python", "cloudflare") or fixture_source:
             raise ValueError(
                 "Assets require Python or Cloudflare SDK builds without fixtures"
@@ -529,7 +533,12 @@ def select_cloudflare(args):
     if blockers:
         raise ValueError(f"Workers: {reason}. SDK container blocked: {blockers[0]}")
     args.target, args.engine = "cloudflare", "sdk"
-    external = sdk.external - {"pydantic", "opentelemetry"}
+    external = sdk.external - {
+        "pydantic",
+        "opentelemetry",
+        "openai",
+        "typing_extensions",
+    }
     if sdk.mcp_client:
         external.discard("mcp")
     if external and not args.requirements:
@@ -813,6 +822,22 @@ def main():
         if not args.requirements.is_file():
             parser.error("Missing --requirements file")
         for number, line in enumerate(args.requirements.read_text().splitlines(), 1):
+            spec = re.sub(r"^(?:-e|--editable(?:=|\s))\s*", "", line.strip())
+            if (
+                spec
+                and not spec.startswith("#")
+                and (
+                    re.match(r"^(?:[./~]|[A-Za-z]:[\\/])", spec)
+                    or re.search(r"(?:^|@\s*)file:", spec, re.I)
+                    or ("://" not in spec and "/" in spec.split("#")[0].split(";")[0])
+                    or spec.lower().endswith((".whl", ".tar.gz"))
+                    and "://" not in spec
+                )
+                and not re.match(r"^(?:-[rc]|--(?:requirement|constraint))", spec)
+            ):
+                parser.error(
+                    f"--requirements line {number} refers to a local path outside the packaged manifest"
+                )
             include = re.match(
                 r"^\s*(?:-[rc]|--(?:requirement|constraint)(?:=|\s))\s*(.+)", line
             )

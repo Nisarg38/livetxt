@@ -76,8 +76,12 @@ class Project:
             raise ValueError(
                 "--guard-realtime requires SDK execution without --text-model"
             )
-        if guard_io and (engine != "sdk" or target not in ("cloudflare", "python")):
-            raise ValueError("--guard-io requires a Python or Cloudflare SDK build")
+        if guard_io and (
+            engine != "sdk" or target not in ("cloudflare", "python", "docker")
+        ):
+            raise ValueError(
+                "--guard-io requires a Python, Docker or Cloudflare SDK build"
+            )
         self.guard_io = guard_io
         self.guard_realtime = guard_realtime
         if text_model is not None and (
@@ -734,8 +738,46 @@ class Project:
                             f"{where}: missing optional local module {module}. The application's import handler will run."
                         )
                         return
+            # Keep replay checks and local source discovery even for fallbacks.
+            # Only omit a newly discovered optional external requirement.
+            fallback = (
+                self.engine == "sdk"
+                and (
+                    statement in type_only
+                    or (
+                        isinstance(parent, ast.Try)
+                        and statement in parent.body
+                        and any(
+                            isinstance(h.type, ast.Name)
+                            and h.type.id in ("ImportError", "ModuleNotFoundError")
+                            and not any(
+                                isinstance(child, ast.Raise) for child in ast.walk(h)
+                            )
+                            for h in parent.handlers
+                        )
+                    )
+                )
+                and root not in self.external
+                and not self.location(module)
+                and not self.location(root)
+            )
             self.include(module, where)
+            if fallback and root in self.external:
+                self.external.remove(root)
+                self.warnings.append(
+                    f"{where}: optional or type-only dependency {module}"
+                )
 
+        # Exclude type-only names from dependency inference. Keep the source
+        # intact and never suppress a replay risk or a required runtime import.
+        type_only = {
+            statement
+            for branch in tree.body
+            if isinstance(branch, ast.If)
+            and canonical(branch.test) == "typing.TYPE_CHECKING"
+            for statement in branch.body
+            if isinstance(statement, (ast.Import, ast.ImportFrom))
+        }
         for node in ast.walk(tree):
             where = (
                 f"{self.files[name]}:{node.lineno}" if hasattr(node, "lineno") else name

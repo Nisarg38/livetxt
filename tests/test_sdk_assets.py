@@ -271,3 +271,67 @@ def test_plan_refuses_unbundled_local_manifest(tmp_path, monkeypatch, capsys, op
     with pytest.raises(SystemExit):
         main()
     assert "line 2 references another file" in capsys.readouterr().err
+
+
+def test_guard_io_docker_and_optional_imports(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    worker = tmp_path / "agent.py"
+    worker.write_text("""
+import boto3
+from typing import TYPE_CHECKING as HINTS
+if HINTS:
+    from annotations_only.project import Thing
+try:
+    import optional_library
+except ImportError:
+    optional_library=None
+try:
+    import required
+except ImportError:
+    raise
+""")
+    project = Project(worker, "docker", "sdk", guard_io=True)
+    assert project.external == {"required"}
+    root = build(
+        worker,
+        "agent",
+        dev=True,
+        simulate=True,
+        target="docker",
+        engine="sdk",
+        guard_io=True,
+    )
+    code = (root / "main.py").read_text()
+    assert "GUARD_IO=True" in code and "SDK_ASSETS={}" in code
+    worker.write_text(
+        worker.read_text()
+        + "\nimport optional_library\ntry:\n    import redis\nexcept ImportError:\n    pass\n"
+    )
+    project = Project(worker, "docker", "sdk", guard_io=True)
+    assert "optional_library" in project.external
+    assert any("redis" in item for item in project.replay_risks)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "-e .",
+        "--editable ../library",
+        "local @ file:///tmp/distribution",
+        "./local.whl",
+        "deps/archive.tar.gz",
+    ],
+)
+def test_container_manifest_refuses_local_paths(tmp_path, monkeypatch, capsys, option):
+    worker = tmp_path / "agent.py"
+    worker.write_text("pass")
+    manifest = tmp_path / "deps.txt"
+    manifest.write_text(option)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["livetxt", "deploy", str(worker), "--plan", "--requirements", str(manifest)],
+    )
+    with pytest.raises(SystemExit):
+        main()
+    assert "local path" in capsys.readouterr().err

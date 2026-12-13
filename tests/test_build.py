@@ -255,6 +255,8 @@ def test_audio_import_preserves_installed_model():
     pytest.importorskip("livekit.plugins.openai")
     source = """
 from livekit.plugins import hume, openai
+from livekit.plugins.elevenlabs.tts import PronunciationDictionaryLocator
+from livekit.plugins.turn_detector.multilingual import MultilingualModel
 from livekit.agents import Agent, AgentServer, AgentSession, cli
 server = AgentServer()
 class Local(Agent):

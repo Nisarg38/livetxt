@@ -3073,21 +3073,36 @@ class Turn:
                 requested = parts[1:2] or list(fromlist or ())
                 # Project imports can mix pure audio and provider plugins.
                 # Resolve per name without mutating the installed SDK namespace.
-                audio_only = {"hume", "assemblyai", "minimax"}
-                if (
-                    not (SIMULATION or self.override_provider)
-                    and name == "livekit.plugins"
-                    and any(part in audio_only for part in requested)
-                ):
-                    result = ModuleType(name)
-                    for part in requested:
-                        if part in audio_only:
-                            value = getattr(self.voice_plugins, part)
-                        else:
-                            package = builtins.__import__(name, globals, locals, (part,), 0)
-                            value = getattr(package, part)
-                        setattr(result, part, value)
-                    return result
+                audio_only = {
+                    "hume", "assemblyai", "minimax", "silero", "cartesia",
+                    "elevenlabs", "deepgram", "turn_detector", "noise_cancellation",
+                    "krisp", "ai_coustics",
+                }
+                if not (SIMULATION or self.override_provider) and requested:
+                    if len(parts) > 1 and requested[0] in audio_only and fromlist:
+                        try:
+                            return importlib.import_module(name)
+                        except ModuleNotFoundError as exc:
+                            if exc.name != "livekit.plugins." + requested[0]:
+                                raise
+                            obj = self.voice_plugins
+                            for part in parts[1:]:
+                                if not hasattr(obj, part):
+                                    raise
+                                obj = getattr(obj, part)
+                            return obj
+                    if name == "livekit.plugins" and any(part in audio_only for part in requested):
+                        result = ModuleType(name)
+                        for part in requested:
+                            path = name + "." + part
+                            try:
+                                value = importlib.import_module(path)
+                            except ModuleNotFoundError as exc:
+                                if part not in audio_only or exc.name != path:
+                                    raise
+                                value = getattr(self.voice_plugins, part)
+                            setattr(result, part, value)
+                        return result
                 if (SIMULATION or self.override_provider) and requested:
                     for part in requested:
                         if not hasattr(self.voice_plugins, part):

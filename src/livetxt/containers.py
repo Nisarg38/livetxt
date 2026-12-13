@@ -138,7 +138,17 @@ ENV PYTHONDONTWRITEBYTECODE=1
         dockerfile += "RUN pip install --no-cache-dir livekit-plugins-openai==1.8.11 && pip check\n"
         from .project import Project
 
-        project = Project(args.worker, args.target, "sdk")
+        project = Project(
+            args.worker,
+            args.target,
+            "sdk",
+            guard_io=getattr(args, "guard_io", False),
+            guard_realtime=getattr(args, "guard_realtime", False),
+            text_model=getattr(args, "text_model", None),
+            sdk_assets=bool(getattr(args, "asset", None)),
+            session_sqlite=getattr(args, "session_sqlite", None),
+            append_event=getattr(args, "append_event", None),
+        )
         if project.requests_client:
             dockerfile += (
                 "RUN pip install --no-cache-dir requests==2.34.2 && pip check\n"
