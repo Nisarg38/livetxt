@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full runs used the SDK adapter and comparison script at `47b7e16` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The latest full runs used the SDK adapter and comparison script at `301aea9` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -113,7 +113,9 @@ A run exits 0 when all selected examples match, 1 when only known refusals remai
 
 ## Fresh-install and request checks
 
-At `47b7e16`, all 66 tests under `tests/core` passed on each SDK with both upstream examples supplied. A fresh local clone at `10d4d26` with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
+At `301aea9`, a cold-turn regression checks that the same SDK tool sees `z,10,2,a` on both turns after a caller sorts the keys. It exercises both default dataclass state and a custom codec, then checks that tampering with the positions returns 409. A separate Node round trip checks nested agent data and numeric keys. On SDK 1.8.11, a signed counter created at `32a8426` resumed at `301aea9` and advanced from 3 to 6 to 9 across processes.
+
+Across both runs per SDK, all 69 distinct tests under `tests/core` passed. The first run passed 66 tests and skipped two provider cases. The second ran all ten retry and provider tests with both upstream examples supplied, including one new nested-order regression. A fresh local clone at `10d4d26` with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
 
 A local clone of `4bc6bb8` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 
@@ -216,30 +218,30 @@ Both checks passed invalid configuration, bearer authentication, route, method, 
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `bdebc71`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte.
+At `301aea9`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte.
 
 ## Container measurement
 
-Measured at local revision `10d4d26` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `301aea9` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,050 ms |
-| Server process launch to healthy | 582 ms |
-| First turn after health | 2,219 ms |
-| Warm p50, turns 2–20 | 2,114 ms |
-| Warm p95, turns 2–20 | 2,481 ms |
-| Peak sampled aggregate RSS | 154,948 KiB |
+| Docker launch to healthy, local image | 1,013 ms |
+| Server process launch to healthy | 569 ms |
+| First turn after health | 2,135 ms |
+| Warm p50, turns 2–20 | 2,078 ms |
+| Warm p95, turns 2–20 | 2,116 ms |
+| Peak sampled aggregate RSS | 155,304 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-2970 3756 4674 5593 6509 7428 8347 9263 10179 11105
-12026 12947 13869 14791 15712 16633 17555 18476 19398 20320
+3016 3804 4722 5639 6558 7478 8398 9316 10235 11162
+12083 13004 13923 14843 15764 16685 17607 18528 19449 20371
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 950 lines, SDK compatibility 507, ASGI 97, CLI and Cloudflare packaging 294. Total 1,848 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 969 lines, SDK compatibility 510, ASGI 97, CLI and Cloudflare packaging 294. Total 1,870 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
