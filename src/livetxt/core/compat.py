@@ -20,11 +20,11 @@ from .policy import voice_model
 from .state import (
     Codec,
     Unsupported,
+    agent_tag,
     data_of,
     defaults_tag,
     name,
     resources,
-    scalar_tag,
     startup_guard,
     userdata,
     userdata_tag,
@@ -86,14 +86,14 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
         agent = cls(**kwargs)
     if name(agent) != state["agent"] or agent.id != current["id"]:
         raise Unsupported("Rebuilt agent identity differs from signed state")
-    if scalar_tag(agent, config_key) != current.get("config"):
+    if agent_tag(agent, config_key, data, convert) != current.get("config"):
         raise Unsupported("Rebuilt agent settings differ from signed state")
     if isinstance(convert, Codec) and convert.has_agent:
         before = json.dumps(convert(data))
         convert(data, current["data"], agent=agent)
         if (
             json.dumps(convert(data)) != before
-            or scalar_tag(agent, config_key) != current["config"]
+            or agent_tag(agent, config_key, data, convert) != current["config"]
         ):
             raise Unsupported("Agent codec changed userdata or constructor settings")
     available = {tool.id: tool for tool in agent.tools}
@@ -242,7 +242,7 @@ async def open_worker(
             if id(agent) not in self.text_agents:
                 self.text_agents[id(agent)] = (
                     agent,
-                    scalar_tag(agent, config_key),
+                    agent_tag(agent, config_key, data_of(self), self.text_userdata),
                     {tool.id: tool for tool in agent.tools},
                 )
             agent._stt = agent._tts = agent._vad = agents.NOT_GIVEN

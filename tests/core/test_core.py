@@ -1261,3 +1261,72 @@ def test_agent_codec_requires_a_synchronous_pair():
     ):
         with pytest.raises(Unsupported):
             Codec(base + suffix)
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_agent_list_requires_persistent_owner(tmp_path, bound):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("import dataclass", "import dataclass, field")
+        .replace(
+            "count: int = 0",
+            "count: int = 0\n    cart: list[int] = field(default_factory=list)",
+        )
+        .replace(
+            "def __init__(self):",
+            "def __init__(self, cart):\n        self.options = {'lines': cart}",
+        )
+        .replace(
+            "session = AgentSession", "data = Counter()\n    session = AgentSession"
+        )
+        .replace("userdata=Counter()", "userdata=data")
+        .replace(
+            "agent=Assistant()",
+            "agent=Assistant(data.cart)" if bound else "agent=Assistant([])",
+        )
+        .replace(
+            "ctx.userdata.count += 1",
+            """self.options['lines'].append(1)
+        ctx.userdata.count = len(self.options['lines'])""",
+        )
+    )
+    key = secrets.token_bytes(32)
+    req = dict(id="1", input="check", conversation="cart")
+    if not bound:
+        with pytest.raises(TurnError, match="Agent fields changed") as err:
+            run_turn(worker, req, key=key)
+        assert err.value.status == 422
+        return
+    first = run_turn(worker, req, key=key)
+    assert first["messages"] == ["1. check"]
+    second = run_turn(worker, dict(req, id="2", state=first["state"]), key=key)
+    assert second["messages"] == ["2. check"]
+
+
+def test_agent_collection_tracks_aliases_and_order():
+    from types import SimpleNamespace
+
+    from livetxt.core.state import Unsupported, agent_tag, userdata
+
+    key = secrets.token_bytes(32)
+    cart = []
+    data = {"cart": cart}
+    agent = SimpleNamespace(settings={"z": cart, "a": [1]})
+
+    def tag():
+        return agent_tag(agent, key, data, userdata)
+
+    initial = tag()
+    cart.append(2)
+    assert tag() == initial
+    agent.settings["z"] = cart.copy()
+    assert tag() != initial
+    agent.settings = {"a": [1], "z": cart}
+    assert tag() != initial
+    agent.settings = {"z": cart, "a": [object()]}
+    with pytest.raises(Unsupported, match="Opaque agent collection"):
+        tag()

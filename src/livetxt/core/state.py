@@ -272,24 +272,72 @@ def same_value(a, b):
     )
 
 
-def scalar_tag(agent, key):
+def collection_shape(fields, data):
+    """Track plain agent containers, treating shared userdata as references."""
+    paths = {}
+
+    def locate(value, path):
+        if type(value) in SCALARS or id(value) in paths:
+            return
+        paths[id(value)] = path
+        children = (
+            enumerate(value)
+            if type(value) in (list, tuple)
+            else startup_fields(value).items()
+        )
+        for k, item in children:
+            locate(item, (*path, k))
+
+    locate(data, ())
+    seen = {}
+
+    def shape(value):
+        if type(value) in SCALARS:
+            return value
+        if id(value) in paths:
+            return ("userdata", paths[id(value)])
+        if id(value) in seen:
+            return ("ref", seen[id(value)])
+        seen[id(value)] = len(seen)
+        if type(value) is dict:
+            return ("dict", [(shape(k), shape(v)) for k, v in value.items()])
+        if type(value) in (list, tuple):
+            return (name(value), [shape(v) for v in value])
+        raise Unsupported("Opaque agent collection. Use an agent codec.")
+
+    return shape(fields)
+
+
+def agent_tag(agent, key, data, convert):
     # A conversation-specific MAC avoids exposing low-entropy settings in state.
     fields = {
         k: v
         for k, v in vars(agent).items()
-        if not k.startswith("_") and type(v) in (str, bool, int, float, type(None))
+        if not k.startswith("_") and type(v) in SCALARS
     }
+    containers = {}
+    if not (isinstance(convert, Codec) and convert.has_agent):
+        containers = {
+            k: v
+            for k, v in vars(agent).items()
+            if not k.startswith("_") and type(v) in (list, dict, tuple)
+        }
     try:
+        if containers:
+            fields = [fields, collection_shape(containers, data)]
         payload = json.dumps(fields, sort_keys=True, allow_nan=False).encode()
-    except ValueError as exc:
-        raise Unsupported("Non-finite agent field") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise Unsupported("Invalid agent field") from exc
     return hmac.digest(key, payload, "sha256").hex()
 
 
 def agent_state(session):
     agent = session.current_agent
     _, tag, original = session.text_agents[id(agent)]
-    if scalar_tag(agent, session.text_key) != tag:
+    if (
+        agent_tag(agent, session.text_key, data_of(session), session.text_userdata)
+        != tag
+    ):
         raise Unsupported(
             "Agent fields changed. Keep mutable state in session userdata."
         )
