@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import TypeVar
@@ -620,6 +621,9 @@ def exercise(file, key, codec=None):
                     assert int((folder / "remaining").read_text()) == len(frames) - len(
                         inputs
                     )
+                if codec is None and req["id"] == "0" and req["conversation"] == "test":
+                    check_refusal(key, exc.status, str(exc))
+                    raise InitialRefusal(str(exc)) from exc
                 raise
             validator.validate(body)
             inputs = json.loads((folder / "inputs.json").read_text())
@@ -776,6 +780,7 @@ def exercise(file, key, codec=None):
             raise AssertionError("Transfer did not fail closed")
     if rows != expected:
         for i, (a, b) in enumerate(zip(rows, expected, strict=True)):
+            assert a.keys() == b.keys(), f"divergence {i} fields"
             for k in a:
                 if a[k] != b[k]:
                     raise AssertionError(
@@ -831,8 +836,41 @@ REFUSALS = {
 }
 
 
+# These workers require media even on the first scripted turn. A successful
+# text response here would mean the required refusal was lost.
+MEDIA = {
+    "drive_thru/agent.py",
+    "voice_agents/gpt_live_decisions.py",
+    "warm-transfer/twilio_connector_warm_transfer.py",
+    "warm-transfer/warm_transfer.py",
+}
+
+
+class InitialRefusal(Exception):
+    pass
+
+
+def check_refusal(key, status, message):
+    if status != 422 or key not in REFUSALS or REFUSALS[key] not in message:
+        raise AssertionError(f"unexpected {status} for {key}: {message}")
+
+
+def measurements(key, rows):
+    if key in MEDIA:
+        raise AssertionError(f"Missing required media refusal for {key}")
+    events = [e for row in rows for e in row["events"]]
+    return {
+        "outcome": "matched",
+        "turns": len(rows),
+        "scripted_calls": sum(len(row["model_inputs"]) for row in rows),
+        "tools": sum(e[0] == "call" for e in events),
+        "tool_errors": sum(e[0] == "output" and e[3] for e in events),
+        "handoffs_after_start": max(0, sum(e[0] == "handoff" for e in events) - 1),
+        "rag_doubles": "llamaindex-rag" in key,
+    }
+
+
 def gate(archive, select):
-    from livetxt.core import TurnError
 
     assert (
         hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -867,6 +905,8 @@ def gate(archive, select):
         original = {
             f: hashlib.sha256(f.read_bytes()).digest() for f in base.rglob("*.py")
         }
+        results = {}
+        configured = {}
         passed = []
         refused = []
         failures = []
@@ -908,30 +948,19 @@ def gate(archive, select):
                                 raise RuntimeError(data[-160:])
                             data += os.read(server.stderr.fileno(), 4096)
                 rows = exercise(file, key)
+                results[key] = measurements(key, rows)
                 passed.append(key)
-                calls = sum(len(row["model_inputs"]) for row in rows)
-                kind = (
-                    "offline RAG dependencies"
-                    if "llamaindex-rag" in key
-                    else "model factory"
-                )
-                print(
-                    key,
-                    "pass",
-                    len(rows),
-                    "turns,",
-                    calls,
-                    "scripted calls,",
-                    kind,
-                    flush=True,
-                )
-            except TurnError as exc:
-                if exc.status == 422 and key in REFUSALS and REFUSALS[key] in str(exc):
-                    refused.append(key)
-                    print(key, "refused", exc.status, str(exc), flush=True)
-                else:
-                    failures.append(key)
-                    print(key, "unexpected", exc.status, str(exc), flush=True)
+                print(key, results[key], flush=True)
+            except InitialRefusal as exc:
+                refused.append(key)
+                results[key] = {
+                    "outcome": "required_media_refusal"
+                    if key in MEDIA
+                    else "compatibility_gap",
+                    "status": 422,
+                    "reason": REFUSALS[key],
+                }
+                print(key, "refused", 422, str(exc), flush=True)
             except Exception as exc:
                 failures.append(key)
                 print(
@@ -945,36 +974,21 @@ def gate(archive, select):
                 if server is not None:
                     server.terminate()
                     server.wait(timeout=10)
-            if key == "frontdesk/agent.py":
+            if key in {"frontdesk/agent.py", "healthcare/agent.py"}:
+                codec = Path(__file__).with_name(key.split("/")[0] + "_codec.py")
                 try:
-                    exercise(file, key, Path(__file__).with_name("frontdesk_codec.py"))
+                    configured[key] = measurements(key, exercise(file, key, codec))
+                    configured[key]["codec_sha256"] = hashlib.sha256(
+                        codec.read_bytes()
+                    ).hexdigest()
+                    print("Configured lookup matched", key, flush=True)
                 except Exception as exc:
-                    failures.append("configured frontdesk")
+                    failures.append("configured " + key)
                     print(
-                        "Configured frontdesk failure",
+                        "Configured failure",
+                        key,
                         type(exc).__name__,
                         str(exc)[:250],
-                        flush=True,
-                    )
-                else:
-                    print(
-                        "Additional configured frontdesk matched, email task refused",
-                        flush=True,
-                    )
-            if key == "healthcare/agent.py":
-                try:
-                    exercise(file, key, Path(__file__).with_name("healthcare_codec.py"))
-                except Exception as exc:
-                    failures.append("configured healthcare")
-                    print(
-                        "Configured healthcare failure",
-                        type(exc).__name__,
-                        str(exc)[:200],
-                        flush=True,
-                    )
-                else:
-                    print(
-                        "Additional configured healthcare lookup matched, transfer refused",
                         flush=True,
                     )
         assert all(
@@ -992,6 +1006,16 @@ def gate(archive, select):
                     len(selected),
                 )
         print("Expected refusals", len(refused), "unexpected failures", len(failures))
+        report = {
+            "sdk": version("livekit-agents"),
+            "gate_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "archive": {k: v for k, v in results.items() if k in FILES},
+            "supplemental": {k: v for k, v in results.items() if k in extras},
+            "configured": configured,
+            "unexpected_failures": failures,
+        }
+        print("GATE_REPORT", json.dumps(report, sort_keys=True))
         if failures:
             raise SystemExit(2)
         if refused:
