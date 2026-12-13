@@ -104,6 +104,13 @@ def steps(key):
             second = []
         if "retrieval" in key:
             first = ["Context"]
+    if key == "agent_transfer.py":
+        return [
+            ["Please be verbose", [tool("change_agent")]],
+            ["Describe the ocean", ["The ocean is a vast expanse of water."]],
+            ["Be brief again", [tool("change_agent")]],
+            ["Describe the sky", ["Blue."]],
+        ]
     if key == "state_tracking.py":
         return [
             ["hello", ["Welcome", tool("adjust_rapport", delta=12), "Greetings"]],
@@ -659,6 +666,34 @@ def exercise(file, key, codec=None):
         any(e[:2] == ["message", "assistant"] and e[2] for e in r["events"])
         for r in rows
     ), "empty answer"
+    if key == "agent_transfer.py":
+        # update_agent() inside a tool is distinct from returning an Agent.
+        # Require an actual class change and an ordinary cold turn in each role.
+        assert [row["agent"] for row in rows] == [
+            "LongAgent",
+            "LongAgent",
+            "ShortAgent",
+            "ShortAgent",
+        ]
+        greetings = [
+            "Hi. It's Short agent.",
+            "Salutations! It is I, your friendly neighborhood long agent.",
+        ]
+        assert [
+            [e[2] for e in row["events"] if e[:2] == ["message", "assistant"]]
+            for row in rows
+        ] == [greetings, seq[1][1], greetings[:1], seq[3][1]]
+        assert [
+            e for row in rows for e in row["events"] if e[0] != "message"
+        ] == [
+            ["handoff", "short_agent"],
+            ["call", "change_agent", {}],
+            ["output", "change_agent", "", False],
+            ["handoff", "long_agent"],
+            ["call", "change_agent", {}],
+            ["output", "change_agent", "", False],
+            ["handoff", "short_agent"],
+        ]
     if key == "state_tracking.py":
         assert (
             any(e[0] == "handoff" for e in rows[1]["events"])
@@ -695,7 +730,16 @@ def gate(archive, select):
                     file = base.joinpath(*bits[2:])
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_bytes(src.extractfile(m).read())
-        extra = os.getenv("LIVETXT_STATE_EXAMPLE")
+        extras = {
+            "state_tracking.py": (
+                os.getenv("LIVETXT_STATE_EXAMPLE"),
+                "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602",
+            ),
+            "agent_transfer.py": (
+                os.getenv("LIVETXT_TRANSFER_EXAMPLE"),
+                "8466d8264a7b671f70795945998d89fd9bd197f0ef499963e8a3319322c60324",
+            ),
+        }
         original = {
             f: hashlib.sha256(f.read_bytes()).digest() for f in base.rglob("*.py")
         }
@@ -704,19 +748,17 @@ def gate(archive, select):
         failures = []
         required = [
             k
-            for k in FILES + (["state_tracking.py"] if extra else [])
+            for k in FILES + [k for k, (path, _) in extras.items() if path]
             if not select or any(t in k for t in select)
         ]
         if not required:
             raise SystemExit("No matching upstream examples")
         for key in required:
             file = base / key
-            if key == "state_tracking.py":
-                file.write_bytes(Path(extra).read_bytes())
-                assert (
-                    hashlib.sha256(file.read_bytes()).hexdigest()
-                    == "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602"
-                )
+            if key in extras:
+                path, digest = extras[key]
+                file.write_bytes(Path(path).read_bytes())
+                assert hashlib.sha256(file.read_bytes()).hexdigest() == digest
             server = None
             try:
                 if "/mcp/" in key:
@@ -798,14 +840,13 @@ def gate(archive, select):
         assert all(
             hashlib.sha256(f.read_bytes()).digest() == h for f, h in original.items()
         )
-        print(
-            "Verified source files",
-            len(original),
-            "matched",
-            len(set(passed) & set(FILES)),
-            "of",
-            len(set(required) & set(FILES)),
-        )
+        print("Verified source files", len(original))
+        for label, group in (("Archive", FILES), ("Supplemental", extras)):
+            selected = set(required).intersection(group)
+            if selected:
+                print(
+                    label, "matched", len(selected.intersection(passed)), "of", len(selected)
+                )
         print("Expected refusals", len(refused), "unexpected failures", len(failures))
         if failures:
             raise SystemExit(2)

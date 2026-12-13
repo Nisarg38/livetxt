@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 
 
-def test_provider_wire():
-    example = os.environ.get("LIVETXT_STATE_EXAMPLE")
+@pytest.mark.parametrize("variable", ["LIVETXT_STATE_EXAMPLE", "LIVETXT_TRANSFER_EXAMPLE"])
+def test_provider_wire(variable):
+    example = os.environ.get(variable)
     if not example:
-        pytest.skip("Set LIVETXT_STATE_EXAMPLE to the pinned upstream example")
+        pytest.skip(f"Set {variable} to the pinned upstream example")
     answers = [
         "Welcome",
         ("adjust_rapport", {"delta": 12}),
@@ -23,6 +24,14 @@ def test_provider_wire():
         "Again",
         "OK",
     ]
+
+    if variable == "LIVETXT_TRANSFER_EXAMPLE":
+        answers = [
+            ("change_agent", {}),
+            "The ocean is vast.",
+            ("change_agent", {}),
+            "Blue.",
+        ]
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):

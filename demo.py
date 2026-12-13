@@ -9,6 +9,13 @@ import sys
 from pathlib import Path
 
 SHA = "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602"
+TRANSFER_SHA = "8466d8264a7b671f70795945998d89fd9bd197f0ef499963e8a3319322c60324"
+TRANSFER_TURNS = [
+    ("Use change_agent now to switch to LongAgent.", [{"name": "change_agent", "args": {}}]),
+    ("Describe the ocean.", ["The ocean is a vast expanse of water."]),
+    ("Use change_agent now to return to ShortAgent.", [{"name": "change_agent", "args": {}}]),
+    ("Describe the sky.", ["Blue."]),
+]
 TURNS = [
     (
         "Hello! Please use adjust_rapport to raise rapport by 12.",
@@ -81,7 +88,9 @@ def create_model(*args, **kwargs):
             base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
     model = script()
-    model.frames = TURNS[int(request_id())][1].copy()
+    prefix, _, index = request_id().rpartition("/")
+    turns = TRANSFER_TURNS if prefix == "transfer" else TURNS
+    model.frames = turns[int(index)][1].copy()
     return model
 
 
@@ -126,7 +135,7 @@ def main():
     mode.add_argument(
         "--provider",
         action="store_true",
-        help="Use the OpenAI Responses API for the three text turns",
+        help="Use the OpenAI Responses API for the text turns",
     )
     mode.add_argument(
         "--voice", action="store_true", help="Launch the upstream LiveKit voice console"
@@ -139,8 +148,12 @@ def main():
     parser.add_argument("--model", default=os.getenv("OPENAI_MODEL", "gpt-6-luna"))
     args = parser.parse_args()
     worker = args.worker.resolve()
-    if not worker.is_file() or hashlib.sha256(worker.read_bytes()).hexdigest() != SHA:
-        parser.error("Expected the pinned upstream state_tracking.py. See README.")
+    digest = hashlib.sha256(worker.read_bytes()).hexdigest() if worker.is_file() else None
+    if digest not in (SHA, TRANSFER_SHA):
+        parser.error(
+            "Expected the pinned upstream state_tracking.py or agent_transfer.py. See README."
+        )
+    transfer = digest == TRANSFER_SHA
     if args.voice or args.voice_check:
         return voice(worker, args.voice_check)
     from livetxt.core import run_turn
@@ -159,16 +172,30 @@ def main():
     state = None
     key = secrets.token_bytes(32)
     seen = set()
-    for i, (text, _) in enumerate(TURNS):
+    turns = TRANSFER_TURNS if transfer else TURNS
+    for i, (text, _) in enumerate(turns):
         out = run_turn(
             worker,
-            dict(conversation="demo", id=str(i), input=text, state=state),
+            dict(
+                conversation="demo",
+                id=f"transfer/{i}" if transfer else str(i),
+                input=text,
+                state=state,
+            ),
             key=key,
             model_factory=__file__,
         )
         if not out["messages"]:
             raise RuntimeError("No assistant reply")
         state = out["state"]
+        if transfer:
+            agent = state["memory"]["agent"].split(":")[-1]
+            expected = "LongAgent" if i < 2 else "ShortAgent"
+            calls = [e["name"] for e in out["events"] if e["type"] == "tool_call"]
+            if agent != expected or calls != (["change_agent"] if i in (0, 2) else []):
+                raise SystemExit(
+                    f"Expected {expected} after turn {i + 1}, got {agent} with {calls}"
+                )
         print(f"Turn {i + 1} | {text}")
         for e in out["events"]:
             if e["type"] == "tool_call":
@@ -177,13 +204,15 @@ def main():
                 seen.add("handoff")
             if e["type"] != "message":
                 print(e)
-        print(out["messages"], state["memory"]["userdata"], flush=True)
-    if (
+        print(
+            out["messages"], agent if transfer else state["memory"]["userdata"], flush=True
+        )
+    if not transfer and (
         not {"adjust_rapport", "return_to_main", "handoff"} <= seen
         or state["memory"]["userdata"]["rapport"] != 12
     ):
         raise SystemExit("Model did not complete the tool and handoff demonstration")
-    assert hashlib.sha256(worker.read_bytes()).hexdigest() == SHA
+    assert hashlib.sha256(worker.read_bytes()).hexdigest() == digest
 
 
 if __name__ == "__main__":
