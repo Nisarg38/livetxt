@@ -28,6 +28,7 @@ from .state import (
     resources,
     restore_model_fields,
     startup_guard,
+    tool_contract,
     userdata,
 )
 
@@ -111,6 +112,11 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
         if not set(current["tools"]) <= available.keys():
             raise Unsupported("Cannot rebuild the active agent's tools")
         await agent.update_tools([available[key] for key in current["tools"]])
+    if (
+        "tool_contract" in current
+        and tool_contract(agent, config_key) != current["tool_contract"]
+    ):
+        raise Unsupported("Rebuilt tool contract differs from signed state")
     if "session_items" not in context:
         raise Unsupported(
             "State predates session history support. Start a new conversation."

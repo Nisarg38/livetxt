@@ -352,6 +352,35 @@ def agent_tag(agent, key, data, convert):
     return hmac.digest(key, payload, "sha256").hex()
 
 
+def tool_contract(agent, key):
+    from livekit.agents import llm
+    from livekit.agents.llm.utils import build_legacy_openai_schema
+
+    definitions = []
+    try:
+        for tool in agent.tools:
+            if isinstance(tool, llm.RawFunctionTool):
+                schema = tool.info.raw_schema
+            elif isinstance(tool, llm.FunctionTool):
+                schema = build_legacy_openai_schema(tool, internally_tagged=True)
+            else:
+                continue  # Toolsets discover their members during setup.
+            info = tool.info
+            definitions.append(
+                [
+                    tool.id,
+                    schema,
+                    info.flags.value,
+                    info.on_duplicate,
+                    info.duplicate_scope,
+                ]
+            )
+        raw = json.dumps(definitions, sort_keys=True, allow_nan=False).encode()
+    except Exception as exc:
+        raise Unsupported("Cannot snapshot the function tool contract") from exc
+    return hmac.digest(key, b"tools.v1:" + raw, "sha256").hex()
+
+
 def agent_state(session):
     agent = session.current_agent
     _, tag, original = session.text_agents[id(agent)]
@@ -375,6 +404,7 @@ def agent_state(session):
         else constructor_bindings(agent, data_of(session), session.text_job)
     )
     current = {"id": agent.id, "tools": tools, "bindings": bindings, "config": tag}
+    current["tool_contract"] = tool_contract(agent, session.text_key)
     codec = session.text_userdata
     if isinstance(codec, Codec) and codec.has_agent:
         current["data"] = codec(data_of(session), agent=agent)

@@ -1495,3 +1495,48 @@ class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
         result = run_turn(worker, request, key=key)
         assert result["messages"] == ["1. count", "2. hello"]
         assert (tmp_path / "effects").read_text() == "onceonce"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        '@function_tool(description=os.environ["TOOL_SETTING"])',
+        '@function_tool(raw_schema={"name":"add", "parameters":{"type":"object", "properties":{"amount":{"type":"integer", "description":os.environ["TOOL_SETTING"]}}}})',
+    ],
+)
+def test_same_id_schema_drift_precedes_tool_execution(
+    tmp_path, monkeypatch, declaration
+):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import os\n"
+        + WORKER.read_text()
+        .replace("@function_tool()", declaration)
+        .replace(
+            "context.userdata.count += amount",
+            'open("executed", "w").close()\n        context.userdata.count += amount',
+        )
+    )
+    if "raw_schema" in declaration:
+        worker.write_text(
+            worker.read_text().replace(
+                "amount: int) -> str:",
+                'raw_arguments: dict) -> str:\n        amount = raw_arguments["amount"]',
+            )
+        )
+    key = secrets.token_bytes(32)
+    req = dict(id="1", conversation="same", input="hello")
+    value = secrets.token_hex()
+    monkeypatch.setenv("TOOL_SETTING", value)
+    state = run_turn(worker, req, key=key)["state"]
+    assert value not in json.dumps(state)
+    req.update(id="2", input="add 1", state=state)
+    monkeypatch.setenv("TOOL_SETTING", "changed")
+    with pytest.raises(TurnError, match="tool contract") as exc:
+        run_turn(worker, req, key=key)
+    assert exc.value.status == 422
+    assert not (tmp_path / "executed").exists()
+    monkeypatch.setenv("TOOL_SETTING", value)
+    assert run_turn(worker, req, key=key)["messages"] == ["Result 1"]
