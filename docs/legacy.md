@@ -1,5 +1,5 @@
 # Optional legacy engines
-> Archived instructions. Prefix all legacy CLI commands with `livetxt legacy` in place of `livetxt`. See [the SDK release](../README.md) for the current default.
+> These engines require an editable repository checkout. The SDK wheel and source archive omit them. Prefix all legacy CLI commands with `livetxt legacy` in place of `livetxt`. See [the SDK release](../README.md) for the current default.
 
 **Run a LiveKit Python agent over text, one HTTP request at a time.**
 

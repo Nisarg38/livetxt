@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "livetxt"
@@ -28,5 +28,24 @@ sdk = ["requests==2.34.2", "livekit-plugins-openai>=1.8.11,<=1.9.2"]
 mcp = ["livekit-agents[mcp]==1.8.11", "mcp==2.3.0"]
 test = ["requests==2.34.2", "livekit-agents[mcp]==1.8.11", "mcp==2.3.0", "uvicorn", "livekit-plugins-openai==1.8.11", "python-dotenv", "pytest", "httpx", "jsonschema"]
 
-[tool.setuptools.package-data]
-livetxt = ["playground.html", "workflows/*.txt"]
+# An editable checkout also exposes the optional compatibility engines.
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
+include = [
+    "/src/livetxt/__init__.py",
+    "/src/livetxt/cli.py",
+    "/src/livetxt/core/*.py",
+]
+
+[tool.hatch.build.targets.wheel]
+sources = ["src"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"demo.py" = "demo.py"
+"worker.py" = "worker.py"
+"examples/durable_caller.py" = "examples/durable_caller.py"
+"docs/upstream.md" = "docs/upstream.md"
+"docs/limits.md" = "docs/limits.md"
+"docs/v1-run.schema.json" = "docs/v1-run.schema.json"
+"docs/sdk-gate.md" = "docs/sdk-gate.md"
+"docs/sdk-matrix.json" = "docs/sdk-matrix.json"

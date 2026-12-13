@@ -177,6 +177,6 @@ After the Docker build and `npm ci`, run the [local front door check](docs/sdk-g
 
 ## Optional engines and license
 
-The [previous CLI](docs/legacy.md) remains available under `livetxt legacy`. It owns portable Workers, replay, receipts, I/O adapters and Relay. These modules are excluded from the default SDK container.
+The standard wheel, source archive and SDK container exclude the portable Workers engine, replay, receipts, I/O adapters and Relay. To use the [previous CLI](docs/legacy.md), install an editable repository checkout in a separate virtual environment with `python -m pip install -e .` and run `livetxt legacy --help`.
 
 [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use outside the permitted purposes requires [prior permission](COMMERCIAL-LICENSE.md). LiveTxt is independent of LiveKit.
