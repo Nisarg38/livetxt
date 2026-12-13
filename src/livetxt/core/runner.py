@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from .compat import open_worker, run_once
-from .state import events, snapshot
+from .state import reply, snapshot
 
 
 def pack_memory(memory):
@@ -74,15 +74,11 @@ async def execute(
         await handle
     session.check_boundary()
     result = snapshot(session)
-    changes = list(events(session, seen))
+    added = [item for item in session.history.items if item.id not in seen]
     return dict(
         memory=pack_memory(result),
-        events=changes,
-        messages=[
-            e["text"]
-            for e in changes
-            if e["type"] == "message" and e["role"] == "assistant"
-        ],
+        item_ids=[item.id for item in added if item.type != "agent_config_update"],
+        **reply(added),
     )
 
 

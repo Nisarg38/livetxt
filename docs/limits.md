@@ -72,6 +72,14 @@ The generated Cloudflare Worker returns JSON errors and disables response cachin
 
 For an exact retry across process loss, save responses on the caller side keyed by authenticated user, conversation and request ID. Verify the input still matches. De-duplicate external writes separately in the backend. The local HTTP response cache is bounded and ephemeral.
 
+## Delayed duplicates
+
+An identical request with its returned state recovers the entire result. If the caller has since advanced the conversation, send the **latest** signed state. For an older ID, LiveTxt returns the original messages and events with the latest state unchanged. For example, retrying a counter increment after a specialist handoff returns the original count and leaves the specialist active. The returned `state.id` still identifies the newest turn.
+
+Each new turn adds an index entry inside the signed chat context. It maps a keyed request ID digest to SDK item IDs and a checksum of the request and result. The server uses public `ChatContext.from_dict` to read those items from cumulative history. This does not execute the worker, model or tools. Changed requests or missing or modified results return 409. The normal response size cap applies even if the combination of an older result and newer state exceeds it. Index entries grow with the number of turns and items. Older v1 states remain readable, but only turns recorded with the index have delayed duplicate protection.
+
+The server cannot discover requests absent from the supplied history after a restart. Sending stale state can create a branch. Serialize turns per conversation, reject stale updates in your backend and keep durable results for exact recovery.
+
 ## Caller-owned retries
 
 The [standalone caller](../examples/durable_caller.py) scopes each conversation to an authenticated principal and serializes requests with a SQLite write transaction. Each conversation has its own file so unrelated users can proceed concurrently. The caller passes the latest committed state to `run_turn` and stores the complete successful response. A duplicate returns that response without advancing the conversation. Reusing its ID with changed text or metadata raises `TurnError(409)`. After a worker error the transaction rolls back.

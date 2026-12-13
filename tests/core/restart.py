@@ -86,7 +86,12 @@ def check(image):
     last = cold(dict(request, state=handoff["state"], id="three", input="check"))
     assert last["messages"] == ["Account for Alice"]
     assert last["state"]["memory"]["userdata"]["count"] == 5
-    print("Six fresh containers passed including retry, conflicts and handoff")
+    delayed = dict(request, state=last["state"])
+    assert cold(delayed) == dict(first, state=last["state"])
+    cold(dict(delayed, input="add 7"), 409)
+    print(
+        "Eight fresh containers passed including delayed retry, conflicts and handoff"
+    )
 
 
 if __name__ == "__main__":

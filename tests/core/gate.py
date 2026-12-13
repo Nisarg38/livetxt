@@ -665,13 +665,27 @@ def exercise(file, key, codec=None):
             list(pool.map(concurrent, ["Alice", "Bob"]))
         print("Concurrent SDK comparison passed", flush=True)
     rows = []
+    replies = []
     state = None
     for i, (text, frames) in enumerate(seq):
         body = cold(dict(input=text, id=str(i), conversation="test", state=state))
         state = body["state"]
+        replies.append(dict(messages=body["messages"], events=body["events"]))
         rows.append(extract(body))
         if frontdesk:
             rows[-1]["offers"] = state["memory"]["chat_ctx"]["current"]["data"]
+    # Old IDs must still resolve after a handoff without rolling back state.
+    for i, result in enumerate(replies[:-1]):
+        retry = dict(input=seq[i][0], id=str(i), conversation="test", state=state)
+        assert run_turn(
+            file,
+            retry,
+            key=secret,
+            model_factory=Path(__file__),
+            userdata_codec=codec,
+            defer_transfers=codec is not None and not frontdesk,
+        ) == dict(result, state=state), "divergence on delayed retry"
+        conflict(dict(retry, input="changed"), Path(__file__))
     for (text, frames), row in zip(seq, rows):
         tools = [f["name"] for f in frames if isinstance(f, dict)]
         assert [e[1] for e in row["events"] if e[0] == "call"] == tools, row["events"]

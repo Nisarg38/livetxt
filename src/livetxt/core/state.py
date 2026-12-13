@@ -468,8 +468,21 @@ def startup_guard(session):
     return verify
 
 
-def events(session, seen):
-    for item in session.history.items:
+def reply(items):
+    changes = list(events(items))
+    return dict(
+        events=changes,
+        messages=[
+            e["text"]
+            for e in changes
+            if e["type"] == "message" and e["role"] == "assistant"
+        ],
+    )
+
+
+def events(items):
+    seen = set()
+    for item in items:
         if item.id in seen:
             continue
         seen.add(item.id)

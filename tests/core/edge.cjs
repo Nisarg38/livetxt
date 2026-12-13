@@ -197,6 +197,11 @@ async function run() {
     await coldStart();
     const last = await send({...a, state:next.state, id:"3", input:"check"});
     assert.deepEqual(last.messages, ["Account for a"]);
+    const old = {...a, state:last.state};
+    assert.deepEqual(await send(old), {...retry, state:last.state});
+    await send({...old, input:"add 6"}, 409);
+    assert.deepEqual(await send({...large, state:advanced.state}),
+      {...first, state:advanced.state});
     console.log(native ? "Native Docker, auth, retries, isolation and handoff passed"
       : "Edge HTTP, auth, health retries, lost response, isolation and handoff passed");
   } finally {

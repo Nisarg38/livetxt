@@ -95,6 +95,29 @@ class Responses:
         return status, json.loads(raw)
 
 
+def response(output, state):
+    raw = encode(dict(output, state=state))
+    if len(raw) > RESULT_LIMIT:
+        return 413, {"error": "Conversation exceeds the state budget"}
+    # Separate the mutable response lists from the signed copy in state.
+    return 200, json.loads(raw)
+
+
+def historical_reply(context, ids):
+    # Interpret saved messages with the SDK, including expressive text formatting.
+    from livekit.agents import llm
+
+    from .state import reply
+
+    rows = (
+        context["items"][i] if type(i) is int else i for i in context["session_items"]
+    )
+    items = {row["id"]: row for row in rows}
+    if any(i not in items for i in ids):
+        return None
+    return reply(llm.ChatContext.from_dict({"items": [items[i] for i in ids]}).items)
+
+
 def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None):
     if not isinstance(data, dict) or set(data) - {
         "id",
@@ -135,6 +158,9 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
     def sign(body):
         return hmac.digest(key, encode(body), "sha256").hex()
 
+    # Index SDK history by request ID without retaining prompts or tool results twice.
+    turn_id = sign(["livetxt.turn.v1", identity, request["id"]])
+    turns = {}
     if previous is not None:
         if not isinstance(previous, dict):
             return 400, {"error": "Invalid state"}
@@ -152,7 +178,17 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
         if body["id"] == request["id"]:
             if body["request"] != digest(request):
                 return 409, {"error": "Request ID reused with different input"}
-            return 200, json.loads(encode(dict(body["result"], state=previous)))
+            return response(body["result"], previous)
+
+        context = body["memory"]["chat_ctx"]
+        turns = context.get("turns", {})
+        if turn_id in turns:
+            checksum, ids = turns[turn_id]
+            result = historical_reply(context, ids)
+            if result is None or digest([request, result]) != checksum:
+                return 409, {"error": "Earlier request or SDK history changed"}
+            # Returning an old state would roll back every later turn.
+            return response(result, previous)
 
     def perform():
         config_key = hmac.digest(
@@ -171,6 +207,11 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
                 else (500, {"error": "Agent failed"})
             )
         memory = output.pop("memory")
+        ids = output.pop("item_ids")
+        memory["chat_ctx"]["turns"] = {
+            **turns,
+            turn_id: [digest([request, output]), ids],
+        }
         state = dict(
             version=1,
             identity=identity,
@@ -180,12 +221,7 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
             result=output,
         )
         state["signature"] = sign(state)
-        result = dict(output, state=state)
-        raw = encode(result)
-        if len(raw) > RESULT_LIMIT:
-            return 413, {"error": "Conversation exceeds the state budget"}
-        # Separate the mutable response lists from the signed copy in state.
-        return 200, json.loads(raw)
+        return response(output, state)
 
     if cache is None:
         return perform()

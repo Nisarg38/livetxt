@@ -392,3 +392,34 @@ def test_invalid_request_id_fails_before_loading_worker(value, tmp_path):
             key=secrets.token_bytes(32),
         )
     assert err.value.status == 400
+
+
+def test_delayed_duplicate_preserves_newest_state(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        'with open("starts", "a") as f: f.write("x")\n' + WORKER.read_text()
+    )
+    key = secrets.token_bytes(32)
+    cache = Responses()
+    req = dict(conversation="Alice", id="one", input="add 5", metadata={"store": "A"})
+    first = run_turn(worker, req, key=key, cache=cache)
+    transfer = dict(req, id="two", input="account", state=first["state"])
+    second = run_turn(worker, transfer, key=key, cache=cache)
+    latest = run_turn(
+        worker, dict(req, id="three", input="check", state=second["state"]), key=key
+    )
+    for original, result in [(req, first), (transfer, second)]:
+        retry = dict(original, state=latest["state"])
+        for host in (None, cache):
+            assert run_turn(worker, retry, key=key, cache=host) == dict(
+                result, state=latest["state"]
+            )
+            with pytest.raises(TurnError) as mismatch:
+                run_turn(worker, dict(retry, metadata={}), key=key, cache=host)
+            assert mismatch.value.status == 409
+    # Modifying the signed turn index must not let an older ID run again.
+    latest["state"]["memory"]["chat_ctx"]["turns"].clear()
+    with pytest.raises(TurnError) as tampered:
+        run_turn(worker, dict(req, state=latest["state"]), key=key)
+    assert tampered.value.status == 409
+    assert (tmp_path / "starts").read_text() == "xxx"
