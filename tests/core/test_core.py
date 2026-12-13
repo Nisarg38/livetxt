@@ -1444,3 +1444,54 @@ def test_invalid_project_requires_explicit_dependencies(tmp_path, config):
     assert "private" not in str(exc.value)
     (tmp_path / "requirements.txt").write_text("explicit==1\n")
     assert dependencies(tmp_path, True) == "explicit==1\n"
+
+
+@pytest.mark.parametrize("await_reply", [True, False])
+@pytest.mark.parametrize("suspend", [True, False])
+def test_entrypoint_speech_suspension(tmp_path, await_reply, suspend):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    worker.write_text(
+        source.replace(
+            "class Assistant(Agent):",
+            """from pathlib import Path
+from livekit.agents import AgentTask
+
+class Check(AgentTask[int]):
+    def __init__(self):
+        super().__init__(instructions="Check")
+
+    async def on_enter(self):
+        if SUSPEND:
+            await self.session.say("Waiting for more input")
+        else:
+            self.complete(1)
+
+class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
+        )
+        .replace(
+            "ctx.userdata.count += 1",
+            """with Path("effects").open("a") as f:
+            f.write("once")
+        ctx.userdata.count += await Check()""",
+        )
+        .replace(
+            "room=ctx.room)",
+            "room=ctx.room)\n    "
+            + ("await " if await_reply else "")
+            + 'session.generate_reply(user_input="count")',
+        )
+    )
+    request = dict(id="1", conversation="task", input="hello")
+    key = secrets.token_bytes(32)
+    if suspend:
+        with pytest.raises(TurnError, match="suspended AgentTask") as error:
+            run_turn(worker, request, key=key)
+        assert error.value.status == 422
+        assert (tmp_path / "effects").read_text() == "once"
+    else:
+        result = run_turn(worker, request, key=key)
+        assert result["messages"] == ["1. count", "2. hello"]
+        assert (tmp_path / "effects").read_text() == "onceonce"

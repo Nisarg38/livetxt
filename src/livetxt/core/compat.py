@@ -1,6 +1,7 @@
 """All SDK host adaptations. This module is loaded only in a disposable child."""
 
 import asyncio
+import contextvars
 import hmac
 import importlib
 import inspect
@@ -31,11 +32,23 @@ from .state import (
 )
 
 
+_startup_failure = contextvars.ContextVar("startup_failure")
+
+
 def run_once(turn):
     # The disposable process exits next. Cancelling suspended SDK tools during
     # loop shutdown can trigger another model request after the turn has ended.
     loop = asyncio.new_event_loop()
-    return loop.run_until_complete(turn)
+    failure = loop.create_future()
+    context = contextvars.copy_context()
+    context.run(_startup_failure.set, failure)
+    task = loop.create_task(turn, context=context)
+    loop.run_until_complete(
+        asyncio.wait((task, failure), return_when=asyncio.FIRST_COMPLETED)
+    )
+    if failure.done():
+        raise failure.result()
+    return task.result()
 
 
 async def noop(*args, **kwargs):
@@ -159,6 +172,8 @@ async def open_worker(
     sessions = []
     handles = []
     errors = []
+    watchers = []
+    failure = _startup_failure.get()
     booting = True
     verify_startup = None
 
@@ -330,7 +345,25 @@ async def open_worker(
                 raise Unsupported(errors[-1])
             return self._speech(super().say, *args, **kwargs)
 
+        async def watch_reply(self, run):
+            try:
+                await run
+                self.check_boundary()
+            except Exception as exc:
+                if not failure.done():
+                    failure.set_result(exc)
+
         def generate_reply(self, **kwargs):
+            # Entrypoint replies after start() have no enclosing SDK run.
+            # Their parent SpeechHandle alone never resolves at suspension.
+            run = self._global_run_state
+            if booting and not prior and (run is None or run.done()):
+                self._global_run_state = agents.RunResult(
+                    output_type=None, session=self
+                )
+                watchers.append(
+                    asyncio.create_task(self.watch_reply(self._global_run_state))
+                )
             return self._speech(super().generate_reply, **kwargs)
 
     def refuse_voice(cls, *args, **kwargs):
@@ -525,6 +558,8 @@ async def open_worker(
     sessions[0].check_boundary()
     for handle in handles:
         await handle
+    for watcher in watchers:
+        await watcher
     session = sessions[0]
     session.check_boundary()
     if prior:
