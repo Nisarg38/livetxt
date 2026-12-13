@@ -2,7 +2,9 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-Both full runs used the runtime and scripts at `4bc6bb8` in network-disabled, read-only containers. Each returned status 1 for eight expected refusals and reported zero unexpected failures. After separating configured lookup failures from default refusals in the test reporter, the healthcare check was repeated on both versions.
+The final full runs used runtime `bdebc71` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
+
+An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
 The fixture is the same [LiveKit Agents examples archive](https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a) for both SDKs. The list is frozen in [gate.py](../tests/core/gate.py) and includes all 18 text candidates from the 29 entrypoints. Eleven media-only entrypoints were excluded before testing. A later discovery of a realtime or telephony dependency stays in the denominator. The current SDK was resolved from [PyPI](https://pypi.org/project/livekit-agents/1.9.2/).
 
@@ -41,7 +43,7 @@ The harness verifies archive SHA-256 before extraction and rechecks all 83 Pytho
 
 Every candidate now calls public `run_turn` with the upstream entrypoint path. The test host supplies an offline model factory in a temporary directory, installs test inference providers and records model inputs outside the signed response. The production library performs preflight, launches its ordinary worker subprocess, restores the conversation, validates the outcome and signs state. The gate validates each new request and successful result against the v1 schema. It checks that a retry with the returned state gives the same result, even after replacing the factory with one that would raise immediately if loaded. Changing input or swapping conversations must give 409. The check covers retries after receiving state. A lost response still requires caller-side deduplication.
 
-For each call to the scripted SDK model, the harness also compares the normalized input chat history, sorted tool names and tool choice. It records these before the call so later mutations cannot change the comparison. Paths with custom model nodes may bypass that model. This comparison does not inspect provider-specific serialization or full tool schemas.
+The ten matching scripts produced 34 model observations per SDK, excluding separate concurrency and handoff checks. At each call the harness captures the normalized input history, tool choice, tool names and ordered JSON schemas before later mutations can affect them. It uses LiveKit’s public `build_legacy_openai_schema` for ordinary function descriptions and parameters, and the declared raw schema for raw tools. This is a model-boundary check. Provider-specific request transformations remain untested here. Custom nodes can bypass the scripted model entirely, as the LlamaIndex chat engine does.
 
 For `voice_agents/otel_trace.py`, the initial Kelly agent uses the SDK's LLM fallback adapter. Both models share one deterministic script. The continuous host constructs the real SDK speech fallback adapters with dummy credentials and detaches speech before startup. LiveTxt warns when disabling speech configuration. Both sides execute the weather tool for Paris and a second question about the temperature. The comparison checks the exact successful tool output and that Kelly stays active. A separate third request attempts a transfer to Alloy and must fail with 422 before initializing a realtime provider. This covers the text conversation only. It does not test provider failover, delivery of telemetry, or a successful voice transfer.
 
@@ -75,7 +77,7 @@ A local clone of `4bc6bb8` installed with `python -m pip install .` into a new P
 
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
 
-All 55 focused checks at `4bc6bb8` passed on each SDK. The custom codec checks cover state binding, malformed output, inexact round trips and rejection of client-specified code. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
+All 58 focused checks at `bdebc71` passed on each SDK. A handler now sees the same nested dataclass record as a tool after a cold restart. The tests verify shared references, reconstruction from a known initializer, and refusal when an untyped dictionary would lose the runtime class of a stored record. The custom codec checks cover state binding, malformed output, inexact round trips and rejection of client-specified code. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
 
 ### Repeated initialization after session start
 
@@ -117,30 +119,30 @@ python tests/core/mixed_image.py livetxt-sdk:otel
 
 Run `python tests/core/restart.py livetxt-sdk:local` after building the root `worker.py` example as shown in the README. The script starts the image with its default command and a read-only filesystem, uses loopback inside each container, and removes each instance before the next request. No host port is published.
 
-At `4bc6bb8`, all six fresh containers passed. A second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
+At `bdebc71`, all six fresh containers passed. At `4bc6bb8`, a second image packaged the local counter example with a custom codec. Two independent containers returned counts 1 and 2. The default worker also passed Wrangler 4.173.1 dry run without an upload. The first turn counted five items. The second returned the exact original result given the resulting state and request ID. A changed input and a swapped conversation each returned 409 without state. The fifth turn handed off to a specialist, and the sixth retained the caller and count. The generated API and HTTP files matched the checkout byte for byte. Cloudflare verification was limited to a Wrangler dry run.
 
 ## Container measurement
 
-Measured at local revision `4bc6bb8` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
+Measured at local revision `bdebc71` on Linux ARM64 with two CPUs, Python 3.12, SDK 1.8.11, network disabled, read-only filesystem and the generated Dockerfile. The offline worker called its counter tool once per request. The benchmark checks every response and the cumulative counter. It uses a warm ASGI server and a fresh Python SDK process per turn. No provider latency or Cloudflare scheduling is included.
 
 | Metric | Result |
 | --- | ---: |
-| Docker launch to healthy, local image | 1,009 ms |
-| Server process launch to healthy | 561 ms |
-| First turn after health | 2,166 ms |
-| Warm p50, turns 2–20 | 2,100 ms |
-| Warm p95, turns 2–20 | 2,134 ms |
-| Peak sampled aggregate RSS | 154,800 KiB |
+| Docker launch to healthy, local image | 992 ms |
+| Server process launch to healthy | 564 ms |
+| First turn after health | 2,132 ms |
+| Warm p50, turns 2–20 | 2,113 ms |
+| Warm p95, turns 2–20 | 2,340 ms |
+| Peak sampled aggregate RSS | 154,956 KiB |
 
 RSS sums the server and its children every 10 ms, excluding the benchmark driver. Shared pages may count twice. Percentiles use nearest rank, so p95 of 19 samples is the maximum. Signed state sizes in compact JSON bytes, in turn order, were
 
 ```text
-2773 3510 4377 5247 6117 6986 7852 8717 9586 10461
-11332 12203 13074 13943 14813 15683 16553 17423 18294 19163
+2853 3589 4458 5324 6190 7053 7919 8787 9657 10532
+11401 12272 13142 14011 14882 15754 16622 17492 18361 19229
 ```
 
 Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build. Measurements are a single local run.
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 859 lines, SDK compatibility 481, ASGI 97, CLI and Cloudflare packaging 286. Total 1,723 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 900 lines, SDK compatibility 489, ASGI 97, CLI and Cloudflare packaging 286. Total 1,772 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
