@@ -17,6 +17,12 @@ The supported unit is a completed text turn. The runtime snapshots the current a
 
 Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factories, installed plugins and arbitrary Python are not statically verifiable. Treat an untested worker as unverified even if it starts. LiveTxt is not an execution sandbox. Run trusted code with least-privilege credentials. Normal model, tool, file and network operations run as written.
 
+## What survives a handoff
+
+The active agent's chat context survives a restart. The SDK rebuilds `session.history` for the current process. A tool reading that session-wide history cannot rely on seeing earlier turns or prior agents. LiveTxt suppresses the active agent's `on_enter` during restore to avoid repeating a greeting. Hooks installed only there are lost. Code after `session.start()` runs again and can overwrite restored state.
+
+A same-class handoff uses the entrypoint's fresh instance on resume. For a different class, LiveTxt reconstructs the agent with restored `userdata` and required keyword-compatible parameters taken from matching userdata fields. Other optional arguments revert to defaults. A matching field name does not establish that it was the original constructor argument. Use this path only if the constructor is reproducible from those values. Instance-specific tools, IDs or configuration can otherwise change without an error.
+
 ## Userdata references
 
 On a cold turn, handlers may have captured a reference to a dictionary or list created by the entrypoint. LiveTxt updates plain dictionaries and lists in place, matching by key and index, including inside typed dataclass fields. It removes stale entries and preserves an explicit null in place of fresh defaults. If the new initializer shares one container between fields that require incompatible contents, the turn fails with 422. JSON cannot reconstruct arbitrary Python object identity, local variables, or closures. Use `session.userdata` as the source of truth.

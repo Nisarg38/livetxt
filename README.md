@@ -2,7 +2,7 @@
 
 Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. A clean install currently selects 1.9.2. The generated container pins 1.8.11. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
-**Alpha.** Nine of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+**Alpha.** Nine of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Six use the offline model factory alone and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
 
 ## Three turns with an upstream agent
 
@@ -22,7 +22,7 @@ The demo calls the public `run_turn` API. Its trusted `model_factory` argument p
 
 The offline model calls `adjust_rapport`, hands off to a fresh instance of the same NPC class via `return_to_main`, then replies with rapport still at 12. Every turn runs in a new process. The script fails if a tool, handoff or state assertion is missing.
 
-To try the same example with the OpenAI Responses API, set `OPENAI_API_KEY` through your secret manager and install `python -m pip install '.[sdk]'`. Run `python demo.py state_tracking.py --provider --model gpt-6-luna`. This sends the example prompt and demo conversation to the provider and can incur charges. Model decisions may vary. The demo checks the same outcomes in both modes.
+To try the same example with the OpenAI Responses API, set `OPENAI_API_KEY` through your secret manager and install `python -m pip install '.[sdk]'`. Run `python demo.py state_tracking.py --provider --model gpt-6-luna`. This sends the example prompt and demo conversation to the provider and can incur charges. Model decisions may vary. The demo checks the same outcomes in both modes. See the [three-turn hosted result](docs/sdk-gate.md#separate-hosted-demo).
 
 For voice, use an independent environment with the example's LiveKit credentials, microphone and speech dependencies. Run `python -m pip install 'livekit-agents[silero]==1.8.11' python-dotenv`, then `python state_tracking.py download-files` and `python state_tracking.py console`. This is the original worker's CLI. LiveTxt does not run the audio path.
 
