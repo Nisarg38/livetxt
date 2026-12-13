@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-The latest full runs used runtime `10d4d26` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
+The latest full runs used the SDK adapter at `7aa3d40` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -80,6 +80,12 @@ A local clone of `4bc6bb8` installed with `python -m pip install .` into a new P
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
 
 All 58 focused checks at `bdebc71` passed on each SDK. A handler now sees the same nested dataclass record as a tool after a cold restart. The tests verify shared references, reconstruction from a known initializer, and refusal when an untyped dictionary would lose the runtime class of a stored record. The custom codec checks cover state binding, malformed output, inexact round trips and rejection of client-specified code. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
+
+### Dynamic instruction history
+
+A custom SDK node returned the creation time of its stored dynamic system message. In a continuous session the time stayed constant across both requests. Before `7aa3d40`, a fresh process on turn two returned a new timestamp. Both SDKs now preserve the original timestamp. The test compares across turns within each run, since separate conversations have different start times. The [integration notes](upstream.md) describe the private fallback.
+
+Both versions passed the dynamic instruction, handoff history, startup listener and private access checks at `7aa3d40`. The ASGI test at `fea79b3` also passed on each version with an empty request event omitting the body. It returned HTTP 400 with a JSON error. The rebuilt Docker image passed the Worker fault-injection check.
 
 ### Repeated initialization after session start
 
@@ -181,4 +187,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 937 lines, SDK compatibility 489, ASGI 97, CLI and Cloudflare packaging 294. Total 1,817 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 937 lines, SDK compatibility 493, ASGI 97, CLI and Cloudflare packaging 294. Total 1,821 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
