@@ -176,6 +176,7 @@ def offline_model(file):
     for key in ("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "OPENAI_API_KEY"):
         os.environ.pop(key, None)
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    os.environ.pop("CAL_API_KEY", None)
     model = script()
     if str(file).endswith("/llamaindex-rag/retrieval.py"):
         from livekit.plugins import openai
@@ -220,7 +221,7 @@ def fixture(folder):
     return lambda *args, **kw: model
 
 
-async def reference(file, seq, model):
+async def reference(file, seq, model, calendar=None):
     # Independent entrypoint harness, continuous session and SDK history.
     import runpy
 
@@ -311,12 +312,33 @@ async def reference(file, seq, model):
         if i == 0:
             await entry(ctx)
             (session,) = sessions
+            if calendar is not None:
+                # Match the randomized availability input only. The continuous
+                # agent builds its own offered-slot map from its real tool.
+                from calendar_api import AvailableSlot, FakeCalendar
+                from datetime import datetime
+
+                cal = session.userdata.cal
+                assert type(cal) is FakeCalendar and cal.tz.key == calendar["zone"]
+                cal._slots[:] = [
+                    AvailableSlot(datetime.fromisoformat(t).astimezone(cal.tz), d)
+                    for t, d in calendar["slots"]
+                ]
         await session.run(user_input=text)
         items = [x for x in session.history.items if x.id not in seen]
         seen.update(x.id for x in items)
         data = session._userdata
 
         def project(v):
+            if calendar is not None and v is session.userdata:
+                assert not v.cal.scheduled_appointments
+                return dict(
+                    zone=v.cal.tz.key,
+                    slots=[
+                        [s.start_time.isoformat(), s.duration_min] for s in v.cal._slots
+                    ],
+                    unavailable=v.slot_unavailable_count,
+                )
             if type(v).__name__ == "FakeDatabase":
                 return json.loads(
                     json.dumps(
@@ -351,6 +373,8 @@ async def reference(file, seq, model):
             session_history=history(session.history.to_dict()),
             events=[],
         )
+        if calendar is not None and row["agent"] == "FrontDeskAgent":
+            row["offers"] = list(session.current_agent._slots_map)
         for x in items:
             if x.type == "message":
                 row["events"].append(["message", x.role, x.text_content])
@@ -452,6 +476,25 @@ def exercise(file, key, codec=None):
     before = file.read_bytes()
     secret = secrets.token_bytes(32)
     seq = steps(key)
+    frontdesk = key.startswith("frontdesk/") and codec is not None
+    if frontdesk:
+        seq = [
+            [
+                "What is open next month?",
+                ["Welcome", tool("list_available_slots", range="+1month"), "Options"],
+            ],
+            [
+                "Only the next two weeks",
+                [tool("list_available_slots", range="+2week"), "Shorter list"],
+            ],
+            [
+                "Try a nonexistent slot",
+                [
+                    tool("schedule_appointment", slot_id="unknown"),
+                    "Please choose a slot.",
+                ],
+            ],
+        ]
     task_inputs = None
     if key.startswith(("survey/", "data_capture_sim/")):
         # A continuous SDK session can finish the suspended parent call later.
@@ -502,7 +545,7 @@ def exercise(file, key, codec=None):
                 key=secret,
                 model_factory=factory,
                 userdata_codec=codec,
-                defer_transfers=codec is not None,
+                defer_transfers=codec is not None and not frontdesk,
             )
         except TurnError as exc:
             assert exc.status == 409, exc
@@ -529,11 +572,13 @@ def exercise(file, key, codec=None):
                     key=secret,
                     model_factory=factory,
                     userdata_codec=codec,
-                    defer_transfers=codec is not None,
+                    defer_transfers=codec is not None and not frontdesk,
                 )
             except TurnError as exc:
                 if task_inputs and "suspended AgentTask" in str(exc):
-                    assert exc.status == 422 and req["id"] == "0"
+                    assert exc.status == 422 and req["id"] == (
+                        "3" if frontdesk else "0"
+                    )
                     inputs = json.loads((folder / "inputs.json").read_text())
                     assert inputs == task_inputs, "divergence before task suspension"
                     assert int((folder / "remaining").read_text()) == len(frames) - len(
@@ -554,7 +599,7 @@ def exercise(file, key, codec=None):
                     key=secret,
                     model_factory=factory,
                     userdata_codec=codec,
-                    defer_transfers=codec is not None,
+                    defer_transfers=codec is not None and not frontdesk,
                 )
                 == body
             )
@@ -585,13 +630,18 @@ def exercise(file, key, codec=None):
         body = cold(dict(input=text, id=str(i), conversation="test", state=state))
         state = body["state"]
         rows.append(extract(body))
+        if frontdesk:
+            rows[-1]["offers"] = state["memory"]["chat_ctx"]["current"]["data"]
     for (text, frames), row in zip(seq, rows):
         tools = [f["name"] for f in frames if isinstance(f, dict)]
         assert [e[1] for e in row["events"] if e[0] == "call"] == tools, row["events"]
         if tools:
             outputs = [e for e in row["events"] if e[0] == "output"]
+            error_expected = (text == "again" and "basic_agent" in key) or (
+                frontdesk and text == "Try a nonexistent slot"
+            )
             assert len(outputs) == len(tools) and all(
-                e[3] == (text == "again" and "basic_agent" in key) for e in outputs
+                e[3] == error_expected for e in outputs
             ), outputs
     if "/mcp/" in key:
         assert any(e[0] == "output" and "70°F" in e[2] for e in rows[0]["events"]), (
@@ -628,7 +678,40 @@ def exercise(file, key, codec=None):
             print("Realtime handoff refused before initialization", flush=True)
         else:
             raise AssertionError("Realtime transfer unexpectedly succeeded")
-    expected = continuous(file, seq)
+    if frontdesk:
+        offered = []
+        for row in rows[:2]:
+            (output,) = [e[2] for e in row["events"] if e[0] == "output"]
+            offered.append([line.split()[0] for line in output.splitlines()])
+        assert set(offered[1]) < set(offered[0]) and offered[1]
+        assert all(row["offers"] == offered[0] for row in rows)
+        assert any(
+            e[0] == "output" and "slot unknown was not found" in e[2]
+            for e in rows[2]["events"]
+        )
+        old = next(k for k in offered[0] if k not in offered[1])
+        attempt = [
+            "Book the later option",
+            [tool("schedule_appointment", slot_id=old), "Your email?"],
+        ]
+        expected = continuous(
+            file, {"calendar": rows[0]["userdata"], "seq": [*seq, attempt]}
+        )
+        pending = expected.pop()
+        assert pending["agent"] == "GetEmailTask"
+        task_inputs = pending["model_inputs"]
+        assert len(task_inputs) == 2
+        try:
+            cold(
+                dict(input=attempt[0], id="3", conversation="test", state=state),
+                attempt[1],
+            )
+        except TurnError as exc:
+            assert exc.status == 422 and "suspended AgentTask" in str(exc), exc
+        else:
+            raise AssertionError("Selection failed to reach email collection")
+    else:
+        expected = continuous(file, seq)
     assert before == file.read_bytes()
     if key.startswith("drive_thru"):
         for group in (rows, expected):
@@ -683,9 +766,7 @@ def exercise(file, key, codec=None):
             [e[2] for e in row["events"] if e[:2] == ["message", "assistant"]]
             for row in rows
         ] == [greetings, seq[1][1], greetings[:1], seq[3][1]]
-        assert [
-            e for row in rows for e in row["events"] if e[0] != "message"
-        ] == [
+        assert [e for row in rows for e in row["events"] if e[0] != "message"] == [
             ["handoff", "short_agent"],
             ["call", "change_agent", {}],
             ["output", "change_agent", "", False],
@@ -821,6 +902,22 @@ def gate(archive, select):
                 if server is not None:
                     server.terminate()
                     server.wait(timeout=10)
+            if key == "frontdesk/agent.py":
+                try:
+                    exercise(file, key, Path(__file__).with_name("frontdesk_codec.py"))
+                except Exception as exc:
+                    failures.append("configured frontdesk")
+                    print(
+                        "Configured frontdesk failure",
+                        type(exc).__name__,
+                        str(exc)[:250],
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "Additional configured frontdesk matched, email task refused",
+                        flush=True,
+                    )
             if key == "healthcare/agent.py":
                 try:
                     exercise(file, key, Path(__file__).with_name("healthcare_codec.py"))
@@ -845,7 +942,11 @@ def gate(archive, select):
             selected = set(required).intersection(group)
             if selected:
                 print(
-                    label, "matched", len(selected.intersection(passed)), "of", len(selected)
+                    label,
+                    "matched",
+                    len(selected.intersection(passed)),
+                    "of",
+                    len(selected),
                 )
         print("Expected refusals", len(refused), "unexpected failures", len(failures))
         if failures:
@@ -864,7 +965,10 @@ if __name__ == "__main__":
         sys.path.insert(0, str(file.parent))
         payload = json.load(sys.stdin)
         model = offline_model(file)
-        coro = reference(file, payload, model)
+        if isinstance(payload, dict):
+            coro = reference(file, payload["seq"], model, payload["calendar"])
+        else:
+            coro = reference(file, payload, model)
         # Observe the live turn before loop shutdown cancels nested tasks and
         # potentially triggers follow-up LLM requests in the parent agent.
         loop = asyncio.new_event_loop()

@@ -1202,3 +1202,59 @@ if __name__ == "__main__":
         worker, dict(req, id="2", input="two", state=first["state"]), key=key
     )
     assert first["messages"] and first["messages"] == second["messages"]
+
+
+def test_agent_codec_preserves_references_and_refuses_drift(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("super().__init__(", "self._previous = []\n        super().__init__(")
+        .replace(
+            "ctx.userdata.count += 1",
+            """if len(self._previous) != ctx.userdata.count or any(
+            record is not ctx.userdata for record in self._previous
+        ):
+            raise AssertionError("detached state")
+        self._previous.append(ctx.userdata)
+        ctx.userdata.count += 1""",
+        )
+    )
+    codec = tmp_path / "codec.py"
+    base = """def dump(data): return data.count
+def restore(data, saved): data.count = saved
+def dump_agent(agent, data): return len(agent._previous)
+"""
+    req = dict(id="one", input="hello", conversation="demo")
+    options = dict(key=secrets.token_bytes(32), userdata_codec=codec)
+    for valid, body in (
+        (True, "agent._previous.extend([data] * saved)"),
+        (False, "pass"),
+        (False, "agent._previous.extend([data] * saved); data.count = 0"),
+    ):
+        codec.write_text(base + "def restore_agent(agent, data, saved): " + body)
+        first = run_turn(worker, req, **options)
+        state = first["state"]
+        assert state["memory"]["chat_ctx"]["current"]["data"] == 1
+        following = dict(req, id="two", state=state)
+        if valid:
+            assert run_turn(worker, following, **options)["messages"] == ["2. hello"]
+        else:
+            with pytest.raises(TurnError) as error:
+                run_turn(worker, following, **options)
+            assert error.value.status == 422
+
+
+def test_agent_codec_requires_a_synchronous_pair():
+    from livetxt.core.state import Codec, Unsupported
+
+    base = "def dump(data): return {}\ndef restore(data, saved): pass\n"
+    for suffix in (
+        "def dump_agent(agent, data): return 1",
+        "def restore_agent(agent, data, saved): pass",
+        "def dump_agent(agent, data): return 1\nasync def restore_agent(agent, data, saved): pass",
+    ):
+        with pytest.raises(Unsupported):
+            Codec(base + suffix)

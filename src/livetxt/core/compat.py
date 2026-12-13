@@ -82,6 +82,16 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
         raise Unsupported("Rebuilt agent identity differs from signed state")
     if scalar_tag(agent, config_key) != current.get("config"):
         raise Unsupported("Rebuilt agent settings differ from signed state")
+    if isinstance(convert, Codec) and convert.has_agent:
+        from .api import encode
+
+        before = encode(convert(data))
+        convert(data, current["data"], agent=agent)
+        if (
+            encode(convert(data)) != before
+            or scalar_tag(agent, config_key) != current["config"]
+        ):
+            raise Unsupported("Agent codec changed userdata or constructor settings")
     available = {tool.id: tool for tool in agent.tools}
     if len(available) != len(agent.tools):
         raise Unsupported("Duplicate agent tool IDs")
@@ -444,7 +454,11 @@ async def open_worker(
             else:
                 local.attributes.pop(key, None)
 
+    async def perform_rpc(*args, **kwargs):
+        raise Unsupported("Participant RPC requires a live room")
+
     local = NS(
+        perform_rpc=perform_rpc,
         attributes={},
         set_attributes=set_attributes,
         register_rpc_method=lambda *a, **k: lambda fn: fn,

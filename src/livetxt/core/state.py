@@ -53,23 +53,32 @@ class Codec:
             module = {"__name__": "livetxt_userdata"}
             exec(compile(source, "<userdata>", "exec"), module)
             self.dump, self.restore = module["dump"], module["restore"]
+            functions = [self.dump, self.restore]
+            self.has_agent = "dump_agent" in module or "restore_agent" in module
+            if self.has_agent:
+                self.dump_agent = module["dump_agent"]
+                self.restore_agent = module["restore_agent"]
+                functions.extend((self.dump_agent, self.restore_agent))
             if not all(
-                callable(f) and not inspect.iscoroutinefunction(f)
-                for f in (self.dump, self.restore)
+                callable(f) and not inspect.iscoroutinefunction(f) for f in functions
             ):
                 raise ValueError
         except Exception:
             raise Unsupported("Invalid userdata codec") from None
 
-    def __call__(self, data, saved=DUMP):
+    def __call__(self, data, saved=DUMP, *, agent=None):
         from .api import encode
 
         try:
+            if agent is None:
+                dump, restore, args = self.dump, self.restore, (data,)
+            else:
+                dump, restore, args = self.dump_agent, self.restore_agent, (agent, data)
             if saved is not DUMP:
                 expected = encode(saved)
-                if self.restore(data, json.loads(expected)) is not None:
+                if restore(*args, json.loads(expected)) is not None:
                     raise ValueError
-            raw = self.dump(data)
+            raw = dump(*args)
             encoded = encode(raw)
             result = json.loads(encoded)
             if result != raw:
@@ -293,7 +302,11 @@ def agent_state(session):
         if agent is session.text_entry
         else constructor_bindings(agent, data_of(session), session.text_job)
     )
-    return {"id": agent.id, "tools": tools, "bindings": bindings, "config": tag}
+    current = {"id": agent.id, "tools": tools, "bindings": bindings, "config": tag}
+    codec = session.text_userdata
+    if isinstance(codec, Codec) and codec.has_agent:
+        current["data"] = codec(data_of(session), agent=agent)
+    return current
 
 
 def chat_state(agent, session):
