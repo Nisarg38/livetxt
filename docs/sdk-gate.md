@@ -2,7 +2,7 @@
 
 **Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full comparisons ran at `4669d93` in network-disabled, read-only containers. The subsequent inventory check ran separately on both versions and found the same 29 entrypoints. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The latest full comparisons ran at `37b29af` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -143,7 +143,9 @@ At `6388153`, 17 focused checks passed on each SDK covering retries, the schema,
 
 At `301aea9`, a cold-turn regression checks that the same SDK tool sees `z,10,2,a` on both turns after a caller sorts the keys. It exercises both default dataclass state and a custom codec, then checks that tampering with the positions returns 409. A separate Node round trip checks nested agent data and numeric keys. On SDK 1.8.11, a signed counter created at `32a8426` resumed at `301aea9` and advanced from 3 to 6 to 9 across processes.
 
-At `4669d93`, all 72 tests under `tests/core` passed on each SDK with both supplemental files supplied and no skips. The new collection test shows that an agent-owned list inside a public dictionary fails on mutation, while sharing that list with session userdata preserves two consecutive updates. Tests also cover detached aliases and changed dictionary order.
+At `37b29af`, all 83 tests under `tests/core` passed on each SDK with both supplemental files supplied and no skips. Seven tests catch attempted background audio, audio passed to speech or device attachment inside the worker. The host returns 422 and a marker verifies the worker never entered the greeting. An eighth test explicitly passes `agents.NOT_GIVEN` for audio and verifies the text greeting and response.
+
+The collection test shows that an agent-owned list inside a public dictionary fails on mutation, while sharing that list with session userdata preserves two consecutive updates. Tests also cover detached aliases and changed dictionary order.
 
 A fresh local Git clone of `4669d93` used an empty home directory, Python 3.12 virtual environment and public PyPI with the pip cache disabled. The README install selected 1.9.2. Both the three-turn NPC and four-turn transfer demos passed. Installing the voice extra, running Silero prewarm and console import, and comparing the four HTTP turns against the continuous inference client also passed. Both installations passed `pip check`. The two worker files came from the local upstream checkout and retained their pinned hashes. The public clone and raw GitHub download steps were not exercised.
 
@@ -194,7 +196,7 @@ The two-version checks ran in separate network-disabled, read-only containers wi
 
 ### Offline audio comparison
 
-At `ba76a62`, the [audio harness](../tests/core/voice_loop.py) ran the two hash-pinned workers with Python 3.12, FFmpeg 6.1.1 and matching versions of the LiveKit SDK and Silero plugin. Each row includes one opening greeting.
+At `37b29af`, the [audio harness](../tests/core/voice_loop.py) ran the two hash-pinned workers with Python 3.12, FFmpeg 6.1.1 and matching versions of the LiveKit SDK and Silero plugin. Each row includes one opening greeting.
 
 | Unmodified worker | User turns | 1.8.11 matched replies | 1.9.2 matched replies | Captured PCM bytes per SDK |
 | --- | ---: | ---: | ---: | ---: |
@@ -225,7 +227,7 @@ python tests/core/mixed_image.py livetxt-sdk:otel
 
 ## Local Worker and SDK container
 
-The generated Worker and SDK image from `10d4d26` ran locally with Wrangler 4.173.1's workerd and Miniflare. Build the root `worker.py` image with the README commands and install the locked Node dependencies with `npm ci`. Both checks use temporary credentials.
+The generated Worker and SDK image from `37b29af` ran locally with Wrangler 4.173.1's workerd and Miniflare. Build the root `worker.py` image with the README commands and install the locked Node dependencies with `npm ci`. Both checks use temporary credentials.
 
 ```sh
 node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local
@@ -234,7 +236,7 @@ node tests/core/edge.cjs .livetxt/sdk livetxt-sdk:local --native
 
 The first check substitutes the platform container handle and sends HTTP to the SDK inside a network-disabled Docker container. It forces a failed health probe and drops a completed POST response. The Worker returns 503 without sending the POST twice. Retrying with the same ID recovers the original result from that server's short-lived cache.
 
-At `6388153` the first check also sent an input with 1,999,000 characters of metadata. After a container restart the body with signed state exceeded 2,000,000 bytes. The retry returned the same result, changed input returned 409 and a new ID advanced the count from five to ten. Oversized input alone returned 413. Wrangler completed a dry run. The additional large-body case has only run through the first check.
+Both modes passed the large-body regression at `37b29af`. The first request carried 1,999,000 characters of metadata. After a container restart the request including signed state exceeded 2,000,000 bytes. The retry returned the same result, changed input returned 409 and a new ID advanced the count from five to ten. Oversized input alone returned 413. The native run used three disposable proxy namespaces with the workaround below. The host setting remained unchanged.
 
 The second check uses Miniflare's native Docker connection through `/var/run/docker.sock` and the generated Durable Object binding. It requires the local SDK image and the pinned public proxy image in Docker.
 
@@ -276,4 +278,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,026 lines, SDK compatibility 519, ASGI 118, CLI and Cloudflare packaging 294. Total 1,957 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,026 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 294. Total 1,981 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
