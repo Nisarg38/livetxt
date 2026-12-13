@@ -1,8 +1,8 @@
 # SDK release evidence
 
-**Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
+**Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full runs used the SDK adapter at `7aa3d40` and the comparison script at `ba328fa` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
+The latest full runs used the SDK adapter and comparison script at `e439eca` in network-disabled, read-only containers. The script mounted for those runs was verified byte for byte against the committed file. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare lookup matched on both SDKs.
 
 An earlier run without tool schema comparison returned status 2 on 1.9.2. The continuous basic-agent reference exceeded 35 seconds while other suites ran on the same two CPUs. The full schema comparison and a separate isolated run of the concurrent basic-agent example both passed with that timeout unchanged.
 
@@ -30,6 +30,29 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | warm-transfer/warm_transfer | Phone transfer unavailable | Phone transfer unavailable |
 | **Matched** | **10/18** | **10/18** |
 | Additional state_tracking example | Pass | Pass |
+| Additional agent_transfer example | Pass | Pass |
+
+### Switching classes in both directions
+
+At `e439eca` we ran LiveKit’s [agent_transfer.py](https://github.com/livekit-examples/python-agents-examples/blob/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/agent_transfer/agent_transfer.py) unchanged. Its tool calls `session.update_agent()` directly. The file belongs to the Python examples repository, outside the 18-file SDK archive selection. SHA-256 was `8466d8264a7b671f70795945998d89fd9bd197f0ef499963e8a3319322c60324`.
+
+| Turn | Observed behavior | Active class at completion |
+| --- | --- | --- |
+| 1 | Initial greeting, successful tool call, handoff and new greeting | LongAgent |
+| 2 | Ocean answer without another greeting | LongAgent |
+| 3 | Successful tool call, reverse handoff and new greeting | ShortAgent |
+| 4 | Sky answer without another greeting | ShortAgent |
+
+On both SDKs, the continuous session and the four separate worker processes agreed on the ordered events, active instructions, model inputs and histories. Additional assertions check the two successful tool outputs and the greeting sequence. Both SDKs passed the offline demo, local Responses API stream, Silero prewarm and original console import. Only the NPC demo has been run against a hosted provider. The generated SDK 1.8.11 image ran the transfer demo with a read-only filesystem and external networking disabled. Wrangler completed its dry run.
+
+To repeat the image check from the repository root, obtain `agent_transfer.py` using the README. The last command supplies only the demo driver through stdin. The worker and runtime are in the image.
+
+```sh
+livetxt package agent_transfer.py --out .livetxt/transfer
+docker build -t livetxt-sdk:transfer .livetxt/transfer
+docker run --rm --network none --read-only --cap-drop ALL --tmpfs /tmp \
+  -i livetxt-sdk:transfer sh -ec 'cat >/tmp/demo.py && python /tmp/demo.py app/agent_transfer.py' < demo.py
+```
 
 ### Separate configured lookup
 
@@ -57,7 +80,7 @@ A pass is scoped to this scripted path. It does not cover every branch, the exac
 
 ## Reproduce
 
-Use a separate Python 3.12 virtual environment for each VERSION. Supply the pinned archive and the example file from the README. Keep external network access disabled during testing. The unmodified MCP server binds a local test port.
+Use a separate Python 3.12 virtual environment for each VERSION. Supply the pinned archive and both example files from the README. Keep external network access disabled during testing. The unmodified MCP server binds a local test port.
 
 ```sh
 VERSION=1.8.11  # repeat with 1.9.2
@@ -65,15 +88,16 @@ python -m pip install -e '.[corpus]' "livekit-agents[mcp]==$VERSION" "livekit-pl
 python -m pip install --target .livetxt/mcp-server 'mcp==1.30.0' uvicorn
 export MCP_SERVER_LIB="$PWD/.livetxt/mcp-server"
 export LIVETXT_STATE_EXAMPLE="$PWD/state_tracking.py"
+export LIVETXT_TRANSFER_EXAMPLE="$PWD/agent_transfer.py"
 python -m pytest -q tests/core
 python tests/core/gate.py agents-1.8.11.tar.gz
 ```
 
-A run exits 0 when all selected examples match, 1 when only known refusals remain, and 2 for unexpected failures or divergences. Each known refusal requires HTTP-equivalent status 422 and a specific reason. A 500 or timeout never counts as an expected refusal. Append path substrings to select a subset. The source hash for the supplemental example is checked separately.
+A run exits 0 when all selected examples match, 1 when only known refusals remain, and 2 for unexpected failures or divergences. Each known refusal requires HTTP-equivalent status 422 and a specific reason. A 500 or timeout never counts as an expected refusal. Append path substrings to select a subset. Each supplemental example is hash-checked and counted separately from the SDK archive. Select only the two supplemental workers by appending `state_tracking agent_transfer`.
 
 ## Fresh-install and request checks
 
-At `10d4d26`, all 62 tests under `tests/core` passed on each SDK. A fresh local clone with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
+At `e439eca`, all 64 tests under `tests/core` passed on each SDK with both upstream examples supplied. A fresh local clone at `10d4d26` with an empty home and new Python 3.12 virtual environment installed the package using a pip cache. It selected 1.9.2, passed `pip check` and completed the three-turn offline demo with rapport 12. The pinned worker came from the local upstream checkout. This checks the local release tree, without verifying publication or remote clone access.
 
 A local clone of `4bc6bb8` installed with `python -m pip install .` into a new Python 3.12 virtual environment with a clean environment and home directory. It selected SDK 1.9.2. The unchanged, pre-downloaded file with the README pin was supplied locally. The demo ran through the public `run_turn` function with an explicit local model factory. All three deterministic turns completed, including the tool call, same-class handoff and rapport check. The README SQLite caller ran twice in separate interpreters and returned the same messages and signature. This does not verify a public clone or example download. The public repository has not been updated by this local work.
 

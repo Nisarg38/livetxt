@@ -43,6 +43,17 @@ python demo.py state_tracking.py --voice
 
 After verifying the file hash, this launches `python state_tracking.py console` directly. LiveKit owns the microphone and session. Both tested SDKs still expose this command and mark it deprecated in favor of `lk agent console`. The text model factory, state adapter and `--provider` option are absent from the voice path. Try the three prompts printed by the offline demo. A live model may choose different tools or responses.
 
+### Switch between two agent classes
+
+For a handoff that changes the active class and its instructions, use LiveKit’s [agent transfer example](https://github.com/livekit-examples/python-agents-examples/blob/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/agent_transfer/agent_transfer.py). The same demo launcher accepts this file after checking its hash.
+
+```sh
+curl -fL https://raw.githubusercontent.com/livekit-examples/python-agents-examples/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/agent_transfer/agent_transfer.py -o agent_transfer.py
+python demo.py agent_transfer.py
+```
+
+The first turn calls `change_agent`. The next process resumes `LongAgent` and answers a question about the ocean. The third turn calls the same tool to return to `ShortAgent`. The final process answers “Blue.” The demo verifies the active class on every turn. Add `--voice-check`, `--voice` or `--provider` with the corresponding setup above. The hosted provider may choose different wording or decline a transfer.
+
 ## Library
 
 ```python
