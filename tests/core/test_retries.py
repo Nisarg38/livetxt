@@ -192,3 +192,57 @@ def test_asgi_configuration_and_invalid_requests(tmp_path):
                 assert set(response.json()) == {"error"}
 
     asyncio.run(exercise())
+
+
+def test_numbers_survive_signed_state_across_javascript(tmp_path):
+    import shutil
+    from livetxt.core.runner import pack_numbers, unpack_numbers
+
+    values = [0.0, -0.0, -1.0, True, 9.7, 1e20, 2**53 - 1, 2**53 + 1, -(2**90), "3.0"]
+    memory = dict(chat_ctx={}, userdata={"nested": values})
+    wire = pack_numbers(memory)
+    assert wire["userdata"]["nested"][:3] == [0, "-0.0", -1]
+    assert wire["userdata"]["nested"][7] == str(2**53 + 1)
+    if shutil.which("node"):
+        raw = subprocess.check_output(
+            [
+                "node",
+                "-e",
+                "process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0,'utf8'))))",
+            ],
+            input=json.dumps(wire).encode(),
+        )
+        assert json.loads(raw) == wire
+        wire = json.loads(raw)
+    unpack_numbers(wire)
+    assert json.dumps(wire) == json.dumps(memory)
+    unpack_numbers(memory)  # pre-existing v1 state
+    assert wire == memory
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "count: int = 0",
+            "count: int = 0\n    price: float = 1.0\n    number: int = 9007199254740993",
+        )
+        .replace(
+            "ctx.userdata.count += 1",
+            """assert type(ctx.userdata.price) is float
+        assert ctx.userdata.number == 9007199254740993
+        ctx.userdata.count += 1""",
+        )
+    )
+    secret = secrets.token_bytes(32)
+    req = dict(conversation="a", id="1", input="hi")
+    first = run_turn(worker, req, key=secret)
+    state = first["state"]
+    assert "number_paths" in state["memory"]["chat_ctx"]
+    assert run_turn(worker, dict(req, state=state), key=secret) == first
+    second = dict(req, id="2", state=state)
+    assert run_turn(worker, second, key=secret)["messages"] == ["2. hi"]
+    state["memory"]["chat_ctx"]["number_paths"].clear()
+    with pytest.raises(TurnError) as err:
+        run_turn(worker, second, key=secret)
+    assert err.value.status == 409

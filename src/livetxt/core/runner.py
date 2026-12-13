@@ -7,9 +7,46 @@ from .compat import open_worker, run_once
 from .state import events, snapshot
 
 
+def pack_numbers(memory):
+    """Make signed memory survive JSON.parse/stringify without type or precision loss."""
+    paths = []
+
+    def visit(value, path):
+        if isinstance(value, dict):
+            return {k: visit(v, [*path, k]) for k, v in value.items()}
+        if isinstance(value, list):
+            return [visit(v, [*path, i]) for i, v in enumerate(value)]
+        if type(value) is float and value.is_integer():
+            paths.append(path)
+            if abs(value) < 2**53 and str(value) != "-0.0":
+                return int(value)
+            return str(value)
+        if type(value) is int and abs(value) >= 2**53:
+            paths.append(path)
+            return str(value)
+        return value
+
+    packed = visit(memory, [])
+    if paths:
+        packed["chat_ctx"]["number_paths"] = paths
+    return packed
+
+
+def unpack_numbers(memory):
+    # Only the authenticated parent supplies prior memory to this child.
+    for path in memory["chat_ctx"].pop("number_paths", []):
+        parent = memory
+        for key in path[:-1]:
+            parent = parent[key]
+        value = parent[path[-1]]
+        parent[path[-1]] = float(value) if type(value) is int else json.loads(value)
+
+
 async def execute(
     file, request, prior, model_factory, config_key, codec=None, transfers=()
 ):
+    if prior is not None:
+        unpack_numbers(prior)
     session = await open_worker(
         file, request, prior, model_factory, config_key, codec, transfers
     )
@@ -23,7 +60,7 @@ async def execute(
     result = snapshot(session)
     changes = list(events(session, seen))
     return dict(
-        memory=result,
+        memory=pack_numbers(result),
         events=changes,
         messages=[
             e["text"]

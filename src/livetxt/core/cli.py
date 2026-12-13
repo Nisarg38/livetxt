@@ -210,6 +210,9 @@ def main():
 EDGE = """
 import { DurableObject } from 'cloudflare:workers';
 const keys = ["LIVETXT_KEY","LIVETXT_TOKEN","OPENAI_API_KEY","LIVEKIT_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"];
+const reply = (value, status = 200) =>
+  Response.json(value, {status, headers:{"Cache-Control":"no-store"}});
+const fail = (status, error) => reply({error}, status);
 export class LiveTxt extends DurableObject {
   async fetch(request) {
     const container = this.ctx.container;
@@ -235,22 +238,27 @@ export class LiveTxt extends DurableObject {
       if (!container.running) break;
       await scheduler.wait(backoff);
     }
-    return new Response("Container unavailable",{status:503});
+    return fail(503, "Container unavailable");
   }
 }
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
-    if (path === "/health") return Response.json({runtime:"cloudflare-edge"});
-    if (!["/v1/run"].includes(path)) return new Response("Not found",{status:404});
-    if (request.method !== "POST") return new Response("POST required",{status:405});
-    if (!env.LIVETXT_TOKEN || !env.LIVETXT_KEY) return new Response("Missing bindings",{status:503});
+    if (path === "/health") return reply({runtime:"cloudflare-edge"});
+    if (path !== "/v1/run") return fail(404, "Unknown route");
+    if (request.method !== "POST") return fail(405, "POST required");
+    const {LIVETXT_TOKEN: token, LIVETXT_KEY: key} = env;
+    if (typeof token !== "string" || !token.trim() || typeof key !== "string" ||
+        [...key].length < 32 || key === token) return fail(503, "Invalid runtime bindings");
     const encode = new TextEncoder();
     const actual = encode.encode(request.headers.get("Authorization") || "");
     const expected = encode.encode("Bearer " + env.LIVETXT_TOKEN);
-    if (actual.length !== expected.length || !crypto.subtle.timingSafeEqual(actual,expected)) return new Response("Unauthorized",{status:401});
-    const instance=env.RUNTIME.getByName("sdk");
-    return instance.fetch(request);
+    if (actual.length !== expected.length || !crypto.subtle.timingSafeEqual(actual,expected)) return fail(401, "Unauthorized");
+    try {
+      return await env.RUNTIME.getByName("sdk").fetch(request);
+    } catch {
+      return fail(503, "Turn outcome unknown. Retry with the same request ID.");
+    }
   }
 };
 """
