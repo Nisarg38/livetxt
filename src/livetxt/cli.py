@@ -17,11 +17,13 @@ import zipfile
 WRANGLER = "4.173.1"
 
 
-def local_server_sources(project):
+def local_server_sources(project, only=None):
     # Only the local server's reachable Python files. Never copy configuration
     # directories, credentials, or the installed environment.
     files = {}
     for name in sorted(project.local_stdio):
+        if only and only != name:
+            continue
         entry = project.location(name)
         if entry.name == "__init__.py":
             raise ValueError("Use an explicit MCP server module")
@@ -68,6 +70,7 @@ def build(
     session_sqlite=None,
     stdio_action=None,
     stdio_reads=(),
+    stdio_service=None,
     stdio_flags=(),
     stdio_unset=(),
 ):
@@ -138,7 +141,14 @@ def build(
     )
     overrides = {}
     reads = {}
-    if stdio_flags or stdio_unset or stdio_reads or stdio_action is not None:
+    services = {}
+    if (
+        stdio_flags
+        or stdio_unset
+        or stdio_reads
+        or stdio_action is not None
+        or stdio_service is not None
+    ):
         if not (dev and simulate and engine == "sdk" and not fixture_source):
             raise ValueError(
                 "Local MCP flags require dev --simulate --engine sdk without fixtures"
@@ -155,6 +165,36 @@ def build(
             ):
                 raise ValueError("Expected --stdio-read MODULE:ORIGIN_ENV/exact/path")
             reads.setdefault(module, []).append((key, "/" + suffix))
+        if stdio_service is not None:
+            if stdio_action is not None:
+                raise ValueError("Choose one of --stdio-action and --stdio-service")
+            module, _, spec = stdio_service.partition(":")
+            dependency, _, filename = spec.partition("=")
+            adapter = Path(filename)
+            if (
+                module not in project.local_stdio
+                or dependency == module
+                or not all(part.isidentifier() for part in dependency.split("."))
+                or dependency.replace(".", "/") + ".py"
+                not in local_server_sources(project, module)
+                or adapter.suffix != ".py"
+                or not adapter.is_file()
+                or adapter.stat().st_size > 16384
+            ):
+                raise ValueError(
+                    "Expected --stdio-service CHILD:LOCAL_MODULE=adapter.py (up to 16 KiB)"
+                )
+            source = adapter.read_text(encoding="utf-8")
+            try:
+                compile(source, "<local service>", "exec")
+            except SyntaxError as exc:
+                raise ValueError("Invalid local service adapter") from exc
+            services[module] = (dependency, source)
+            reads.setdefault(module, [])
+            print(
+                f"Local simulation replaces {dependency} inside {module} with a caller-supplied service adapter",
+                file=sys.stderr,
+            )
         if stdio_action is not None:
             module, _, tool = stdio_action.partition(":")
             if module not in project.local_stdio or not re.fullmatch(
@@ -201,6 +241,7 @@ def build(
                 Path(__file__).with_name("stdio_reads.py").read_text() + "\n" + runtime
             )
         runtime = (
+            f"STDIO_SERVICES={services!r}\n"
             f"STDIO_READS={reads!r}\n"
             f"LOCAL_STDIO={sorted(project.local_stdio)!r}\n"
             f"STDIO_ACTION={stdio_action!r}\n"
@@ -549,6 +590,11 @@ def main():
         help="SDK simulation only. Journal one exact loopback HTTPX GET route for a local MCP child.",
     )
     parser.add_argument(
+        "--stdio-service",
+        metavar="CHILD:LOCAL_MODULE=adapter.py",
+        help="SDK simulation only. Bind one local MCP dependency to a caller-provided signed action adapter.",
+    )
+    parser.add_argument(
         "--stdio-action",
         metavar="MODULE:TOOL",
         help="Simulated SDK dev only. Route one discovered MCP tool to a signed loopback action handler.",
@@ -565,6 +611,7 @@ def main():
         args.stdio_flag
         or args.stdio_unset
         or args.stdio_read
+        or args.stdio_service is not None
         or args.stdio_action is not None
     ) and args.action != "dev":
         parser.error("Local MCP flags require dev --simulate --engine sdk")
@@ -729,6 +776,7 @@ def main():
             session_sqlite=args.session_sqlite,
             stdio_action=args.stdio_action,
             stdio_reads=args.stdio_read,
+            stdio_service=args.stdio_service,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             offline_sdk=args.offline_sdk,

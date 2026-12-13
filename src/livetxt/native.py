@@ -114,7 +114,9 @@ def local_stdio_modules(turn, proxy):
     class BoundSession(mcp.ClientSession):
         def __init__(self, read_stream, write_stream, *args, **kwargs):
             super().__init__(read_stream, write_stream, *args, **kwargs)
-            self._source_module = sources.get((id(read_stream), id(write_stream)))
+            self._source_module, self._active = sources.get(
+                (id(read_stream), id(write_stream)), (None, {})
+            )
             self._discovered = {}
 
         async def list_tools(self, *args, **kwargs):
@@ -126,6 +128,22 @@ def local_stdio_modules(turn, proxy):
             return result
 
         async def call_tool(self, name, arguments=None, *args, **kwargs):
+            if self._source_module in STDIO_SERVICES:
+                if self._active:
+                    turn.reject(
+                        Failure("Overlapping MCP service calls are unsupported", 409)
+                    )
+                self._active["name"] = (
+                    name
+                    if name in self._discovered and not name.startswith("_")
+                    else None
+                )
+                try:
+                    return await super().call_tool(name, arguments, *args, **kwargs)
+                finally:
+                    self._active.clear()
+            if not STDIO_ACTION:
+                return await super().call_tool(name, arguments, *args, **kwargs)
             if not self._source_module and name == STDIO_ACTION.partition(":")[2]:
                 turn.reject(Failure("Unknown local action stream", 409))
             if f"{self._source_module}:{name}" != STDIO_ACTION:
@@ -196,19 +214,20 @@ def local_stdio_modules(turn, proxy):
                     env[key] = value
             changes["env"] = env
         child = params.model_copy(update=changes)
+        active = {}
         if name in STDIO_READS:
-            transport = read_transport(turn, child, name, *args, **kw)
+            transport = read_transport(turn, child, name, active, *args, **kw)
         else:
             transport = stdio.stdio_client(child, *args, **kw)
         async with transport as streams:
             key = (id(streams[0]), id(streams[1]))
-            sources[key] = name
+            sources[key] = (name, active)
             try:
                 yield streams
             finally:
                 sources.pop(key, None)
 
-    session = BoundSession if STDIO_ACTION else mcp.ClientSession
+    session = BoundSession if STDIO_ACTION or STDIO_SERVICES else mcp.ClientSession
     turn.modules["mcp"] = proxy(
         mcp,
         ClientSession=session,

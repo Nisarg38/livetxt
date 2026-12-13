@@ -291,3 +291,78 @@ def test_channel_isolation_and_invalid_result(tmp_path):
             ("store-1",),
             ("store-2",),
         ]
+
+
+def test_business_intent_across_distinct_messages(tmp_path):
+    db = tmp_path / "bookings"
+    key = secrets.token_hex(32)
+
+    def attempt(
+        idx,
+        body=BODY,
+        principal="A",
+        intent="shop:reservation:slot-1",
+        message="reserve",
+    ):
+        req = dict(REQUEST, id=str(idx), input=message)
+        return transact(
+            db,
+            key,
+            action_headers(key, req, body),
+            body,
+            authorize=lambda *_: principal,
+            intent_key=lambda *_: intent,
+            apply=reserve,
+        )
+
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(attempt, range(16))) == [{"booking": 1}] * 16
+    assert attempt(16, message="once more") == {"booking": 1}
+    # All message IDs are fenced even when they returned the original receipt.
+    with pytest.raises(ActionConflict):
+        attempt(16, message="changed", intent="elsewhere")
+    with pytest.raises(ActionConflict):
+        attempt(17, b'{"quantity":2}')
+    with pytest.raises(ActionDenied):
+        attempt(18, principal=None)
+    assert attempt(19, principal="B") == {"booking": 2}
+    assert attempt(20, intent="shop:reservation:slot-2") == {"booking": 3}
+    assert attempt(21, intent=None) == {"booking": 4}
+    with pytest.raises(ValueError, match="business key"):
+        attempt(22, intent="   ")
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM bookings").fetchone() == (4,)
+        assert conn.execute("SELECT count(*) FROM livetxt_receipts").fetchone() == (20,)
+
+
+def test_mcp_business_intent_ignores_transport_id(tmp_path):
+    from livetxt.action_protocol import _mcp_body
+    from livetxt.receipts import TextBinding, transact_mcp
+
+    db = tmp_path / "mcp.db"
+    key = secrets.token_hex(32)
+    sid = secrets.token_hex(16)
+
+    def attempt(idx, q):
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": idx,
+                "method": "tools/call",
+                "params": {"name": "reserve", "arguments": {"quantity": q}},
+            }
+        ).encode()
+        request = dict(REQUEST, id=str(idx), _text_session=sid)
+        return transact_mcp(
+            db,
+            key,
+            action_headers(key, request, _mcp_body(body)),
+            body,
+            authorize=lambda *_: TextBinding("A", sid),
+            intent_key=lambda *_: "shop:reservation:slot-1",
+            apply=lambda conn, owner, data: reserve(conn, owner, data["arguments"]),
+        )
+
+    assert attempt(1, 3) == attempt(2, 3) == {"booking": 1}
+    with pytest.raises(ActionConflict):
+        attempt(3, 4)

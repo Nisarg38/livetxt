@@ -32,7 +32,7 @@ if __name__=="__main__":
 
 
 @contextmanager
-def shop(db, secret, *, disconnect=True, redirect=None):
+def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None):
     service = MCPServer("shop")
     writes = []
     reads = []
@@ -112,6 +112,7 @@ def shop(db, secret, *, disconnect=True, redirect=None):
                 body,
                 authorize=authorize,
                 apply=apply,
+                intent_key=intent_key,
             )
             data = json.dumps(
                 {"jsonrpc": "2.0", "id": msg["id"], "result": result}
@@ -159,7 +160,11 @@ def test_mcp_recovery(tmp_path, monkeypatch, target):
         conn.execute("CREATE TABLE grants(scope,account,session)")
         conn.execute("INSERT INTO grants VALUES(?,?,?)", (scope, "account", sid))
     with (
-        shop(db, secret) as (remote, writes, reads),
+        shop(db, secret, intent_key=lambda *_: "shop:checkout:cart-1") as (
+            remote,
+            writes,
+            reads,
+        ),
         runner(
             tmp_path,
             monkeypatch,
@@ -219,7 +224,16 @@ def test_mcp_recovery(tmp_path, monkeypatch, target):
         assert any("saved-1" in e.get("output", "") for e in result["events"])
         send(b, proof, 200)
         assert len(writes) == 4 and len(set(writes)) == 1
-        last = dict(b, id="three", state=result["state"])
+        again = dict(
+            b, id="three", input="Please finish checkout", state=result["state"]
+        )
+        repeated = send(again, sign(again), 200)
+        assert any("saved-1" in e.get("output", "") for e in repeated["events"])
+        assert len(writes) == 5 and writes[-1] != writes[0]
+        # A new ID cannot change the cart that has already been submitted.
+        conflict = dict(again, id="four", model_frames=[order("coffee"), "done"])
+        send(conflict, sign(conflict), 409)
+        last = dict(b, id="five", state=repeated["state"])
         valid = sign(last)
         with sqlite3.connect(db) as conn:
             conn.execute("DELETE FROM grants")

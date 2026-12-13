@@ -149,3 +149,54 @@ Use signed text turns and set `LIVETXT_ACTION_URL` to an HTTP or HTTPS endpoint 
 Use `transact(..., authorize_session=lookup, apply=mutate)` on the service. Check the exact module and tool, resolve the trusted tenant and customer from the binding, and validate the business request. Return a JSON MCP `CallToolResult` with `content` and any required `structuredContent`. A malformed acknowledgment can follow a successful commit. Preserve the operation ID and recover the receipt. The runtime never falls back to running a rejected action in the child.
 
 This integration does not synchronize the child's internal memory with external mutations. Use it only for operations whose subsequent behavior can be reconstructed from the returned result or the caller's state. The local service must enforce one transaction per inbound ID. An ordinary SDK child can have additional side effects outside this boundary. Raw subprocess release builds remain blocked.
+
+## Recognize one business operation across messages
+
+The default receipt protects a single inbound ID. Two messages such as “confirm” and “please finish checkout” have different IDs. When the application knows both refer to one checkout, pass an optional `intent_key` callback to `transact` or `transact_mcp`. The agent does not need to change.
+
+For example, a service that keeps a trusted checkout record can use the following callback for a particular tool.
+
+```python
+def checkout_key(db, principal, payload):
+    if payload.get("name") != "checkout":
+        raise ActionDenied()
+    args = payload["arguments"]
+    row = db.execute(
+        "SELECT store, id FROM checkouts WHERE owner=? AND id=?",
+        (principal, args["cart_id"]),
+    ).fetchone()
+    if row is None:
+        raise ActionDenied()
+    return json.dumps(["checkout", *row], separators=(",", ":"))
+
+result = transact_mcp(
+    database, secret, headers, body,
+    authorize=lookup, intent_key=checkout_key, apply=mutate,
+)
+```
+
+Import `json` and the receipt functions and exceptions from the examples above. The service must validate permissions and arguments. Keep the checkout record available for retries. Use a new business key for a genuinely new purchase. A product name alone would incorrectly collapse two purchases.
+
+The callback runs inside the transaction after authorization for a new message ID. Return a nonempty string of up to 1024 UTF-8 bytes or `None` for independent operations. Use trusted records to choose the key. LiveTxt scopes it by protocol, conversation and authorized principal. An identical action under a new ID gets the saved result. Changed action content raises `ActionConflict`. Each ID also gets its own receipt, so an altered retry cannot change operations. Authorization still runs on retries. The callback must not commit or perform external work.
+
+Keep timestamps and tracing IDs out of action bodies. Generate them in `apply` on the first commit. Raw HTTP uses the signed body bytes. MCP compares the canonical tool name and arguments. The additional SQLite table `livetxt_intents` is created only when a business key is used. Existing receipts are not backfilled. Coordinate retention and migration with your application. Enforce any uniqueness rules across conversations in the business tables themselves.
+
+## Keep an MCP tool's own validation in local SDK tests
+
+Some tools validate an offer, submit a request to a service, then update local state from its receipt. To exercise the original tool in a simulation, bind the service module it imports.
+
+```bash
+livetxt dev worker.py --target python --engine sdk --simulate \
+  --stdio-service shop.server:shop.store=adapter.py
+```
+
+Here `shop.server` is the child, and `shop.store` must be a reachable local Python module distinct from the server. The caller writes a trusted adapter with the same interface. For example, if the child imports `purchase` from `shop.store`, the adapter can contain
+
+```python
+async def purchase(product):
+    return await submit_action({"product": product})
+```
+
+The build embeds this file (up to 16 KiB) and includes it in the revision. Keep secrets out of it. The isolated child loads the adapter only for that module and supplies `submit_action`. The parent signs a JSON object with `module`, `service`, `name` and `arguments`. The last field is the validated payload sent by the adapter. Set up the same signed text session, loopback action endpoint and transaction handler described above. The service must independently validate all four fields and return the receipt expected by the application. The parent records that response for replay.
+
+This requires a discovered public tool, a signed turn and one active call per child. The action frame including its JSON wrapper is capped at 65536 bytes. Other HTTP requests still require explicit GET bindings. It cannot be combined with `--stdio-action`, which replaces an entire tool. This is an explicit dependency substitution in a trusted test environment. It does not verify a production service, replace application authorization, or make raw subprocesses deployable.

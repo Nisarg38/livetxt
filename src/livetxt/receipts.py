@@ -35,7 +35,15 @@ class ActionDenied(Exception):
 
 
 def transact(
-    database, secret, headers, body, *, authorize=None, authorize_session=None, apply
+    database,
+    secret,
+    headers,
+    body,
+    *,
+    authorize=None,
+    authorize_session=None,
+    apply,
+    intent_key=None,
 ):
     """Verify a POST, resolve its principal, then commit a JSON result once.
 
@@ -45,6 +53,11 @@ def transact(
     a bound request and must return the active TextBinding or None.
     apply(connection, principal, payload) must use only this database
     transaction, without committing it.
+    Optional intent_key(db, principal, payload) returns a stable business
+    key for equivalent writes across message IDs, or None for independent
+    requests. The key is scoped to the protocol, conversation and principal.
+    Validate permissions before returning a key. A reused key with changed
+    action content raises ActionConflict.
     """
     if (authorize is None) == (authorize_session is None):
         raise ValueError("Supply exactly one authorization callback")
@@ -57,21 +70,24 @@ def transact(
         apply,
         False,
         authorize_session is not None,
+        intent_key,
     )
 
 
-def transact_mcp(database, secret, headers, body, *, authorize, apply):
+def transact_mcp(database, secret, headers, body, *, authorize, apply, intent_key=None):
     """Commit a signed MCP tools/call at the server's business boundary.
 
     authorize(db, scope, session_id) returns the active TextBinding or None.
     apply(db, principal, payload) receives only name and arguments and returns
-    the JSON tool result. Attach the current JSON-RPC ID outside the transaction.
+    the JSON tool result. intent_key follows transact. Attach the current JSON-RPC ID outside the transaction.
     """
-    return _transaction(database, secret, headers, body, authorize, apply, True, True)
+    return _transaction(
+        database, secret, headers, body, authorize, apply, True, True, intent_key
+    )
 
 
 def _transaction(
-    database, secret, headers, body, authorize, apply, mcp, require_session
+    database, secret, headers, body, authorize, apply, mcp, require_session, intent_key
 ):
     h = {}
     if hasattr(headers, "multi_items"):
@@ -167,13 +183,45 @@ def _transaction(
             if row[:3] != (principal, request, content):
                 raise ActionConflict()
             return json.loads(row[3])
-        result = json.dumps(
-            apply(db, principal, payload), allow_nan=False, separators=(",", ":")
-        )
-        if len(result.encode()) > 100000 or not isinstance(json.loads(result), dict):
-            raise ValueError(
-                "Action result must be a JSON object within the HTTP replay limit"
+        # Reserve an independent per-message receipt even on a business
+        # duplicate. A later changed retry cannot bypass the inbound ID fence.
+        intent = intent_key(db, principal, payload) if intent_key else None
+        prior = None
+        if intent is not None:
+            if (
+                not isinstance(intent, str)
+                or not intent.strip()
+                or len(intent.encode()) > 1024
+            ):
+                raise ValueError(
+                    "Expected a nonempty business key of at most 1024 bytes"
+                )
+            key = hashlib.sha256(
+                json.dumps([mcp, scope, principal, intent]).encode()
+            ).hexdigest()
+            db.execute("""CREATE TABLE IF NOT EXISTS livetxt_intents(
+                key TEXT PRIMARY KEY, content TEXT NOT NULL, result TEXT NOT NULL)""")
+            prior = db.execute(
+                "SELECT content,result FROM livetxt_intents WHERE key=?", (key,)
+            ).fetchone()
+        if prior is not None:
+            if prior[0] != content:
+                raise ActionConflict()
+            result = prior[1]
+        else:
+            result = json.dumps(
+                apply(db, principal, payload), allow_nan=False, separators=(",", ":")
             )
+            if len(result.encode()) > 100000 or not isinstance(
+                json.loads(result), dict
+            ):
+                raise ValueError(
+                    "Action result must be a JSON object within the HTTP replay limit"
+                )
+            if intent is not None:
+                db.execute(
+                    "INSERT INTO livetxt_intents VALUES(?,?,?)", (key, content, result)
+                )
         db.execute(
             "INSERT INTO livetxt_receipts VALUES(?,?,?,?,?)",
             (operation, principal, request, content, result),

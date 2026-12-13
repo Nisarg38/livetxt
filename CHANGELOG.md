@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional business keys for caller-owned HTTP and MCP receipts across message IDs. Exercise original raw MCP tool validation with a local SDK service adapter.
+
 - Replay local GET fixtures, UUIDs and clock readings for raw MCP children during SDK simulation with `--stdio-read`.
 
 - Add an opt-in SDK SQLite database for private conversation memory, signed transfer from closed sessions, and replay checks at each turn.

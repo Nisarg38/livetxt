@@ -1,4 +1,4 @@
-"""Opt-in SDK simulation transport, bundled only for declared local reads."""
+"""Opt-in SDK simulation transport for local MCP reads and service adapters."""
 
 import asyncio
 import json
@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 
 # Supplied by the generated SDK bundle.
 if TYPE_CHECKING:
-    from .runtime import Failure, encode  # noqa: TC004 - concatenated into the SDK bundle
+    from .runtime import Failure, encode, http_adapter  # noqa: TC004 - concatenated into the SDK bundle
 
     STDIO_READS: dict = {}
+    STDIO_SERVICES: dict = {}
 
 
 # Executed after the child's normal I/O guard is installed. Only bundled
@@ -23,12 +24,23 @@ _channel.settimeout(15)
 _stream = _channel.makefile("rb")
 _serial = threading.Lock()
 
-def exchange(data):
+def exchange(data, limit=8192):
     with _serial:
-        if len(data) > 8192:
+        if len(data) > limit:
             data = b'{"oversized":true}'
         _channel.sendall(data + b"\n")
         return json.loads(_stream.readline(160000))
+
+_binding = exchange(b'{"binding":true}').get("service")
+if _binding and _binding[0] in sys.modules:
+    raise RuntimeError("Service module was already imported")
+
+async def submit_action(payload):
+    data=json.dumps({"action":payload},allow_nan=False,ensure_ascii=False,separators=(",",":")).encode()
+    packet=await asyncio.to_thread(exchange,data,65536)
+    if "receipt" not in packet:
+        raise RuntimeError("Service request refused")
+    return packet["receipt"]
 
 def sample(kind, zone=None):
     return exchange(json.dumps(dict(sample=kind,zone=zone)).encode())["value"]
@@ -78,7 +90,11 @@ _scope = dict(vars(builtins),__import__=app_import)
 class AppLoader(importlib.machinery.SourceFileLoader):
     def exec_module(self, module):
         module.__builtins__ = _scope
-        super().exec_module(module)
+        if _binding and module.__name__==_binding[0]:
+            module.submit_action=submit_action
+            exec(compile(_binding[1],"<local service>","exec"),vars(module))
+        else:
+            super().exec_module(module)
 class AppFinder:
     def find_spec(self, fullname, path, target=None):
         spec = importlib.machinery.PathFinder.find_spec(fullname,path)
@@ -99,7 +115,38 @@ def read_boot(boot):
     )
 
 
-async def serve_reads(turn, module, routes, sock):
+async def service_action(turn, module, active, payload):
+    from urllib.parse import urlsplit
+
+    if (
+        module not in STDIO_SERVICES
+        or not active.get("name")
+        or not isinstance(payload, dict)
+    ):
+        raise Failure("Service actions require a discovered public MCP tool", 409)
+    if not turn.journal.request.get("_text_session") or turn.in_setup():
+        raise Failure("Service actions require a signed text turn", 403)
+    url = turn.env.LIVETXT_ACTION_URL
+    endpoint = urlsplit(url or "")
+    if endpoint.scheme not in ("http", "https") or endpoint.hostname not in (
+        "127.0.0.1",
+        "::1",
+    ):
+        raise Failure("Local MCP services require a loopback action URL", 503)
+    async with http_adapter(turn).AsyncClient() as client:
+        response = await client.post(
+            url,
+            json={
+                "module": module,
+                "service": STDIO_SERVICES[module][0],
+                "name": active["name"],
+                "arguments": payload,
+            },
+        )
+    return response.json()
+
+
+async def serve_reads(turn, module, routes, sock, active):
     import base64
     import ssl
     import time
@@ -107,12 +154,30 @@ async def serve_reads(turn, module, routes, sock):
 
     import httpx
 
-    reader, writer = await asyncio.open_connection(sock=sock, limit=8192)
+    reader, writer = await asyncio.open_connection(sock=sock, limit=65536)
     try:
         while line := await reader.readline():
             req = json.loads(line)
             if turn.fault:
                 raise turn.fault
+            if req.get("binding"):
+                writer.write(
+                    encode({"service": STDIO_SERVICES.get(module)}).encode() + b"\n"
+                )
+                await writer.drain()
+                continue
+            if "action" in req:
+                receipt = await service_action(turn, module, active, req["action"])
+                # LiveKit stringifies dict results in insertion order.
+                # Preserve the service's field order on both live and replayed calls.
+                writer.write(
+                    json.dumps(
+                        {"receipt": receipt}, allow_nan=False, separators=(",", ":")
+                    ).encode()
+                    + b"\n"
+                )
+                await writer.drain()
+                continue
             if req.get("oversized"):
                 raise Failure("Local MCP request too large", 413)
             if "sample" in req:
@@ -209,7 +274,7 @@ def reap_read_children(children):
 
 
 @asynccontextmanager
-async def read_transport(turn, child, module, errlog=None):
+async def read_transport(turn, child, module, active, errlog=None):
     import re
     import socket
 
@@ -239,6 +304,11 @@ async def read_transport(turn, child, module, errlog=None):
         | (child.env or {})
         | {"LIVETXT_READ_FD": str(remote.fileno())}
     )
+    env = {
+        k: v
+        for k, v in env.items()
+        if not k.startswith("LIVETXT_") or k == "LIVETXT_READ_FD"
+    }
     try:
         with remote:
             proc = await asyncio.create_subprocess_exec(
@@ -280,7 +350,11 @@ async def read_transport(turn, child, module, errlog=None):
 
     tasks = [
         asyncio.create_task(coro)
-        for coro in (serve_reads(turn, module, routes, parent), receive(), transmit())
+        for coro in (
+            serve_reads(turn, module, routes, parent, active),
+            receive(),
+            transmit(),
+        )
     ]
     try:
         yield reader, writer
