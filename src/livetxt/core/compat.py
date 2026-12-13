@@ -45,8 +45,13 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
     saved = state["userdata"]
     if saved is not None and data is None:
         raise Unsupported("Missing userdata initializer")
+    legacy = "mapping_order" not in state.get("chat_ctx", {})
+    if isinstance(convert, Codec):
+        convert.legacy = legacy
     data = convert(data, saved)
-    if convert(data) != saved:
+    if json.dumps(convert(data), sort_keys=legacy) != json.dumps(
+        saved, sort_keys=legacy
+    ):
         raise Unsupported("Rebuilt userdata does not match the signed state")
     agent = initial
     context = state["chat_ctx"]
@@ -83,12 +88,10 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
     if scalar_tag(agent, config_key) != current.get("config"):
         raise Unsupported("Rebuilt agent settings differ from signed state")
     if isinstance(convert, Codec) and convert.has_agent:
-        from .api import encode
-
-        before = encode(convert(data))
+        before = json.dumps(convert(data))
         convert(data, current["data"], agent=agent)
         if (
-            encode(convert(data)) != before
+            json.dumps(convert(data)) != before
             or scalar_tag(agent, config_key) != current["config"]
         ):
             raise Unsupported("Agent codec changed userdata or constructor settings")

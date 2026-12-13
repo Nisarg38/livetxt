@@ -48,6 +48,8 @@ def userdata(value, saved=DUMP):
 class Codec:
     """Trusted host code. Only JSON data may cross the process boundary."""
 
+    legacy = False
+
     def __init__(self, source):
         try:
             module = {"__name__": "livetxt_userdata"}
@@ -67,24 +69,25 @@ class Codec:
             raise Unsupported("Invalid userdata codec") from None
 
     def __call__(self, data, saved=DUMP, *, agent=None):
-        from .api import encode
-
         try:
             if agent is None:
                 dump, restore, args = self.dump, self.restore, (data,)
             else:
                 dump, restore, args = self.dump_agent, self.restore_agent, (agent, data)
             if saved is not DUMP:
-                expected = encode(saved)
+                expected = json.dumps(saved, allow_nan=False)
                 if restore(*args, json.loads(expected)) is not None:
                     raise ValueError
             raw = dump(*args)
-            encoded = encode(raw)
+            encoded = json.dumps(raw, allow_nan=False)
             result = json.loads(encoded)
             if result != raw:
                 raise ValueError
             if saved is DUMP:
                 return result
+            if self.legacy:
+                expected = json.dumps(saved, sort_keys=True)
+                encoded = json.dumps(result, sort_keys=True)
             if encoded != expected:
                 raise ValueError
             return data
@@ -387,7 +390,7 @@ def startup_guard(session):
     bound = list(references(data))
 
     def encoded():
-        return json.dumps(snapshot(session), sort_keys=True, allow_nan=False)
+        return json.dumps(snapshot(session), allow_nan=False)
 
     expected = encoded()
 

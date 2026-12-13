@@ -217,11 +217,11 @@ def test_asgi_configuration_and_invalid_requests(tmp_path):
 
 def test_numbers_survive_signed_state_across_javascript(tmp_path):
     import shutil
-    from livetxt.core.runner import pack_numbers, unpack_numbers
+    from livetxt.core.runner import pack_memory, unpack_memory
 
     values = [0.0, -0.0, -1.0, True, 9.7, 1e20, 2**53 - 1, 2**53 + 1, -(2**90), "3.0"]
     memory = dict(chat_ctx={}, userdata={"nested": values})
-    wire = pack_numbers(memory)
+    wire = pack_memory(memory)
     assert wire["userdata"]["nested"][:3] == [0, "-0.0", -1]
     assert wire["userdata"]["nested"][7] == str(2**53 + 1)
     if shutil.which("node"):
@@ -235,9 +235,10 @@ def test_numbers_survive_signed_state_across_javascript(tmp_path):
         )
         assert json.loads(raw) == wire
         wire = json.loads(raw)
-    unpack_numbers(wire)
+    unpack_memory(wire)
+    assert wire["chat_ctx"].pop("mapping_order") == []
     assert json.dumps(wire) == json.dumps(memory)
-    unpack_numbers(memory)  # pre-existing v1 state
+    unpack_memory(memory)  # pre-existing v1 state
     assert wire == memory
 
     worker = tmp_path / "worker.py"
@@ -267,3 +268,67 @@ def test_numbers_survive_signed_state_across_javascript(tmp_path):
     with pytest.raises(TurnError) as err:
         run_turn(worker, second, key=secret)
     assert err.value.status == 409
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_tool_sees_original_mapping_order_after_cold_turn(tmp_path, custom):
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        WORKER.read_text()
+        .replace(
+            "from dataclasses import dataclass",
+            "from dataclasses import dataclass, field",
+        )
+        .replace(
+            "count: int = 0",
+            "orders: list[dict[str, float]] = field(default_factory=list)",
+        )
+        .replace(
+            "context.userdata.count += amount\n        return str(context.userdata.count)",
+            """
+        orders = context.userdata.orders
+        if not orders:
+            orders.append({"z": 1.0, "10": 2.0, "2": 3.0, "a": 4.0})
+        return ",".join(orders[0])""",
+        )
+    )
+    options = {"key": secrets.token_bytes(32)}
+    if custom:
+        codec = tmp_path / "codec.py"
+        codec.write_text(
+            "def dump(data): return vars(data)\n"
+            "def restore(data, saved): vars(data).update(saved)\n"
+        )
+        options["userdata_codec"] = codec
+    req = dict(conversation="order", id="1", input="add 1")
+    first = run_turn(worker, req, **options)
+    assert first["messages"][-1] == "Result z,10,2,a"
+    state = json.loads(json.dumps(first["state"], sort_keys=True))
+    second = dict(req, id="2", state=state)
+    assert run_turn(worker, second, **options)["messages"] == ["Result z,10,2,a"]
+    state["memory"]["chat_ctx"]["mapping_order"].clear()
+    with pytest.raises(TurnError) as err:
+        run_turn(worker, second, **options)
+    assert err.value.status == 409
+
+
+def test_serialized_agent_data_restores_order_after_js():
+    import shutil
+    from livetxt.core.api import encode
+    from livetxt.core.runner import pack_memory, unpack_memory
+
+    data = {"z": {"10": -0.0, "2": 1.0}, "a": 7}
+    packed = pack_memory({"chat_ctx": {"current": {"data": data}}})
+    raw = json.dumps(packed, sort_keys=True).encode()
+    if shutil.which("node"):
+        raw = subprocess.check_output(
+            [
+                "node",
+                "-e",
+                "process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0,'utf8'))))",
+            ],
+            input=raw,
+        )
+    memory = json.loads(encode(json.loads(raw)))  # parent to child
+    unpack_memory(memory)
+    assert json.dumps(memory["chat_ctx"]["current"]["data"]) == json.dumps(data)

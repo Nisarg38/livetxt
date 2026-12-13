@@ -7,12 +7,20 @@ from .compat import open_worker, run_once
 from .state import events, snapshot
 
 
-def pack_numbers(memory):
+def pack_memory(memory):
     """Make signed memory survive JSON.parse/stringify without type or precision loss."""
     paths = []
+    order = []
 
     def visit(value, path):
         if isinstance(value, dict):
+            # The parent canonicalizes every object before sending it to the
+            # child. Preserve application iteration order without copying keys.
+            if path[:1] == ["userdata"] or path[:3] == ["chat_ctx", "current", "data"]:
+                keys = sorted(value)
+                if list(value) != keys:
+                    index = {k: i for i, k in enumerate(keys)}
+                    order.append([path, [index[k] for k in value]])
             return {k: visit(v, [*path, k]) for k, v in value.items()}
         if isinstance(value, list):
             return [visit(v, [*path, i]) for i, v in enumerate(value)]
@@ -29,11 +37,19 @@ def pack_numbers(memory):
     packed = visit(memory, [])
     if paths:
         packed["chat_ctx"]["number_paths"] = paths
+    packed["chat_ctx"]["mapping_order"] = order
     return packed
 
 
-def unpack_numbers(memory):
+def unpack_memory(memory):
     # Only the authenticated parent supplies prior memory to this child.
+    for path, order in memory["chat_ctx"].get("mapping_order", []):
+        mapping = memory
+        for key in path:
+            mapping = mapping[key]
+        items = sorted(mapping.items())
+        mapping.clear()
+        mapping.update(items[i] for i in order)
     for path in memory["chat_ctx"].pop("number_paths", []):
         parent = memory
         for key in path[:-1]:
@@ -46,7 +62,7 @@ async def execute(
     file, request, prior, model_factory, config_key, codec=None, transfers=()
 ):
     if prior is not None:
-        unpack_numbers(prior)
+        unpack_memory(prior)
     session = await open_worker(
         file, request, prior, model_factory, config_key, codec, transfers
     )
@@ -60,7 +76,7 @@ async def execute(
     result = snapshot(session)
     changes = list(events(session, seen))
     return dict(
-        memory=pack_numbers(result),
+        memory=pack_memory(result),
         events=changes,
         messages=[
             e["text"]
