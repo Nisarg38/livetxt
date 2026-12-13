@@ -16,7 +16,15 @@ from livekit import agents
 from livekit.agents import llm
 
 from .policy import voice_model
-from .state import Unsupported, data_of, name, resources, scalar_tag, userdata
+from .state import (
+    Unsupported,
+    data_of,
+    name,
+    resources,
+    scalar_tag,
+    startup_guard,
+    userdata,
+)
 
 
 def run_once(turn):
@@ -127,6 +135,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
     handles = []
     errors = []
     booting = True
+    verify_startup = None
 
     class Unavailable:
         def __getattr__(self, operation):
@@ -205,6 +214,7 @@ async def open_worker(file, request, prior, model_factory, config_key):
                 )
 
         async def start(self, agent, **options):
+            nonlocal verify_startup
             record = options.get("record", False)
             if record is not False and record is not agents.NOT_GIVEN:
                 errors.append("Recording requires a live room")
@@ -237,7 +247,16 @@ async def open_worker(file, request, prior, model_factory, config_key):
                     active, exclude_invalid_function_calls=False
                 )
                 self.history.items[:] = history
+                verify_startup = startup_guard(self)
             return result if options.get("capture_run") else None
+
+        def update_agent(self, agent):
+            if prior and booting:
+                errors.append(
+                    "Entrypoint cannot switch the restored agent during startup"
+                )
+                raise Unsupported(errors[-1])
+            return super().update_agent(agent)
 
         def _speech(self, method, *args, **kwargs):
             if prior and booting:
@@ -384,8 +403,15 @@ async def open_worker(file, request, prior, model_factory, config_key):
     sessions[0].check_boundary()
     for handle in handles:
         await handle
-    booting = False
     session = sessions[0]
+    session.check_boundary()
+    if errors:
+        raise Unsupported(errors[0])
+    if prior:
+        if verify_startup is None:
+            raise Unsupported("Entrypoint did not finish restoring the session")
+        verify_startup()
+    booting = False
     session.text_errors = errors
     session.text_handles = handles
     return session

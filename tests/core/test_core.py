@@ -759,3 +759,80 @@ def test_scalar_drift_is_private_and_checked_before_tools(tmp_path, monkeypatch)
         run_turn(worker, dict(req, id="2", state=state, input="add 2"), key=key)
     assert exc.value.status == 422
     assert not (tmp_path / "executed").exists()
+
+
+def test_post_start_scalar_defaults_and_callbacks(tmp_path):
+    from livetxt.core import run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("count: int = 0", "count: int = 0\n    callbacks: int = 0")
+        .replace(
+            "room=ctx.room)",
+            """room=ctx.room)
+    data = session.userdata
+    data.count = 10
+    data.callbacks = 0
+    @session.on("function_tools_executed")
+    def count_tools(event):
+        data.callbacks += 1""",
+        )
+    )
+    state = None
+    key = secrets.token_bytes(32)
+    for i in range(1, 4):
+        request = {
+            "id": str(i),
+            "conversation": "test",
+            "input": "count",
+            "state": state,
+        }
+        result = run_turn(worker, request, key=key)
+        state = result["state"]
+        assert result["messages"] == [f"{10 + i}. count"]
+        assert state["memory"]["userdata"] == {"count": 10 + i, "callbacks": i}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "session.userdata = Counter()",
+        "session.history.items.clear()",
+        'await session.current_agent.update_instructions("changed")',
+        "session.update_agent(Assistant())",
+    ],
+)
+def test_post_start_conflict_refused_before_input(tmp_path, change):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "ctx.userdata.count += 1",
+            """from pathlib import Path
+        Path("tool-ran").touch()
+        ctx.userdata.count += 1""",
+        )
+        .replace(
+            "room=ctx.room)",
+            f"""room=ctx.room)
+    if ctx.job.id == "two":
+        try:
+            {change}
+        except Exception:
+            pass""",
+        )
+    )
+    key = secrets.token_bytes(32)
+    request = {"id": "one", "conversation": "test", "input": "count"}
+    first = run_turn(worker, request, key=key)
+    marker = tmp_path / "tool-ran"
+    marker.unlink()
+    with pytest.raises(TurnError, match="Entrypoint") as error:
+        run_turn(worker, dict(request, id="two", state=first["state"]), key=key)
+    assert error.value.status == 422
+    assert not marker.exists()

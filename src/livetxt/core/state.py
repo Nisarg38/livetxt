@@ -256,6 +256,52 @@ def snapshot(session):
     )
 
 
+def startup_guard(session):
+    """Keep signed state authoritative through the remainder of the entrypoint."""
+    agent = session.current_agent
+    data = data_of(session)
+    fields = dataclasses.fields(data) if dataclasses.is_dataclass(data) else ()
+    original = (
+        {f.name: getattr(data, f.name) for f in fields}
+        if fields
+        else data.copy()
+        if type(data) is dict
+        else {}
+    )
+
+    def encoded():
+        # Compare JSON types exactly (notably true versus 1) and freeze nested values.
+        return json.dumps(snapshot(session), sort_keys=True, allow_nan=False)
+
+    expected = encoded()
+
+    def verify():
+        if session.current_agent is not agent or data_of(session) is not data:
+            raise Unsupported(
+                "Entrypoint replaced the restored agent or userdata after start"
+            )
+        # Restore scalar defaults in place. Replacing a container can detach
+        # references held by tools or event handlers, even on equal JSON.
+        for key, value in original.items():
+            current = getattr(data, key) if fields else data.get(key, DUMP)
+            if current is value:
+                continue
+            if not all(
+                type(v) in (str, int, bool, float, type(None)) for v in (current, value)
+            ):
+                raise Unsupported(
+                    "Entrypoint replaced a restored userdata field after start"
+                )
+            if fields:
+                object.__setattr__(data, key, value)
+            else:
+                data[key] = value
+        if encoded() != expected:
+            raise Unsupported("Entrypoint changed restored state after start")
+
+    return verify
+
+
 def events(session, seen):
     for item in session.history.items:
         if item.id in seen:
