@@ -361,9 +361,9 @@ class Assistant(Agent):""".replace("SUSPEND", str(suspend)),
         .replace("ctx.userdata.count += 1", "ctx.userdata.count += await Check()")
         .replace(
             'if last.type == "function_call_output":',
-            '''if last.type == "function_call_output":
+            """if last.type == "function_call_output":
             from pathlib import Path
-            Path("followup").touch()''',
+            Path("followup").touch()""",
         )
     )
     request = dict(id="1", conversation="task", input="count")
@@ -404,7 +404,9 @@ class Assistant(Agent):
     )
     with pytest.raises(TurnError, match="suspended AgentTask") as err:
         run_turn(
-            path, dict(id="1", conversation="task", input="hi"), key=secrets.token_bytes()
+            path,
+            dict(id="1", conversation="task", input="hi"),
+            key=secrets.token_bytes(),
         )
     assert err.value.status == 422
     assert not (tmp_path / "started").exists()
@@ -435,12 +437,14 @@ def test_restore_keeps_entrypoint_references(tmp_path):
     first = dict(id="one", conversation="test", input="count")
     result = run_turn(worker, first, key=key)
     assert result["state"]["memory"]["userdata"] == {
-        "turns": ["tool", "callback"], "callbacks": 1,
+        "turns": ["tool", "callback"],
+        "callbacks": 1,
     }
     second = dict(first, id="two", state=result["state"])
     result = run_turn(worker, second, key=key)
     assert result["state"]["memory"]["userdata"] == {
-        "turns": ["tool", "callback"] * 2, "callbacks": 2,
+        "turns": ["tool", "callback"] * 2,
+        "callbacks": 2,
     }
 
 
@@ -467,7 +471,9 @@ def test_restore_cleared_userdata(tmp_path):
 
     worker = tmp_path / "worker.py"
     worker.write_text(
-        (ROOT / "examples/local/worker.py").read_text().replace(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
             "ctx.userdata.count += 1\n        return ctx.userdata.count",
             """try:
             data = self.session.userdata
@@ -498,3 +504,55 @@ def test_conflicting_entrypoint_aliases_are_refused():
     prior = {"userdata": {"first": ["a"], "second": ["b"]}}
     with pytest.raises(Unsupported, match="does not match"):
         asyncio.run(restore(None, data, prior))
+
+
+@pytest.mark.parametrize("owner", ["Agent", "AgentSession"])
+def test_factory_string_model_and_voice_refusal(tmp_path, monkeypatch, owner):
+    from livetxt.core import TurnError, run_turn
+
+    for key in ("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    worker = tmp_path / "worker.py"
+    factory = tmp_path / "factory.py"
+    factory.write_text(
+        f"""import runpy
+def create_model(model):
+    assert model == "openai/gpt-4.1-mini"
+    llm = runpy.run_path({str(ROOT / "demo.py")!r})["script"]()
+    llm.frames = ["factory answer"]
+    return llm
+"""
+    )
+    source = """from livekit.agents import Agent, AgentServer, AgentSession, cli
+import os
+server = AgentServer()
+@server.rtc_session()
+async def job(ctx):
+    model = os.environ["TEST_MODEL"]
+    session = AgentSession(SESSION_MODEL)
+    await session.start(agent=Agent(instructions="Answer" AGENT_MODEL), room=ctx.room)
+if __name__ == "__main__":
+    cli.run_app(server)
+"""
+    source = source.replace(
+        "SESSION_MODEL", "llm=model" if owner == "AgentSession" else ""
+    )
+    source = source.replace("AGENT_MODEL", ", llm=model" if owner == "Agent" else "")
+    worker.write_text(source)
+    request = dict(conversation="demo", id="one", input="hi")
+    key = secrets.token_bytes(32)
+    monkeypatch.setenv("TEST_MODEL", "openai/gpt-4.1-mini")
+    result = run_turn(worker, request, key=key, model_factory=factory)
+    assert result["messages"] == ["factory answer"]
+    monkeypatch.setenv("TEST_MODEL", "openai/gpt-realtime")
+    with pytest.raises(TurnError, match="Realtime") as err:
+        run_turn(worker, request, key=key, model_factory=factory)
+    assert err.value.status == 422
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-realtime", "openai/gpt-live-1"])
+def test_cli_refuses_voice_model_strings(tmp_path, model):
+    worker = tmp_path / "worker.py"
+    worker.write_text(f"AgentSession(llm={model!r})")
+    with pytest.raises(ValueError, match="text LLM"):
+        preflight(worker)

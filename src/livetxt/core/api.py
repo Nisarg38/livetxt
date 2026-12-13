@@ -164,7 +164,7 @@ def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
 
     path = Path(worker).resolve()
     try:
-        preflight(path)
+        preflight(path, check_models=False)
         encode(request)
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(422, str(exc)) from exc

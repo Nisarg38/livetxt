@@ -4,7 +4,7 @@ The supported unit is a completed text turn. The runtime snapshots the current a
 
 | Worker behavior | Outcome |
 | --- | --- |
-| Realtime or duplex model | Direct constructors fail preflight. Choose a text LLM. No automatic provider substitution. |
+| Realtime or duplex model | Direct constructors and recognized literal voice IDs in `llm=` fail CLI preflight. The SDK adapter checks dynamic model strings, including with a host model factory. Choose a text LLM. No automatic provider substitution. |
 | Microphone, media tracks, background audio, audio passed to speech, or images/audio in chat state | Detected live operations fail. Speech declarations alone are ignored with a text-mode warning. A live audio stream cannot be supplied to the API. |
 | SIP dial, transfer, Twilio connector transfer, room control | Recognized calls are rejected. No phone numbers or call SIDs are invented. Application-specific phone operations made over HTTP are ordinary tool side effects. |
 | Recording and egress | Explicit recording requests and recognized egress calls fail. Session startup disables recording. |

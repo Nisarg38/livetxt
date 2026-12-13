@@ -15,6 +15,7 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
+from .policy import voice_model
 from .state import Unsupported, data_of, name, resources, userdata
 
 
@@ -131,12 +132,17 @@ async def open_worker(file, request, prior=None, model_factory=None):
                 "expressive",
             ):
                 kwargs.pop(key, None)
-            self.unconfigured = isinstance(kwargs.get("llm"), str) and not os.getenv(
-                "LIVEKIT_API_KEY"
+            model = kwargs.get("llm")
+            if isinstance(model, str):
+                require_text(model)
+            self.unconfigured = (
+                isinstance(model, str)
+                and not model_factory
+                and not os.getenv("LIVEKIT_API_KEY")
             )
             if self.unconfigured:
                 kwargs["llm"] = RequireModel()
-            super().__init__(**kwargs)
+            super().__init__(turn_handling={"turn_detection": None}, **kwargs)
             self.on("error", lambda e: errors.append(type(e.error).__name__))
 
         async def _update_activity(self, agent, **kw):
@@ -154,9 +160,13 @@ async def open_worker(file, request, prior=None, model_factory=None):
         def check_boundary(self):
             # A nested task can switch agents while its parent speech is pending.
             if any(s.active and not s.until.done() for s in self._run_suspensions):
-                raise Unsupported("A suspended AgentTask needs a live session across messages")
+                raise Unsupported(
+                    "A suspended AgentTask needs a live session across messages"
+                )
             if isinstance(self.current_agent, agents.AgentTask):
-                raise Unsupported("A standalone AgentTask cannot resume as a text agent")
+                raise Unsupported(
+                    "A standalone AgentTask cannot resume as a text agent"
+                )
 
         async def start(self, agent, **options):
             record = options.get("record", False)
@@ -202,14 +212,40 @@ async def open_worker(file, request, prior=None, model_factory=None):
         def generate_reply(self, **kwargs):
             return self._speech(super().generate_reply, **kwargs)
 
+    def require_text(model):
+        if voice_model(model):
+            reason = (
+                "Realtime, duplex or translation model detected. Select a text LLM."
+            )
+            errors.append(reason)
+            raise Unsupported(reason)
+
+    resolve = agents.inference.llm_from_model_string
     if model_factory:
         factory = runpy.run_path(model_factory)["create_model"]
-        agents.inference.LLM = factory
+
+        class BoundLLM(agents.inference.LLM):
+            def __new__(cls, *args, **kwargs):
+                model = args[0] if args else kwargs.get("model")
+                if isinstance(model, str):
+                    require_text(model)
+                return factory(*args, **kwargs)
+
+        agents.inference.LLM = BoundLLM
+
+    def resolve_text(model):
+        require_text(model)
+        if model_factory:
+            return agents.inference.LLM.from_model_string(model)
+        return resolve(model)
+
+    agents.inference.llm_from_model_string = resolve_text
     agents.AgentSession = agents.voice.AgentSession = (
         agents.voice.agent_session.AgentSession
     ) = TextSession
     agents.cli.run_app = lambda server, **kw: captured.append(server)
-    agents.inference.STT = agents.inference.TTS = agents.BackgroundAudioPlayer = Media
+    agents.inference.STT = agents.inference.TTS = agents.inference.TurnDetector = Media
+    agents.BackgroundAudioPlayer = Media
     ctx = None
 
     def current_job(*, required=True):

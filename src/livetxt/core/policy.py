@@ -1,7 +1,17 @@
 import ast
 
 
-def preflight(worker):
+def voice_model(model):
+    from livekit.agents import inference
+
+    return (
+        inference.is_realtime_model(model)
+        or inference.is_duplex_model(model)
+        or getattr(inference, "is_translation_model", lambda _: False)(model)
+    )
+
+
+def preflight(worker, *, check_models=True):
     for node in ast.walk(ast.parse(worker.read_bytes())):
         if not isinstance(node, ast.Call):
             continue
@@ -27,6 +37,16 @@ def preflight(worker):
             for kw in node.keywords
         ):
             raise ValueError("Recording requires a live room")
+        if check_models and any(
+            kw.arg == "llm"
+            and isinstance(kw.value, ast.Constant)
+            and isinstance(kw.value.value, str)
+            and voice_model(kw.value.value)
+            for kw in node.keywords
+        ):
+            raise ValueError(
+                "Realtime, duplex or translation model detected. Select a text LLM."
+            )
         if operation in {
             "DuplexModel",
             "RealtimeModel",

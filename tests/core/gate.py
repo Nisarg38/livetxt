@@ -111,7 +111,8 @@ def script():
             dict(
                 history=history(chat_ctx.to_dict()),
                 tools=sorted(tool.info.name for tool in tools or []),
-                choice="(unset)" if kwargs.get("tool_choice") is NOT_GIVEN
+                choice="(unset)"
+                if kwargs.get("tool_choice") is NOT_GIVEN
                 else kwargs.get("tool_choice"),
             )
         )
@@ -138,19 +139,15 @@ def offline_model(file):
             raise PermissionError("nonlocal name")
 
     sys.addaudithook(guard)
-    os.environ.update(
-        LIVEKIT_API_KEY="local",
-        LIVEKIT_API_SECRET="local",
-        OPENAI_API_KEY="local",
-        PYTHON_DOTENV_DISABLED="1",
-    )
+    for key in ("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "OPENAI_API_KEY"):
+        os.environ.pop(key, None)
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     model = script()
-    from livekit import agents
-    from livekit.plugins import openai
+    if str(file).endswith("/llamaindex-rag/retrieval.py"):
+        from livekit.plugins import openai
 
-    agents.inference.LLM = lambda *a, **kw: model
-    openai.LLM = lambda *a, **kw: model
-    agents.inference.llm_from_model_string = lambda *a, **kw: model
+        os.environ["OPENAI_API_KEY"] = "local"  # eager, unused TTS constructor
+        openai.LLM = lambda *a, **kw: model
     if "llamaindex-rag" in str(file):
         os.environ["IS_TESTING"] = "1"
         from llama_index.core import Settings
@@ -168,6 +165,7 @@ def fixture(folder):
     folder = Path(folder)
     key, frames = json.loads((folder / "script.json").read_text())
     model = offline_model(key)
+
     class Frames(list):
         def pop(self, index=-1):
             frame = super().pop(index)
@@ -215,7 +213,7 @@ async def reference(file, seq, model):
             ):
                 kw.pop(k, None)
             kw["llm"] = model
-            super().__init__(**kw)
+            super().__init__(turn_handling={"turn_detection": None}, **kw)
             sessions.append(self)
 
         async def start(self, agent, **kw):
@@ -224,10 +222,18 @@ async def reference(file, seq, model):
     agents.AgentSession = Roomless
     agents.cli.run_app = lambda s: registered.append(s)
     agents.inference.LLM = lambda *a, **kw: model
+    agents.inference.llm_from_model_string = lambda *a, **kw: model
 
     async def noop(*a, **kw):
         pass
 
+    agents.inference.STT = agents.inference.TTS = lambda *a, **kw: None
+
+    class Detector:
+        def __init__(self, **kwargs):
+            pass
+
+    agents.inference.TurnDetector = Detector
     agents.BackgroundAudioPlayer = lambda **kw: NS(start=noop)
     plugins.deepgram = NS(STT=lambda **kw: None)
     plugins.silero = NS(VAD=NS(load=lambda: None))
@@ -290,7 +296,9 @@ async def reference(file, seq, model):
         instructions = session.current_agent.instructions
         row = dict(
             agent=type(session.current_agent).__qualname__,
-            instructions=instructions if isinstance(instructions, str) else vars(instructions),
+            instructions=instructions
+            if isinstance(instructions, str)
+            else vars(instructions),
             userdata=project(data),
             model_inputs=model.inputs,
             history=history(session.current_agent.chat_ctx.to_dict()),
@@ -416,7 +424,7 @@ def exercise(file, key):
             except TurnError as exc:
                 if task and "suspended AgentTask" in str(exc):
                     assert exc.status == 422 and task in ("IntroTask", "GetNameTask")
-                raise ValueError(f"Public API {exc.status}: {exc}") from exc
+                raise
             validator.validate(body)
             inputs = json.loads((folder / "inputs.json").read_text())
             assert (folder / "remaining").read_text() == "0"
@@ -441,9 +449,7 @@ def exercise(file, key):
                 response = cold(request)
                 actual.append(extract(response))
                 prior = response["state"]
-            assert actual == continuous(file, script), (
-                "divergence in concurrent user"
-            )
+            assert actual == continuous(file, script), "divergence in concurrent user"
 
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(concurrent, ["Alice", "Bob"]))
@@ -501,7 +507,22 @@ def exercise(file, key):
     return rows
 
 
+REFUSALS = {
+    "data_capture_sim/agent.py": "suspended AgentTask",
+    "drive_thru/agent.py": "Background audio",
+    "frontdesk/agent.py": "FakeCalendar",
+    "healthcare/agent.py": "WarmTransferTask",
+    "survey/agent.py": "suspended AgentTask",
+    "voice_agents/gpt_live_decisions.py": "Realtime model",
+    "voice_agents/otel_trace.py": "Realtime model",
+    "warm-transfer/twilio_connector_warm_transfer.py": "TwilioConnectorWarmTransferTask",
+    "warm-transfer/warm_transfer.py": "WarmTransferTask",
+}
+
+
 def gate(archive, select):
+    from livetxt.core import TurnError
+
     assert (
         hashlib.sha256(archive.read_bytes()).hexdigest()
         == "558a416d9eedbf2dc108882fac79c8314c89aececc517f6ea721b7b418b9159b"
@@ -520,6 +541,8 @@ def gate(archive, select):
             f: hashlib.sha256(f.read_bytes()).digest() for f in base.rglob("*.py")
         }
         passed = []
+        refused = []
+        failures = []
         required = [
             k
             for k in FILES + (["state_tracking.py"] if extra else [])
@@ -561,11 +584,34 @@ def gate(archive, select):
                             data += os.read(server.stderr.fileno(), 4096)
                 rows = exercise(file, key)
                 passed.append(key)
-                print(key, "pass", len(rows), flush=True)
-            except Exception as exc:
+                calls = sum(len(row["model_inputs"]) for row in rows)
+                kind = (
+                    "offline RAG dependencies"
+                    if "llamaindex-rag" in key
+                    else "model factory"
+                )
                 print(
                     key,
-                    "divergence" if "divergence" in str(exc) else "blocked",
+                    "pass",
+                    len(rows),
+                    "turns,",
+                    calls,
+                    "scripted calls,",
+                    kind,
+                    flush=True,
+                )
+            except TurnError as exc:
+                if exc.status == 422 and key in REFUSALS and REFUSALS[key] in str(exc):
+                    refused.append(key)
+                    print(key, "refused", exc.status, str(exc), flush=True)
+                else:
+                    failures.append(key)
+                    print(key, "unexpected", exc.status, str(exc), flush=True)
+            except Exception as exc:
+                failures.append(key)
+                print(
+                    key,
+                    "divergence" if "divergence" in str(exc) else "failure",
                     type(exc).__name__,
                     str(exc).replace("\n", " ")[-350:],
                     flush=True,
@@ -585,7 +631,10 @@ def gate(archive, select):
             "of",
             len(set(required) & set(FILES)),
         )
-        if passed != required:
+        print("Expected refusals", len(refused), "unexpected failures", len(failures))
+        if failures:
+            raise SystemExit(2)
+        if refused:
             raise SystemExit(1)
 
 
@@ -595,7 +644,6 @@ if __name__ == "__main__":
     if sys.argv[1] != "reference":
         gate(Path(sys.argv[1]), sys.argv[2:])
     else:
-
         file = Path(sys.argv[2])
         sys.path.insert(0, str(file.parent))
         payload = json.load(sys.stdin)
