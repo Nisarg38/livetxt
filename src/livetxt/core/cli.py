@@ -5,10 +5,57 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
 
 from .http import serve
 from .policy import preflight
+
+
+def dependencies(folder, needs_openai):
+    requirements = folder / "requirements.txt"
+    if requirements.is_file():
+        return requirements.read_text()
+    project = folder / "pyproject.toml"
+    lines = []
+    if project.is_file():
+        try:
+            with project.open("rb") as file:
+                config = tomllib.load(file)
+            metadata = config.get("project", {})
+            overrides = config.get("tool", {}).get("uv", {}).get("sources", {})
+            sources = {canonicalize_name(name) for name in overrides}
+            if "dependencies" in metadata.get("dynamic", []):
+                raise ValueError(
+                    "Dynamic dependencies require an adjacent requirements.txt"
+                )
+            declared = metadata.get("dependencies", [])
+            if not isinstance(declared, list):
+                raise ValueError("Expected a list of project dependencies")
+            for raw in declared:
+                if (
+                    not isinstance(raw, str)
+                    or len(raw.splitlines()) != 1
+                    or "${" in raw
+                ):
+                    raise ValueError("Invalid project dependency")
+                dep = Requirement(raw)
+                name = canonicalize_name(dep.name)
+                if dep.url or name in sources:
+                    raise ValueError(
+                        "Direct references and source overrides require an explicit requirements.txt"
+                    )
+                if name == "livekit-plugins-openai":
+                    needs_openai = False
+                lines.append(str(dep) + "\n")
+        except (InvalidRequirement, tomllib.TOMLDecodeError, AttributeError, TypeError):
+            raise ValueError("Invalid pyproject.toml or project dependencies") from None
+    if needs_openai:
+        lines.append("livekit-plugins-openai==1.8.11\n")
+    return "".join(lines)
 
 
 def package(worker, root, userdata_codec=None):
@@ -90,11 +137,9 @@ def package(worker, root, userdata_codec=None):
         shutil.copyfile(file, root / file.relative_to(package.parent.parent))
     if userdata_codec is not None:
         shutil.copyfile(userdata_codec, root / "app" / ".livetxt-userdata.py")
-    deps = worker.parent / "requirements.txt"
-    extra = "livekit-plugins-openai==1.8.11\n" if needs_openai else ""
     (root / "requirements.txt").write_text(
         "livekit-agents==1.8.11\npython-dotenv\nuvicorn>=0.30\n"
-        + (deps.read_text() if deps.exists() else extra)
+        + dependencies(worker.parent, needs_openai)
     )
     (root / "Dockerfile").write_text(
         """FROM python:3.12-slim-trixie
@@ -176,11 +221,18 @@ def main():
         parser.error(str(exc))
     if args.command == "dev":
         return serve(worker, args.port, True, args.userdata_codec)
+
+    def generate(root):
+        try:
+            package(worker, root, args.userdata_codec)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     if args.command == "package":
         if args.out.exists():
             parser.error("Select a new --out directory")
         args.out.mkdir(parents=True)
-        package(worker, args.out, args.userdata_codec)
+        generate(args.out)
         print(f"Container context in {args.out}")
         return
     wrangler = shutil.which("wrangler") or next(
@@ -194,7 +246,7 @@ def main():
     if not wrangler:
         parser.error("Install Wrangler 4.173.1 locally to check the Cloudflare bundle")
     with tempfile.TemporaryDirectory() as tmp:
-        package(worker, Path(tmp), args.userdata_codec)
+        generate(Path(tmp))
         print(
             "SDK container plan + Wrangler edge dry run. No image build or upload.",
             flush=True,

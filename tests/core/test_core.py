@@ -1387,3 +1387,60 @@ def test_sdk_unspecified_audio_is_text(tmp_path):
         file, dict(conversation="a", id="1", input="hi"), key=secrets.token_bytes(32)
     )
     assert result["messages"] == ["Welcome", "a said hi"]
+
+
+def test_packaged_project_dependencies(tmp_path):
+    worker = tmp_path / "agent.py"
+    worker.write_text("from livekit.plugins import openai\nimport apsw\n")
+    metadata = tmp_path / "pyproject.toml"
+    metadata.write_text("""[project]
+name = "demo"
+dependencies = [
+    "livekit-agents>=1.6",
+    "apsw>=3.46",
+    "livekit_plugins_openai>=1.8",
+    "httpx[http2]; python_version >= '3.12'",
+]
+[project.optional-dependencies]
+test = ["pytest"]
+[tool.demo]
+secret = "unrelated"
+""")
+    out = tmp_path / "out"
+    out.mkdir()
+    package(worker, out)
+    assert not (out / "app/pyproject.toml").exists()
+    lines = (out / "requirements.txt").read_text().splitlines()
+    assert lines == [
+        "livekit-agents==1.8.11",
+        "python-dotenv",
+        "uvicorn>=0.30",
+        "livekit-agents>=1.6",
+        "apsw>=3.46",
+        "livekit_plugins_openai>=1.8",
+        'httpx[http2]; python_version >= "3.12"',
+    ]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        'dynamic = ["dependencies"]',
+        'dependencies = "bad"',
+        'dependencies = ["private @ https://private.invalid/token"]',
+        'dependencies = ["bad\\n--index-url private"]',
+        'dependencies = ["bad", 2]',
+        'dependencies = ["--index-url private"]',
+        'dependencies = ["demo-agent"]\n[tool.uv.sources]\ndemo_agent = {path="private"}',
+        'dependencies = ["private"',
+    ],
+)
+def test_invalid_project_requires_explicit_dependencies(tmp_path, config):
+    from livetxt.core.cli import dependencies
+
+    (tmp_path / "pyproject.toml").write_text("[project]\n" + config)
+    with pytest.raises(ValueError) as exc:
+        dependencies(tmp_path, False)
+    assert "private" not in str(exc.value)
+    (tmp_path / "requirements.txt").write_text("explicit==1\n")
+    assert dependencies(tmp_path, True) == "explicit==1\n"

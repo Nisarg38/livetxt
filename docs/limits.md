@@ -126,3 +126,11 @@ The state is readable by its holder. Keep it in the authenticated backend. Never
 The CLI and ASGI server reject recognized warm transfer calls upfront. A library test host can set `run_turn(..., defer_transfers=True)` to exercise text paths on a worker with a direct `WarmTransferTask` call inside a top-level asynchronous `@function_tool`. This narrow check requires unaliased imports from `livekit.agents.beta.workflows` and `livekit.agents.llm` and a plain decorator without arguments. Other recognized SIP operations remain blocked.
 
 The SDK still sees and can select the tool. A completed call to a flagged tool or an attempted construction of the SDK transfer task fails the turn with 422 and no next state. **Tool code can already have run**, including external writes before the constructor. Use this option only for isolated tests with safe dependencies. It provides no pre-tool veto or rollback.
+
+## Container dependencies
+
+`livetxt package` and the `livetxt deploy` dry run generate a Python 3.12 build context. They always pin LiveKit Agents 1.8.11. A self-contained `requirements.txt` beside the worker takes precedence over automatic dependency detection. Its contents go into the generated context, so keep credentials and references to unavailable local files out of it.
+
+Without that file, the CLI reads the adjacent `pyproject.toml` and adds its standard `[project].dependencies` to the container requirements. It preserves extras and environment markers on individual requirements. It omits optional dependency groups, build-system packages, private settings and the project file itself. Dynamic dependency lists, direct URL requirements and declared dependencies with uv source overrides require an explicit `requirements.txt`. Supply one for workspace dependencies, custom indexes or lockfile-based installs too. No project build hook runs during packaging.
+
+The local `dev` command uses your environment. Install the worker's dependencies there first. The dry run checks the deployment plan. Build the Docker image to verify package resolution, Python compatibility and imports.

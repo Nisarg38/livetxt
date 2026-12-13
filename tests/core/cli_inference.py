@@ -49,10 +49,16 @@ class Gateway(BaseHTTPRequestHandler):
             ]
         else:
             delta["content"] = answer
+        self.stream(request, i, delta)
+
+    def stream(self, request, i, delta):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for change, finish in [(delta, None), ({}, "stop" if answer else "tool_calls")]:
+        for change, finish in [
+            (delta, None),
+            ({}, "tool_calls" if "tool_calls" in delta else "stop"),
+        ]:
             chunk = dict(
                 id=f"reply_{i}",
                 object="chat.completion.chunk",

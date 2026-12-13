@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "livetxt"
 version = "2.0.0a1"
 requires-python = ">=3.11"
-dependencies = ["livekit-agents>=1.8.11,<=1.9.2", "python-dotenv>=1", "pydantic>=2", "uvicorn>=0.30"]
+dependencies = ["livekit-agents>=1.8.11,<=1.9.2", "python-dotenv>=1", "packaging>=24", "pydantic>=2", "uvicorn>=0.30"]
 description = "Run LiveKit Python agents as stateless text endpoints"
 readme = "README.md"
 authors = [{name = "Nisarg Patel"}]
