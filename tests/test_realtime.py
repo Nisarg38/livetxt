@@ -155,3 +155,82 @@ def test_plan_surfaces_independent_blockers(tmp_path, monkeypatch, capsys):
         and "unrecorded operation open (+1 more locations)" in output
     )
     assert not (tmp_path / ".livetxt").exists()
+
+
+def test_guarded_existing_route(tmp_path, monkeypatch, capsys):
+    import httpx
+    from pathlib import Path
+    from livetxt.testing import serve
+
+    source = """
+from livekit.agents import Agent, AgentSession, AgentServer, cli, inference, function_tool
+
+def optional_model():
+    return inference.RealtimeModel(model=would_have_side_effects())
+
+server=AgentServer()
+@server.rtc_session()
+async def entry(ctx):
+    @function_tool
+    async def switch() -> str:
+        try:
+            optional_model()
+        except Exception:
+            return "caught"
+    await AgentSession(llm="openai/gpt-4o-mini").start(agent=Agent(instructions="Hi",tools=[switch]))
+
+if __name__=="__main__":
+    cli.run_app(server)
+"""
+    worker = tmp_path / "worker.py"
+    worker.write_text(source)
+    assert Project(worker, "python", "sdk").errors
+    monkeypatch.setattr(
+        sys, "argv", ["livetxt", "deploy", str(worker), "--guard-realtime", "--plan"]
+    )
+    main()
+    report = capsys.readouterr()
+    assert (
+        "cloudflare / sdk" in report.out
+        and "Realtime model helper guarded" in report.err
+    )
+    with serve(
+        [
+            Path(sys.executable).parent / "livetxt",
+            "dev",
+            worker,
+            "--simulate",
+            "--guard-realtime",
+        ],
+        tmp_path,
+    ) as host:
+
+        def send(idx, frames, state=None):
+            return httpx.post(
+                host + "/v1/run",
+                json={
+                    "conversation": "test",
+                    "id": idx,
+                    "input": "hi",
+                    "state": state,
+                    "model_frames": frames,
+                },
+                trust_env=False,
+                timeout=60,
+            )
+
+        first = send("1", ["ok"])
+        assert first.status_code == 200 and first.json()["messages"] == ["ok"]
+        second = send(
+            "2", [{"name": "switch", "args": {}}, "oops"], first.json()["state"]
+        )
+        assert (
+            second.status_code == 409
+            and "Realtime model" in second.text
+            and "state" not in second.json()
+        )
+    assert worker.read_text() == source
+    worker.write_text(
+        "from livekit.agents import AgentSession,inference\ns=AgentSession(llm=inference.RealtimeModel())"
+    )
+    assert Project(worker, "python", "sdk", guard_realtime=True).errors

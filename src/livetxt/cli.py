@@ -83,6 +83,7 @@ def build(
     fixture=None,
     offline_sdk=False,
     text_model=None,
+    guard_realtime=False,
     assets=(),
     append_event=None,
     shared_append=None,
@@ -100,6 +101,7 @@ def build(
         engine,
         append_event=append_event,
         text_model=text_model,
+        guard_realtime=guard_realtime,
         sdk_assets=bool(assets),
         session_sqlite=session_sqlite,
     )
@@ -139,7 +141,7 @@ def build(
         project.errors = [r for r in project.errors if r not in accepted]
         project.replay_risks = [r for r in project.replay_risks if r not in accepted]
     for warning in project.realtime:
-        if warning in project.warnings:
+        if warning in project.warnings and warning not in project.runtime_guards:
             print("Warning:", warning, file=sys.stderr)
     fixture_source = ""
     if fixture is not None:
@@ -425,8 +427,9 @@ def select_cloudflare(args):
         bind_append(portable, args.shared_append)
     if problems := append_blockers(portable, args.shared_append):
         raise ValueError("\n".join(problems))
+    guarded = getattr(args, "guard_realtime", False)
     incompatible = portable.media_requirements or (
-        portable.errors and portable.errors[0] in portable.realtime
+        not guarded and portable.errors and portable.errors[0] in portable.realtime
     )
     if incompatible and not args.plan:
         raise ValueError(portable.errors[0])
@@ -450,6 +453,7 @@ def select_cloudflare(args):
     mapping = getattr(args, "mcp_http", None)
     if (
         mapping is None
+        and not guarded
         and not portable.errors
         and not portable.legacy_sse
         and not args.requirements
@@ -468,6 +472,7 @@ def select_cloudflare(args):
         text_model=args.text_model,
         sdk_assets=bool(args.asset),
         session_sqlite=getattr(args, "session_sqlite", None),
+        guard_realtime=guarded,
     )
     if args.plan:
         for warning in sdk.runtime_guards:
@@ -492,6 +497,8 @@ def select_cloudflare(args):
         if not args.requirements.is_file():
             raise ValueError("Missing --requirements file")
         reason = "explicit requirements"
+    elif guarded:
+        reason = "SDK guard for dormant realtime helpers"
     elif args.append_event:
         reason = "file append event policy"
     elif getattr(args, "session_sqlite", None):
@@ -559,6 +566,11 @@ def main():
     )
     parser.add_argument("worker", type=Path)
     parser.add_argument("--name")
+    parser.add_argument(
+        "--guard-realtime",
+        action="store_true",
+        help="SDK only. Use an existing text path and refuse realtime helper activation at runtime.",
+    )
     parser.add_argument(
         "--text-model",
         help="Replace simple inline LiveKit realtime LLMs in the generated bundle with a provider/model ID",
@@ -679,6 +691,12 @@ def main():
         parser.error("--shared-append requires check, build, dev or deploy")
     if args.text_model and (args.action == "play" or args.fixture):
         parser.error("--text-model is unavailable with play or fixtures")
+    if args.guard_realtime and (
+        args.action in ("test", "play") or args.fixture or args.text_model
+    ):
+        parser.error(
+            "--guard-realtime requires check, build, dev or deploy without a fixture or --text-model"
+        )
     automatic = args.action == "deploy" and args.target is None and args.engine is None
     if args.plan and not automatic:
         parser.error("--plan requires deploy without --target or --engine")
@@ -693,6 +711,9 @@ def main():
             parser.error(
                 "--mcp-http requires check, build, dev or deploy without fixtures or offline execution"
             )
+        args.target = args.target or "python"
+        args.engine = args.engine or "sdk"
+    if args.guard_realtime:
         args.target = args.target or "python"
         args.engine = args.engine or "sdk"
     args.target = args.target or "workers"
@@ -803,6 +824,7 @@ def main():
                 args.engine,
                 append_event=args.append_event,
                 session_sqlite=args.session_sqlite,
+                guard_realtime=args.guard_realtime,
                 sdk_assets=bool(args.asset),
                 text_model=args.text_model,
             )
@@ -843,6 +865,7 @@ def main():
             args.engine,
             fixture=args.fixture,
             session_sqlite=args.session_sqlite,
+            guard_realtime=args.guard_realtime,
             stdio_action=args.stdio_action,
             stdio_reads=args.stdio_read,
             stdio_service=args.stdio_service,

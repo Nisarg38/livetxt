@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `--guard-realtime` for SDK workers that already select between text and realtime model helpers. Keep the default preflight refusal. Forward the selected MCP service mapping to local Cloudflare container development.
+
 - Support SDK Requests lookups and signed JSON actions, including calls through `asyncio.to_thread`. Preserve optional local imports and refuse aliased SIP calls on activation.
 - Abort mapped MCP turns when the application fails to receive or validate a tool result. Limit compact MCP receipts to 96,000 bytes before commit.
 

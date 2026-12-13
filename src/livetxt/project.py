@@ -67,9 +67,15 @@ class Project:
         *,
         append_event=None,
         text_model=None,
+        guard_realtime=False,
         sdk_assets=False,
         session_sqlite=None,
     ):
+        if guard_realtime and (engine != "sdk" or text_model):
+            raise ValueError(
+                "--guard-realtime requires SDK execution without --text-model"
+            )
+        self.guard_realtime = guard_realtime
         if text_model is not None and (
             not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+", text_model)
             or re.search(REALTIME_ID, text_model, re.I)
@@ -659,6 +665,8 @@ class Project:
                 tree = ast.parse(self.sources[name], filename=str(file))
         adapted = bind_close_waits(tree, self.sources[name])
         if self.engine == "sdk":
+            if self.guard_realtime and self.sources[name] != adapted:
+                tree = ast.parse(adapted, filename=str(file))
             self.sources[name] = adapted
         elif adapted != self.sources[name]:
             self.errors.append(
@@ -679,6 +687,8 @@ class Project:
             for parent in ast.walk(tree)
             for child in ast.iter_child_nodes(parent)
         }
+
+        realtime_guards = []
 
         def include_import(module, statement, where):
             # A project may supply its own fallback for generated modules
@@ -1097,6 +1107,30 @@ class Project:
                         msg += (
                             " Cannot safely replace this expression with --text-model."
                         )
+                    # An explicitly guarded deployment still uses the app's
+                    # own text branch. Never infer a replacement for a helper.
+                    scope = node
+                    while scope and not isinstance(
+                        scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+                    ):
+                        scope = parents.get(scope)
+                    helper = (
+                        scope is not None
+                        and direct
+                        and factory != "DuplexModel"
+                        and owner is node
+                        and isinstance(parent, (ast.Return, ast.Assign, ast.AnnAssign))
+                    )
+                    if helper and self.guard_realtime:
+                        msg = f"{where}: Realtime model helper guarded. Calling {factory} rejects this turn with HTTP 409."
+                        self.runtime_guards.append(msg)
+                        self.warnings.append(msg)
+                        padding = b"\n" * (node.end_lineno - node.lineno)
+                        realtime_guards.append(
+                            (node, b"__livetxt_deny_realtime__(" + padding + b")")
+                        )
+                    elif helper and not self.text_model:
+                        msg += " If the application already selects a text path, --guard-realtime can refuse this helper on activation."
                     if optional and not self.text_model:
                         msg += " This agent will refuse activation in text mode."
                         self.warnings.append(msg)
@@ -1148,6 +1182,11 @@ class Project:
                     ("rtc.Audio", "beta.workflows.", "rtc.LocalAudio")
                 ):
                     self.errors.append(f"{where}: unsupported text operation {call}")
+
+        if realtime_guards:
+            self.sources[name] = replace_expressions(
+                self.sources[name], realtime_guards
+            )
 
     def report(self):
         return dict(

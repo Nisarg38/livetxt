@@ -78,6 +78,10 @@ def local_edge(root, args, name, wrangler):
         "--name",
         name,
     ]
+    if args.guard_realtime:
+        command.append("--guard-realtime")
+    if args.mcp_http:
+        command.extend(["--mcp-http", args.mcp_http])
     for key in args.env:
         command.extend(["--env", key])
     if args.simulate:

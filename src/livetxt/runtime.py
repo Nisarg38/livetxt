@@ -2480,6 +2480,9 @@ class Turn:
     def deny_file(self):
         self.reject(Failure("Local file operation unavailable in text mode", 409))
 
+    def deny_realtime(self):
+        self.reject(Failure("Realtime model activated. Select the application's text model.", 409))
+
     def deny_sip(self, *args, **kw):
         self.reject(Failure("SIP operations unavailable in text mode", 409))
 
@@ -3168,6 +3171,7 @@ class Turn:
                 module.__livetxt_close_wait__ = self.wait_for_close
                 module.__livetxt_deny_file__ = self.deny_file
                 module.__livetxt_deny_sip__ = self.deny_sip
+                module.__livetxt_deny_realtime__ = self.deny_realtime
                 if hasattr(self, "sqlite_mkdir"):
                     module.__livetxt_sqlite_mkdir__ = self.sqlite_mkdir
                     module.__livetxt_sqlite_makedirs__ = self.sqlite_makedirs
