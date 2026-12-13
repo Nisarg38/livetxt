@@ -1989,6 +1989,11 @@ class Journal:
 
 
 class SilentAudio(Options):
+    # Plugin instances are tracked by identity in job-scoped weak sets.
+    __hash__ = object.__hash__
+    __eq__ = object.__eq__
+    __ne__ = object.__ne__
+
     def prewarm(self):
         pass
 
@@ -3080,6 +3085,9 @@ class Turn:
             elevenlabs=NS(
                 STT=SilentAudio, TTS=SilentAudio, VoiceSettings=Options,
                 tts=NS(PronunciationDictionaryLocator=Options),
+                models=NS(
+                    is_dialogue_model=lambda model: model.startswith(("eleven_v3", "eleven_v4"))
+                ),
             ),
             krisp=NS(voice_isolation_telephony=Options, auth=NS(livekit_cloud=Options)),
             ai_coustics=NS(

@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
+
 import pytest
+
 from livetxt.cli import build, collect
 
 
@@ -50,7 +52,10 @@ def test_check_project():
 
 @pytest.mark.parametrize("engine", ["portable", "sdk"])
 def test_lambda(tmp_path, monkeypatch, engine):
-    import subprocess, sys, zipfile, os
+    import os
+    import subprocess
+    import sys
+    import zipfile
 
     source = Path("worker.py").resolve()
     cli = Path(sys.executable).parent / "livetxt"
@@ -207,6 +212,8 @@ from typing import TYPE_CHECKING, Optional
 from livekit.agents import Agent, AgentServer, AgentSession, cli
 from livekit.plugins import hume, assemblyai, minimax, openai
 from livekit.plugins.elevenlabs.tts import PronunciationDictionaryLocator
+from livekit.plugins.elevenlabs.models import is_dialogue_model
+from weakref import WeakSet
 if TYPE_CHECKING:
     from unavailable import Registry
 
@@ -224,6 +231,11 @@ server = AgentServer()
 async def entry(ctx):
     assert fields(Settings)[1].type == Plan | None
     voice = hume.VoiceById(id="demo")
+    assert is_dialogue_model("eleven_v3") and is_dialogue_model("eleven_v4_test")
+    assert not is_dialogue_model("eleven_multilingual_v2")
+    a, b = assemblyai.STT(), assemblyai.STT()
+    active = WeakSet([a,b])
+    assert a != b and len(active) == 2
     locator = PronunciationDictionaryLocator(id="one",version_id="two")
     session = AgentSession(llm=openai.LLM(model="gpt-4o-mini"), stt=assemblyai.STT(),tts=hume.TTS(voice=voice))
     await session.start(agent=Agent(instructions="test",tts=minimax.TTS()))
