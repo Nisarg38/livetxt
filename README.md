@@ -2,7 +2,7 @@
 
 Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. A clean install currently selects 1.9.2. The generated container pins 1.8.11. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
-**Alpha.** Nine of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Six use the offline model factory alone and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+**Alpha.** Ten of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Seven use the offline model factory without retrieval stubs and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
 
 ## Three turns with an upstream agent
 
@@ -65,7 +65,7 @@ for i, text in enumerate(["add 4", "add 2", "account", "next"]):
     state = turn["state"]
 ```
 
-Expect a greeting and a count of 4, then 6, a handoff, and a reply from the specialist. For your worker, install its dependencies, configure its model credentials, and substitute its entrypoint path. LiveKit inference strings still need LiveKit inference credentials. The CLI flags direct realtime model constructors before starting.
+Expect a greeting and a count of 4, then 6, a handoff, and a reply from the specialist. For your worker, install its dependencies, configure its model credentials, and substitute its entrypoint path. LiveKit inference strings still need LiveKit inference credentials. The CLI flags realtime constructors before starting. A [mixed worker](docs/limits.md#mixed-text-and-realtime-workers) can keep its text route while the CLI warns about an unavailable realtime specialist.
 
 ## Turn contract
 
@@ -120,7 +120,7 @@ npm ci
 livetxt deploy worker.py
 ```
 
-This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. Packaging follows local Python imports and sibling Markdown files referenced by literal filenames or a literal `*.md` glob. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
+This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. If there is no requirements file and bundled source directly imports `livekit.plugins.openai`, it adds the matching OpenAI plugin. Supply other dependencies explicitly. Packaging follows local Python imports and sibling Markdown files referenced by literal filenames or a literal `*.md` glob. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
 
 ## Optional engines and license
 

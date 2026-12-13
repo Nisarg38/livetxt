@@ -4,7 +4,7 @@ The supported unit is a completed text turn. The runtime snapshots the active ag
 
 | Worker behavior | Outcome |
 | --- | --- |
-| Realtime or duplex model | Direct constructors and recognized literal voice IDs in `llm=` fail CLI preflight. The SDK adapter checks dynamic model strings, including with a host model factory. Choose a text LLM. No automatic provider substitution. |
+| Realtime or duplex model | Recognized voice IDs in `llm=` and direct constructors fail CLI preflight, with the [secondary agent exception](#mixed-text-and-realtime-workers) below. The SDK adapter checks dynamic model strings, including with a host model factory. Choose a text LLM. No automatic provider substitution. |
 | Microphone, media tracks, background audio, audio passed to speech, or images/audio in chat state | Detected live operations fail. Speech declarations alone are ignored with a text-mode warning. A live audio stream cannot be supplied to the API. |
 | SIP dial, transfer, Twilio connector transfer, room control | Recognized calls are rejected. No phone numbers or call SIDs are invented. Application-specific phone operations made over HTTP are ordinary tool side effects. |
 | Recording and egress | Explicit recording requests and recognized egress calls fail. Session startup disables recording. |
@@ -16,6 +16,12 @@ The supported unit is a completed text turn. The runtime snapshots the active ag
 | Constructor dependencies or setup mutations | The original entrypoint, prewarm and constructors run each turn. Repeated external writes must be deduplicated. An unsupported handoff can fail at the turn boundary or on restore. |
 
 Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factories, installed plugins and arbitrary Python are not statically verifiable. Treat an untested worker as unverified even if it starts. LiveTxt is not an execution sandbox. Run trusted code with least-privilege credentials. Normal model, tool, file and network operations run as written.
+
+## Mixed text and realtime workers
+
+A worker can start with a text agent and contain a separate voice-only agent. The CLI names the realtime agent and warns that a transfer to it will fail. Selecting that agent returns 422 without next state, even if the SDK catches the tool exception. Keep the last successful state and provide a text model for the specialist before using that route. Earlier tool side effects are still possible.
+
+This check recognizes a top-level `from livekit.plugins import openai`, direct `Agent` or `agents.Agent` subclasses, explicit `.start(agent=TextAgent(...))` calls and a different class whose constructor directly passes `llm=openai.realtime.RealtimeModel(...)` to `super().__init__`. Ambiguous starts retain the static refusal. Install the worker's OpenAI plugin even for the text path. The runtime blocks inherited SDK realtime and duplex constructors in the worker child, including import aliases. A custom constructor can run its own code before delegating to the SDK. SDK voice model instances detected during session startup or agent activation also fail. LiveTxt never swaps a realtime model for a text provider.
 
 ## What survives a handoff
 

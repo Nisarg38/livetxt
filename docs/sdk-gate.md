@@ -1,8 +1,8 @@
 # SDK release evidence
 
-**Gate open.** On 13 December 2026, both SDKs matched on 9 of 18 upstream examples (50%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
+**Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. The separate three-turn upstream handoff demo matched on both versions. No hosted provider or live room is required for this comparison.
 
-The full matrix ran at `008b335`. The subsequent cache scheduling and ASGI changes at `533e2f4` were verified separately with the retry and concurrency tests, fresh containers and local Wrangler dry run. The SDK execution and state reconstruction code is unchanged between these revisions.
+The first full comparison at `db8310f` added the Kelly text route. The realtime constructor check then moved to the SDK base classes. The final comparison uses an isolated copy of the `4052323` runtime, gate and scripted model, checked byte for byte against the checkout.
 
 The fixture is the same [LiveKit Agents examples archive](https://codeload.github.com/livekit/agents/tar.gz/296f28b0198dea71211f9a5e5cb8187292ab896a) for both SDKs. The list is frozen in [gate.py](../tests/core/gate.py) and includes all 18 text candidates from the 29 entrypoints. Eleven media-only entrypoints were excluded before testing. A later discovery of a realtime or telephony dependency stays in the denominator. The current SDK was resolved from [PyPI](https://pypi.org/project/livekit-agents/1.9.2/).
 
@@ -23,10 +23,10 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | voice_agents/llamaindex-rag/query_engine | Pass | Pass |
 | voice_agents/llamaindex-rag/retrieval | Pass | Pass |
 | voice_agents/mcp/mcp-agent | Pass | Pass |
-| voice_agents/otel_trace | Realtime refused | Realtime refused |
+| voice_agents/otel_trace | Pass, Kelly text route | Pass, Kelly text route |
 | warm-transfer/twilio_connector_warm_transfer | Phone transfer unavailable | Phone transfer unavailable |
 | warm-transfer/warm_transfer | Phone transfer unavailable | Phone transfer unavailable |
-| **Matched** | **9/18** | **9/18** |
+| **Matched** | **10/18** | **10/18** |
 | Additional state_tracking example | Pass | Pass |
 
 The harness verifies archive SHA-256 before extraction and rechecks all 83 Python files afterward. A fresh interpreter handles each candidate turn. An independent host runs one continuous SDK session per comparison. We compare ordered messages, tool calls and parsed arguments, outputs and error flags, handoffs, active class, agent ID, ordered agent tool IDs and instructions, projected userdata, active chat and cumulative session history. Both histories include SDK configuration updates, tool changes and handoff agent IDs. Generated item IDs, timestamps and metrics are excluded. We also check same-ID responses with returned state, changed retries and cross-user state rejection. Two concurrent basic-agent conversations have separate continuous references. HTTP tests separately exercise simultaneous same-ID submissions, a restarted ASGI server, a cross-class handoff and tool errors.
@@ -35,13 +35,15 @@ Every candidate now calls public `run_turn` with the upstream entrypoint path. T
 
 For each call to the scripted SDK model, the harness also compares the normalized input chat history, sorted tool names and tool choice. It records these before the call so later mutations cannot change the comparison. Paths with custom model nodes may bypass that model. This comparison does not inspect provider-specific serialization or full tool schemas.
 
+For `voice_agents/otel_trace.py`, the initial Kelly agent uses the SDK's LLM fallback adapter. Both models share one deterministic script. The continuous host constructs the real SDK speech fallback adapters with dummy credentials and detaches speech before startup. LiveTxt warns when disabling speech configuration. Both sides execute the weather tool for Paris and a second question about the temperature. The comparison checks the exact successful tool output and that Kelly stays active. A separate third request attempts a transfer to Alloy and must fail with 422 before initializing a realtime provider. This covers the text conversation only. It does not test provider failover, delivery of telemetry, or a successful voice transfer.
+
 The continuous SDK reference for data capture now runs four turns. It starts a `GetNameTask`, records a name, confirms it, checks the pending parent tool returned that name, and accepts another message in the original agent. The confirmation tool is absent at the first prompt and available when the user confirms. The parent tool call and output first appear in cumulative history on turn three. The two-turn survey reference completes `IntroTask` and advances the task group to `GetEmailTask`. The gate checks tool outputs for errors and compares LiveTxt's model inputs up to the first suspension. Data capture stops during the first tool call and survey stops during startup before user input. Both return 422 and neither counts as a match. See [what a resumable task needs](upstream.md#what-a-resumable-task-needs).
 
 The front-desk worker builds a randomized calendar and an object tied to its job context. The calendar has no serialization contract. Recreating it for each turn could change offered appointments, so the first attempted snapshot fails explicitly.
 
 For the hotel workflow the gate checks the full cancellation policy text against the supplied Markdown. The continuous reference and each cold worker independently hash the database's public serialized bytes. The hashes must match across engines and both turns. This proves a read-only policy lookup with a stable seeded database. It does not cover durable database mutations.
 
-A pass is scoped to this scripted path. It does not cover every branch, the exact prompt on the inference wire, live speech or provider quality. Blocked candidates can fail before the reference is invoked. Six matches use the offline model factory without retrieval stubs. Three additional matches use LlamaIndex MockEmbedding, MockLLM and a test tokenizer. The chat engine bypasses the scripted model entirely. The query engine makes three scripted calls and retrieval makes two. Retrieval also substitutes a scripted OpenAI plugin model and supplies a dummy key for an unused TTS constructor. MCP runs the example's local SSE server with MCP 1.x alongside the SDK's MCP 2.x client. Both full runs returned nine expected 422 refusals and zero unexpected failures. Each exited 1 because refusals leave the release gate open. Both warm-transfer scripts originally returned failed tool outputs. Direct transfer constructors now fail preflight, including the optional transfer in healthcare. Before that preflight check, healthcare also failed to serialize its FakeDatabase.
+A pass is scoped to this scripted path. It does not cover every branch, the exact prompt on the inference wire, live speech or provider quality. Blocked candidates can fail before the reference is invoked. Seven matches use the offline model factory without retrieval stubs. Three additional matches use LlamaIndex MockEmbedding, MockLLM and a test tokenizer. The chat engine bypasses the scripted model entirely. The query engine makes three scripted calls and retrieval makes two. Retrieval also substitutes a scripted OpenAI plugin model and supplies a dummy key for an unused TTS constructor. MCP runs the example's local SSE server with MCP 1.x alongside the SDK's MCP 2.x client. Both full runs returned eight expected 422 refusals and zero unexpected failures. Each exited 1 because refusals leave the release gate open. Both warm-transfer scripts originally returned failed tool outputs. Direct transfer constructors now fail preflight, including the optional transfer in healthcare. Before that preflight check, healthcare also failed to serialize its FakeDatabase.
 
 ## Reproduce
 
@@ -65,7 +67,7 @@ A local clone of `533e2f4` installed with `python -m pip install .` into a new P
 
 A focused nested task completes in one request and runs again in a fresh worker with its prior count preserved. A separate ASGI check emits SDK error events during generation. A recoverable event permits a reply. An unrecoverable event returns a generic 500 without state. The worker can continue using the previous signed state.
 
-At `008b335` all 46 focused checks passed on both SDKs, including credential-free agent and session model strings, runtime and CLI refusal of recognized voice model IDs, and conflicting shared references. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
+All 49 focused checks at `db8310f` passed on both SDKs. At `4052323`, 12 focused checks passed on each SDK. They include the new package dependency and two aliased SDK constructors, including a worker that catches the exception and tries to continue. The runtime must still refuse with 422. A four-turn test hands off to a different class with its own context. The specialist reads the original tool result twice across restarts, with exactly two handoff and two configuration records in session history and no old events returned. The tests cover an entrypoint event handler that retains the same nested list as a tool, typed dataclass collections, explicitly cleared userdata and private SDK access confinement. A second test captures the session history list before start and checks that an application listener observes only one initial handoff over two requests. The optional provider-path test starts a loopback Responses API server, sends six SDK model requests over HTTP, and validates model selection, available tools, function outputs, follow-up speech and handoff. This is a protocol test with synthetic answers.
 
 ### Repeated initialization after session start
 
@@ -90,6 +92,18 @@ The [caller example](../examples/durable_caller.py) test runs separate Python ca
 ### Separate hosted demo
 
 On 13 December 2026 the pinned upstream `state_tracking.py` completed the three-turn `--provider --model gpt-6-luna` demo through the OpenAI Responses API with LiveKit Agents and the OpenAI plugin at 1.8.11. The run used the public library, a new interpreter per turn and a synthetic conversation. It observed `adjust_rapport`, `return_to_main` and a same-class handoff. Rapport remained 12 through the final turn. SHA-256 matched before and after. This single live run is separate from the scripted matrix and the offline benchmark. It does not establish output repeatability, microphone input or voice parity.
+
+## Mixed-worker image
+
+At `4052323` the generated Dockerfile installed the pinned OpenAI plugin even though the upstream folder had no requirements file. The packaged source SHA-256 matched the upstream file. The network-disabled, read-only image ran the public library with a scripted model, two fresh text workers and a separate failed transfer. The test supplies its offline model through stdin. Running `livetxt deploy` on the same file named Alloy in a realtime warning and completed the Wrangler dry run without uploading. It does not exercise a hosted telemetry collector or a remote Cloudflare environment.
+
+From the repository root with the pinned examples archive extracted, run the following with the correct path to the unmodified example.
+
+```sh
+livetxt package /path/to/examples/voice_agents/otel_trace.py --out .livetxt/otel
+docker build -t livetxt-sdk:otel .livetxt/otel
+python tests/core/mixed_image.py livetxt-sdk:otel
+```
 
 ## Cold container restart
 
@@ -121,4 +135,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 688 lines, SDK compatibility 433, ASGI 95, CLI and Cloudflare packaging 252. Total 1,468 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 754 lines, SDK compatibility 464, ASGI 95, CLI and Cloudflare packaging 262. Total 1,575 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
