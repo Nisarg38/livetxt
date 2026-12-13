@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import signal
 import sys
@@ -84,6 +85,8 @@ def local_edge(root, args, name, wrangler):
         command.append("--guard-realtime")
     if args.mcp_http:
         command.extend(["--mcp-http", args.mcp_http])
+        if getattr(args, "mcp_env", None):
+            command.extend(["--mcp-env", args.mcp_env])
     for key in args.env:
         command.extend(["--env", key])
     if args.simulate:
@@ -153,8 +156,14 @@ ENV PYTHONDONTWRITEBYTECODE=1
             dockerfile += (
                 "RUN pip install --no-cache-dir requests==2.34.2 && pip check\n"
             )
+        mcp_pin = "mcp==2.3.0"
         if getattr(args, "mcp_http", None):
-            dockerfile += "RUN pip install --no-cache-dir mcp==2.3.0 && pip check\n"
+            if args.requirements and re.search(
+                r"(?im)^\s*mcp\s*==\s*1\.30\.0[ \t]*(?:#.*)?$",
+                args.requirements.read_text(),
+            ):
+                mcp_pin = "mcp==1.30.0"
+            dockerfile += f"RUN pip install --no-cache-dir {mcp_pin} && pip check\n"
     if args.requirements:
         # Only an explicitly supplied container dependency list goes into the context.
         (root / "requirements.txt").write_bytes(args.requirements.read_bytes())
@@ -179,7 +188,7 @@ WORKDIR /app
             if project.requests_client:
                 deps += " requests==2.34.2"
             if project.mcp_client:
-                deps += " mcp==2.3.0"
+                deps += " " + mcp_pin
         if args.requirements:
             deps += " -r requirements.txt"
         dockerfile += "RUN mkdir /wheels\n"

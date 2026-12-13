@@ -81,10 +81,39 @@ def test_launch_preflight(tmp_path, monkeypatch, source, reason):
         )
 
 
-@pytest.mark.parametrize("release", [False, True])
-def test_mapped_recovery(tmp_path, monkeypatch, release):
+@pytest.mark.parametrize("extra", ['cwd="data"', '**{"env":{"A":"b"}}'])
+def test_caller_env_keeps_launch_guard(tmp_path, monkeypatch, extra):
     monkeypatch.chdir(tmp_path)
-    worker = project(tmp_path)
+    worker = project(
+        tmp_path,
+        SOURCE.replace("command=sys.executable", "command=sys.executable," + extra),
+    )
+    with pytest.raises(ValueError, match="launch overrides"):
+        build(
+            worker,
+            "shop",
+            target="python",
+            engine="sdk",
+            mcp_http="shop.server",
+            mcp_env="caller",
+        )
+    with pytest.raises(ValueError, match="requires --mcp-http"):
+        build(worker, "shop", target="python", engine="sdk", mcp_env="caller")
+
+
+@pytest.mark.parametrize("caller", [False, True])
+@pytest.mark.parametrize("release", [False, True])
+def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
+    monkeypatch.chdir(tmp_path)
+    canary = secrets.token_hex(32)
+    monkeypatch.setenv("CHILD_SETTING", canary)
+    source = SOURCE
+    if caller:
+        source = "import os\n" + SOURCE.replace(
+            "command=sys.executable",
+            'command=sys.executable,env={"SKU":os.environ["CHILD_SETTING"]}',
+        )
+    worker = project(tmp_path, source)
     db = tmp_path / "shop.db"
     sid = secrets.token_hex(16)
     secret, key = secrets.token_hex(32), secrets.token_hex(32)
@@ -95,7 +124,14 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
             "INSERT INTO grants VALUES(?,?,?)",
             (conversation_scope("http", "c", "c", ""), "alice", sid),
         )
-    with shop(db, secret, intent_key=lambda *_: "sale:1", private=True) as (
+    with shop(
+        db,
+        secret,
+        intent_key=lambda *_: "sale:1",
+        private=True,
+        discovery=caller,
+        canary=canary,
+    ) as (
         endpoint,
         writes,
         reads,
@@ -111,6 +147,8 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
             "--mcp-http",
             "shop.server",
         ]
+        if caller:
+            cmd.extend(["--mcp-env", "caller"])
         auth = {}
         proposed = "tea"
 
@@ -145,6 +183,7 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
                     target="cloudflare",
                     engine="sdk",
                     mcp_http="shop.server",
+                    mcp_env="caller" if caller else None,
                 )
                 cmd = [
                     sys.executable,
@@ -180,6 +219,7 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
                     timeout=90,
                     trust_env=False,
                 )
+                assert canary not in r.text
                 assert r.status_code == status, r.text[:440]
                 if status != 200:
                     assert "state" not in r.json()
@@ -219,7 +259,7 @@ def test_mapped_recovery(tmp_path, monkeypatch, release):
             send(403, idx="3", state=again["state"])
             assert len(writes) == 4
             assert reads == [("alice", x) for x in ("tea", "coffee", "tea", "tea")]
-    assert worker.read_text() == SOURCE
+    assert worker.read_text() == source
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT * FROM orders").fetchall() == [("alice", "tea")]
 
@@ -310,3 +350,174 @@ def test_required_tool_refuses_unmapped_bundles_and_invalid_values(
     for invalid in ("", None, {}, False, 128 * "x" + "y"):
         with pytest.raises(runtime["Failure"], match="tool name"):
             runtime["normalize"](dict(req, require_mcp_tool=invalid), "run")
+
+
+def test_authorized_discovery(tmp_path):
+    from livetxt.action_protocol import _discovery_body, action_headers
+    from livetxt.receipts import (
+        ActionDenied,
+        TextBinding,
+        discover_mcp,
+        transact_mcp,
+        transact_setup,
+    )
+
+    url = "https://example.invalid/mcp"
+    key = secrets.token_hex(32)
+    db = tmp_path / "catalog.db"
+    body = b'{"jsonrpc":"2.0","method":"tools/list","id":2}'
+    grants = {secrets.token_hex(16): "one", secrets.token_hex(16): "two"}
+    with sqlite3.connect(db) as conn:
+        conn.execute("create table tools(owner, name)")
+        conn.executemany(
+            "insert into tools values(?,?)", [("one", "lookup"), ("two", "order")]
+        )
+
+    def auth(conn, scope, sid):
+        return TextBinding(grants[sid], sid) if sid in grants else None
+
+    def read(conn, owner, rpc):
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("delete from tools")
+        return conn.execute(
+            "select name from tools where owner=?", (owner,)
+        ).fetchone()[0]
+
+    for sid, expected in zip(grants, ["lookup", "order"], strict=True):
+        req = {
+            "id": "1",
+            "input": "hi",
+            "conversation": "c",
+            "from": "c",
+            "to": "",
+            "channel": "http",
+            "_text_session": sid,
+        }
+        headers = action_headers(key, req, _discovery_body(url, body))
+        args = (db, key, headers, body)
+        assert discover_mcp(*args, endpoint=url, authorize=auth, read=read) == expected
+        with pytest.raises(ActionDenied):
+            discover_mcp(*args, endpoint=url + "/other", authorize=auth, read=read)
+        with pytest.raises(ActionDenied):
+            transact_setup(*args, endpoint=url, authorize=auth, apply=None)
+        call = b'{"jsonrpc":"2.0","method":"tools/call","params":{"name":"order"}}'
+        signed_call = action_headers(key, req, _discovery_body(url, call))
+        with pytest.raises(ActionDenied):
+            transact_mcp(db, key, signed_call, call, authorize=auth, apply=None)
+        with pytest.raises(ActionDenied):
+            discover_mcp(
+                db, key, signed_call, call, endpoint=url, authorize=auth, read=read
+            )
+    grants.clear()
+    with pytest.raises(ActionDenied):
+        discover_mcp(*args, endpoint=url, authorize=auth, read=read)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall() == [("tools",)]
+
+
+def test_session_updates_and_order_share_one_turn(tmp_path):
+    from livetxt.action_protocol import _mcp_body, action_headers
+    from livetxt.receipts import (
+        ActionConflict,
+        ActionDenied,
+        TextBinding,
+        sync_mcp,
+        transact_mcp,
+    )
+
+    key = secrets.token_hex(32)
+    db = tmp_path / "session.db"
+    sid = secrets.token_hex(16)
+    req = {
+        "id": "1",
+        "input": "hi",
+        "conversation": "c",
+        "from": "c",
+        "to": "",
+        "channel": "http",
+        "_text_session": sid,
+    }
+    with sqlite3.connect(db) as conn:
+        conn.execute("create table log(tool)")
+
+    def authorize(conn, scope, session):
+        return TextBinding("alice", sid)
+
+    def apply(conn, owner, payload):
+        return {
+            "row": conn.execute(
+                "insert into log values(?)", (payload["name"],)
+            ).lastrowid
+        }
+
+    def args(name, value=1):
+        raw = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {"name": name, "arguments": {"value": value}},
+            }
+        ).encode()
+        return db, key, action_headers(key, req, _mcp_body(raw)), raw
+
+    opts = {"authorize": authorize, "apply": apply}
+    for _ in range(2):
+        assert sync_mcp(*args("context"), tool="context", **opts) == {"row": 1}
+        assert transact_mcp(*args("order"), **opts) == {"row": 2}
+        assert sync_mcp(*args("notes"), tool="notes", **opts) == {"row": 3}
+    with pytest.raises(ActionConflict):
+        sync_mcp(*args("context", 2), tool="context", **opts)
+    with pytest.raises(ActionDenied):
+        sync_mcp(*args("order"), tool="context", **opts)
+    with pytest.raises(ActionConflict):
+        transact_mcp(*args("cancel"), **opts)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("select tool from log order by rowid").fetchall() == [
+            ("context",),
+            ("order",),
+            ("notes",),
+        ]
+
+
+def test_mapped_client_pin(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.chdir(tmp_path)
+    worker = project(tmp_path)
+    deps = tmp_path / "deps.txt"
+    deps.write_text("mcp==1.30.0\n")
+    subprocess.run(
+        [
+            str(Path(sys.executable).parent / "livetxt"),
+            "build",
+            worker,
+            "--name",
+            "shop",
+            "--target",
+            "cloudflare",
+            "--mcp-http",
+            "shop.server",
+            "--requirements",
+            deps,
+        ],
+        check=True,
+    )
+    dockerfile = (
+        tmp_path / ".livetxt/shop-cloudflare-sdk-release/Dockerfile"
+    ).read_text()
+    assert "mcp==1.30.0" in dockerfile and "mcp==2.3.0" not in dockerfile
+
+
+def test_catalog_replay_roundtrip():
+    from livetxt.mcp_http import pack_catalog, unpack_catalog
+
+    text = json.dumps(
+        {"tools": [{"name": f"tool_{i}", "description": "Ä" * 80} for i in range(200)]},
+        ensure_ascii=False,
+    )
+    original = [200, text, {"content-type": "application/json"}, None]
+    packed = pack_catalog(original)
+    assert len(json.dumps(packed)) < len(text) // 4
+    assert unpack_catalog(packed["catalog_z"]) == original

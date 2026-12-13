@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .action_protocol import (
     _action_signature,
+    _discovery_body,
     _mcp_body,
     _setup_body,
     conversation_scope,
@@ -21,7 +22,9 @@ __all__ = [
     "ActionDenied",
     "TextBinding",
     "conversation_scope",
+    "discover_mcp",
     "query_mcp",
+    "sync_mcp",
     "transact",
     "transact_mcp",
     "transact_setup",
@@ -116,6 +119,28 @@ def transact_mcp(database, secret, headers, body, *, authorize, apply, intent_ke
     )
 
 
+def sync_mcp(database, secret, headers, body, *, tool, authorize, apply):
+    """Deduplicate one server-declared session update per tool and input ID.
+
+    Use only for session-local bookkeeping. Bind tool on the server and keep
+    business writes on transact_mcp. The session is supplied by authorize.
+    """
+    if not isinstance(tool, str) or not tool.strip():
+        raise ValueError("Declare a session update tool")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize,
+        apply,
+        True,
+        True,
+        None,
+        sync_tool=tool,
+    )
+
+
 def query_mcp(database, secret, headers, body, *, tool, authorize, read):
     """Authorize one named, signed MCP query without consuming a write receipt.
 
@@ -138,6 +163,28 @@ def query_mcp(database, secret, headers, body, *, tool, authorize, read):
     )
 
 
+def discover_mcp(database, secret, headers, body, *, endpoint, authorize, read):
+    """Resolve a signed discovery request using a read-only session grant.
+
+    endpoint is the exact configured MCP URL. read(db, principal, rpc) receives
+    the verified packet. Only discovery and connection control are accepted.
+    """
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("Declare an MCP endpoint")
+    return _transaction(
+        database,
+        secret,
+        headers,
+        body,
+        authorize,
+        read,
+        False,
+        True,
+        None,
+        discovery_endpoint=endpoint,
+    )
+
+
 def _transaction(
     database,
     secret,
@@ -149,6 +196,8 @@ def _transaction(
     require_session,
     intent_key,
     *,
+    sync_tool=None,
+    discovery_endpoint=None,
     read_tool=None,
     setup_endpoint=None,
 ):
@@ -188,7 +237,10 @@ def _transaction(
         raise ActionDenied()
     if require_session and not session:
         raise ActionDenied()
+    readonly = read_tool is not None or discovery_endpoint is not None
     signed = _mcp_body(body) if mcp else body
+    if discovery_endpoint is not None:
+        signed = _discovery_body(discovery_endpoint, body)
     if setup_endpoint is not None:
         signed = _setup_body(setup_endpoint, body)
     if not hmac.compare_digest(
@@ -198,6 +250,12 @@ def _transaction(
     payload = json.loads(body)
     if not isinstance(payload, dict):
         raise TypeError("Expected a JSON object")
+    if discovery_endpoint is not None and (
+        payload.get("jsonrpc") != "2.0"
+        or payload.get("method")
+        not in ("initialize", "notifications/initialized", "tools/list", "ping")
+    ):
+        raise ActionDenied()
     if mcp:
         params = payload.get("params")
         if (
@@ -209,6 +267,14 @@ def _transaction(
         ):
             raise ActionDenied()
         payload = {"name": params["name"], "arguments": params.get("arguments", {})}
+        if sync_tool is not None:
+            if payload["name"] != sync_tool:
+                raise ActionDenied()
+            operation = hashlib.sha256(
+                json.dumps(
+                    ["livetxt.mcp.sync.v1", operation, session, sync_tool]
+                ).encode()
+            ).hexdigest()
         # Transport IDs and progress tokens can change on a legitimate retry.
         body = _mcp_body(
             json.dumps(
@@ -217,15 +283,15 @@ def _transaction(
         )
     # Setup binds the endpoint while MCP hashes its normalized invocation.
     content = hashlib.sha256(signed if setup_endpoint is not None else body).hexdigest()
-    if read_tool is not None:
-        if payload["name"] != read_tool:
+    if readonly:
+        if read_tool is not None and payload["name"] != read_tool:
             raise ActionDenied()
         database = Path(database).resolve().as_uri() + "?mode=ro"
     with (
-        closing(sqlite3.connect(database, timeout=10, uri=read_tool is not None)) as db,
+        closing(sqlite3.connect(database, timeout=10, uri=readonly)) as db,
         db,
     ):
-        if read_tool is not None:
+        if readonly:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
         else:
@@ -249,7 +315,7 @@ def _transaction(
             raise ActionDenied()
         if not isinstance(principal, str) or not principal:
             raise ActionDenied()
-        if read_tool is not None:
+        if readonly:
             return apply(db, principal, payload)
         db.execute("""CREATE TABLE IF NOT EXISTS livetxt_receipts(
             operation TEXT PRIMARY KEY, principal TEXT NOT NULL,

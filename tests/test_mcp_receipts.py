@@ -18,6 +18,7 @@ from livetxt.receipts import (
     ActionConflict,
     ActionDenied,
     TextBinding,
+    discover_mcp,
     query_mcp,
     transact_mcp,
 )
@@ -38,7 +39,17 @@ if __name__=="__main__":
 
 
 @contextmanager
-def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None, private=False):
+def shop(
+    db,
+    secret,
+    *,
+    disconnect=True,
+    redirect=None,
+    intent_key=None,
+    private=False,
+    discovery=False,
+    canary=None,
+):
     service = MCPServer("shop")
     writes = []
     reads = []
@@ -82,6 +93,8 @@ def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None, private
             body += frame["body"]
             if not frame.get("more_body"):
                 break
+        if canary:
+            assert canary.encode() not in body + repr(scope["headers"]).encode()
         msg = json.loads(body)
         if scope["path"] == "/redirected":
             reads.append("redirected")
@@ -135,7 +148,28 @@ def shop(db, secret, *, disconnect=True, redirect=None, intent_key=None, private
             return await send({"type": "http.response.body", "body": data})
         if msg["method"] != "tools/call" or msg["params"]["name"] == "lookup":
             if msg["method"] != "tools/call":
-                assert "x-livetxt-signature" not in headers
+                if discovery:
+                    try:
+                        discover_mcp(
+                            db,
+                            secret,
+                            scope["headers"],
+                            body,
+                            endpoint=f"http://127.0.0.1:{s.getsockname()[1]}/mcp",
+                            authorize=authorize,
+                            read=lambda conn, owner, rpc: owner,
+                        )
+                    except ActionDenied:
+                        await send(
+                            {
+                                "type": "http.response.start",
+                                "status": 403,
+                                "headers": [],
+                            }
+                        )
+                        return await send({"type": "http.response.body", "body": b""})
+                else:
+                    assert "x-livetxt-signature" not in headers
 
             async def again():
                 nonlocal frame

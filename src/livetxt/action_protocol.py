@@ -105,3 +105,11 @@ def _verify_session(secret, path, header, request):
 
 def _mcp_body(body):
     return b"livetxt.mcp.v1\x00" + body
+
+
+def _discovery_body(endpoint, body):
+    return (
+        b"livetxt.mcp.discovery.v1\x00"
+        + hashlib.sha256(endpoint.encode()).digest()
+        + body
+    )

@@ -132,7 +132,8 @@ class Project:
         self.aiohttp_client = False
         self.local_stdio = set()
         self.stdio_import = False
-        self.stdio_overrides = False
+        self.stdio_env = False
+        self.stdio_launch_override = False
         self.dependencies = set()
         self.external = set()
         self.external_paths = set()
@@ -886,11 +887,19 @@ class Project:
                         and self.location(argv.elts[1].value)
                     ):
                         self.local_stdio.add(argv.elts[1].value)
-                        if any(
-                            k in params and ast.unparse(params[k]) not in ("None", "{}")
-                            for k in ("env", "cwd")
+                        if "env" in params and ast.unparse(params["env"]) not in (
+                            "None",
+                            "{}",
                         ):
-                            self.stdio_overrides = True
+                            self.stdio_env = True
+                        if (
+                            None in params
+                            or node.args
+                            or (
+                                "cwd" in params and ast.unparse(params["cwd"]) != "None"
+                            )
+                        ):
+                            self.stdio_launch_override = True
                         self.mcp_client = True
                         self.warnings.append(
                             f"{where}: local MCP module requires isolated SDK simulation or an explicit --mcp-http binding"

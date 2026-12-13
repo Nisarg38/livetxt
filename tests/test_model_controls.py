@@ -180,3 +180,36 @@ class Bot(Agent):
     )
     ((status, body),) = run_agent(source, turns=[{"input": "hello"}])
     assert status == 200 and body["messages"] == [], body
+
+
+def test_sdk_end_call_retains_original_model_description():
+    from livekit.agents.beta.tools import EndCallTool
+
+    extra = "Only after the customer confirms."
+    source = (
+        HEADER
+        + f"""
+class Bot(Agent):
+    def __init__(self, **kw):
+        super().__init__(tools=[EndCallTool(extra_description={extra!r})], **kw)
+"""
+        + ENTRY
+    )
+    with MockOpenAI(
+        lambda req, i: {"choices": [{"message": {"content": "Hi"}}]}
+    ) as mock:
+        ((status, body),) = run_agent(
+            source,
+            engine="sdk",
+            simulate=False,
+            turns=[{"input": "Hello"}],
+            env_extra={
+                "LIVETXT_MODEL": "mock",
+                "LIVETXT_BASE_URL": f"http://127.0.0.1:{mock.port}/v1",
+            },
+        )
+        assert status == 200, body
+        (tool,) = mock.received[0][2]["tools"]
+        expected = EndCallTool(extra_description=extra).tools[0].info
+        assert tool["function"]["name"] == expected.name
+        assert tool["function"]["description"] == expected.description

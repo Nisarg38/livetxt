@@ -634,7 +634,11 @@ def sdk_modules(turn):
                         )
                     if model.source is None:
                         raise Failure("No SDK model configured", 503)
+                    # Reserve the journal slot at dispatch. Background callbacks
+                    # can read the clock while the provider is streaming. A cold
+                    # replay has no network wait, so completion order is unstable.
                     chunks = []
+                    turn.journal.record("sdk.model", key, chunks)
                     async with model.source.chat(
                         chat_ctx=self._chat_ctx,
                         tools=self._tools,
@@ -643,7 +647,6 @@ def sdk_modules(turn):
                     ) as upstream:
                         async for chunk in upstream:
                             chunks.append(chunk.model_dump(mode="json"))
-                    turn.journal.record("sdk.model", key, chunks)
                 for chunk in chunks:
                     self._event_ch.send_nowait(llm.ChatChunk.model_validate(chunk))
             except agents.APIError:
@@ -884,16 +887,13 @@ def sdk_modules(turn):
         agents.inference, STT=Options, TTS=Options, VAD=Options, TurnDetector=Options
     )
 
-    def text_end_call(**kwargs):
-        @llm.function_tool
-        async def end_call() -> str:
-            """End the voice call."""
-            fault(Failure("Voice termination unavailable", 409))
-            raise llm.ToolError("Voice termination unavailable")
-
-        return end_call
-
     from livekit.agents import beta
+
+    class TextEndCall(beta.EndCallTool):
+        # Keep the SDK's model-facing schema, flags and custom instructions.
+        # Only the actual room operation is unavailable to a text session.
+        async def _end_call(self, ctx: agents.RunContext):
+            turn.reject(Failure("Voice termination unavailable", 409))
 
     class TextTransfer:
         def __init__(self, *args, **kwargs):
@@ -930,11 +930,11 @@ def sdk_modules(turn):
                 WarmTransferTask=TextTransfer,
                 TwilioConnectorWarmTransferTask=TextTransfer,
             ),
-            EndCallTool=text_end_call,
+            EndCallTool=TextEndCall,
             tools=proxy(
                 beta.tools,
-                EndCallTool=text_end_call,
-                end_call=proxy(beta.tools.end_call, EndCallTool=text_end_call),
+                EndCallTool=TextEndCall,
+                end_call=proxy(beta.tools.end_call, EndCallTool=TextEndCall),
             ),
         ),
         stt=proxy(agents.stt, FallbackAdapter=Options),

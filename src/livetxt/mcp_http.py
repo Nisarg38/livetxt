@@ -1,7 +1,10 @@
 """SDK-only transport for a declared replacement of one Python stdio server."""
 
 import asyncio
+import base64
+import json
 import sys
+import zlib
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -16,6 +19,21 @@ if TYPE_CHECKING:
     )
 
     MCP_HTTP_MODULE: str = ""
+    MCP_CALLER_ENV: bool = False
+
+
+def pack_catalog(response):
+    """Keep each live schema check, including wire order, within the replay budget."""
+    raw = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(raw) < 1024:
+        return response
+    data = base64.b64encode(zlib.compress(raw)).decode()
+    return {"catalog_z": data} if len(data) + 32 < len(raw) else response
+
+
+def unpack_catalog(data):
+    # Only called for authenticated state from this revision.
+    return json.loads(zlib.decompress(base64.b64decode(data)))
 
 
 def install_mcp_http(turn, proxy):
@@ -25,6 +43,11 @@ def install_mcp_http(turn, proxy):
     from mcp.client import stdio
     from mcp.shared.message import SessionMessage
 
+    # MCP 1.x wraps wire packets in a RootModel and uses camelCase fields.
+    wrapped = (
+        hasattr(wire.JSONRPCMessage, "model_fields")
+        and "root" in wire.JSONRPCMessage.model_fields
+    )
     url = turn.env.LIVETXT_MCP_RECEIPT_URL
     if (
         not url
@@ -62,7 +85,7 @@ def install_mcp_http(turn, proxy):
                 name = args[0] if args else kwargs.get("name")
                 if (
                     live
-                    and not result.is_error
+                    and not (result.isError if wrapped else result.is_error)
                     and name == turn.journal.request.get("require_mcp_tool")
                 ):
                     turn.required_mcp_ack = True
@@ -81,12 +104,13 @@ def install_mcp_http(turn, proxy):
             server.command != sys.executable
             or list(server.args) != ["-m", MCP_HTTP_MODULE]
             or server.cwd is not None
-            or server.env
+            or (server.env and not MCP_CALLER_ENV)
             or server.encoding != "utf-8"
+            or server.encoding_error_handler != "strict"
         ):
             turn.reject(
                 Failure(
-                    "HTTP-bound MCP requires the declared launch without environment or cwd overrides",
+                    "HTTP-bound MCP requires the declared launch without undeclared overrides",
                     409,
                 )
             )
@@ -97,7 +121,13 @@ def install_mcp_http(turn, proxy):
         writer, outgoing = anyio.create_memory_object_stream(0)
         headers = {"accept": "application/json, text/event-stream"}
         rpc = mcp_rpc(
-            turn, http_adapter(turn, mcp=True).AsyncClient(timeout=10), url, headers
+            turn,
+            http_adapter(turn, mcp=True, discovery=MCP_CALLER_ENV).AsyncClient(
+                timeout=10
+            ),
+            url,
+            headers,
+            discovery=MCP_CALLER_ENV,
         )
         active = set()
         seen = {}
@@ -177,6 +207,8 @@ def install_mcp_http(turn, proxy):
                 wire.CallToolResult.model_validate(result)
                 dispatching = False
             reply = wire.JSONRPCResponse(jsonrpc="2.0", id=number, result=result)
+            if wrapped:
+                reply = wire.JSONRPCMessage(root=reply)
             await incoming.send(SessionMessage(reply))
 
         async def pump():

@@ -44,14 +44,16 @@ def stdio_blocker(project):
     )
 
 
-def check_http_binding(project, module):
+def check_http_binding(project, module, mcp_env=None):
     if not module or project.local_stdio != {module}:
         raise ValueError(
             "--mcp-http requires exactly one matching local MCP server module"
         )
-    if project.stdio_overrides:
+    if project.stdio_launch_override:
+        raise ValueError("--mcp-http cannot preserve cwd or dynamic launch overrides")
+    if project.stdio_env and mcp_env != "caller":
         raise ValueError(
-            "--mcp-http cannot preserve child environment or cwd overrides"
+            "--mcp-http cannot preserve child environment. Use --mcp-env caller only when the service independently supplies all child configuration."
         )
     if project.engine != "sdk" or project.target not in (
         "python",
@@ -60,7 +62,12 @@ def check_http_binding(project, module):
         "aws-image",
     ):
         raise ValueError("--mcp-http needs a Python SDK or SDK container target")
-    return f"{module} mapped to a caller-owned stateless MCP server via LIVETXT_MCP_RECEIPT_URL (no child process or environment forwarding)"
+    note = (
+        " Caller supplies all child configuration. Child env is discarded."
+        if mcp_env
+        else ""
+    )
+    return f"{module} mapped to a caller-owned stateless MCP server via LIVETXT_MCP_RECEIPT_URL (no child process or environment forwarding){note}"
 
 
 def append_blockers(project, binding):
@@ -93,6 +100,7 @@ def build(
     stdio_reads=(),
     stdio_service=None,
     mcp_http=None,
+    mcp_env=None,
     stdio_flags=(),
     stdio_unset=(),
 ):
@@ -261,6 +269,8 @@ def build(
         runtime = (
             Path(__file__).with_name("requests_sdk.py").read_text() + "\n" + runtime
         )
+    if mcp_env is not None and (mcp_env != "caller" or not mcp_http):
+        raise ValueError("--mcp-env caller requires --mcp-http MODULE")
     if mcp_http is not None:
         if (
             fixture_source
@@ -273,9 +283,9 @@ def build(
             raise ValueError(
                 "--mcp-http cannot be combined with local MCP flags, fixtures or offline execution"
             )
-        print(check_http_binding(project, mcp_http), file=sys.stderr)
+        print(check_http_binding(project, mcp_http, mcp_env), file=sys.stderr)
         runtime = (
-            f"MCP_HTTP_MODULE={mcp_http!r}\n"
+            f"MCP_HTTP_MODULE={mcp_http!r}\nMCP_CALLER_ENV={mcp_env == 'caller'!r}\n"
             + Path(__file__).with_name("mcp_http.py").read_text()
             + "\n"
             + runtime
@@ -494,7 +504,7 @@ def select_cloudflare(args):
             print("Guard:", warning, file=sys.stderr)
     blockers = list(dict.fromkeys(sdk.errors + sdk.replay_risks))
     if mapping is not None:
-        check_http_binding(sdk, mapping)
+        check_http_binding(sdk, mapping, getattr(args, "mcp_env", None))
     elif sdk.local_stdio:
         blockers.append(stdio_blocker(sdk))
     if args.plan and (incompatible or blockers):
@@ -503,7 +513,7 @@ def select_cloudflare(args):
     if incompatible:
         raise ValueError(portable.errors[0])
     if mapping is not None:
-        reason = check_http_binding(sdk, mapping)
+        reason = check_http_binding(sdk, mapping, getattr(args, "mcp_env", None))
         if args.requirements:
             if not args.requirements.is_file():
                 raise ValueError("Missing --requirements file")
@@ -683,6 +693,11 @@ def main():
         help="Simulated SDK dev only. Remove an application variable from one local MCP child.",
     )
     parser.add_argument(
+        "--mcp-env",
+        choices=["caller"],
+        help="Discard child env overrides when the caller supplies equivalent configuration on the mapped MCP server.",
+    )
+    parser.add_argument(
         "--mcp-http",
         metavar="MODULE",
         help="Replace one Python MCP child with a caller-owned signed stateless Streamable HTTP service on the SDK engine.",
@@ -737,6 +752,8 @@ def main():
     automatic = args.action == "deploy" and args.target is None and args.engine is None
     if args.plan and not automatic:
         parser.error("--plan requires deploy without --target or --engine")
+    if args.mcp_env and not args.mcp_http:
+        parser.error("--mcp-env caller requires --mcp-http MODULE")
     if automatic:
         try:
             reason = select_cloudflare(args)
@@ -908,7 +925,9 @@ def main():
             if args.shared_append is not None:
                 bind_append(project, args.shared_append)
             if args.mcp_http is not None:
-                project.warnings.append(check_http_binding(project, args.mcp_http))
+                project.warnings.append(
+                    check_http_binding(project, args.mcp_http, args.mcp_env)
+                )
             elif project.local_stdio:
                 project.errors.append(stdio_blocker(project))
             project.errors.extend(append_blockers(project, args.shared_append))
@@ -939,6 +958,7 @@ def main():
             stdio_reads=args.stdio_read,
             stdio_service=args.stdio_service,
             mcp_http=args.mcp_http,
+            mcp_env=args.mcp_env,
             stdio_flags=args.stdio_flag,
             stdio_unset=args.stdio_unset,
             offline_sdk=args.offline_sdk,

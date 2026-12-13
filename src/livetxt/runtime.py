@@ -1424,7 +1424,7 @@ async def unsupported_room_delete(turn, *args, **kwargs):
     turn.reject(Failure("Voice room deletion unavailable", 409))
 
 
-def http_adapter(turn, *, mcp=False):
+def http_adapter(turn, *, mcp=False, discovery=False):
     """A request-scoped HTTPX subset. Replayed responses never call fetch."""
 
     class HTTPError(HTTPToolFailure):
@@ -1515,6 +1515,10 @@ def http_adapter(turn, *, mcp=False):
             try:
                 return await self._request(*args, **kw)
             except Failure as exc:
+                if mcp and isinstance(exc, HTTPToolFailure):
+                    # The RPC layer distinguishes failed discovery from a
+                    # lost acknowledgement on a signed tool call.
+                    raise
                 turn.fail(exc)
             finally:
                 if slot is not None:
@@ -1625,6 +1629,8 @@ def http_adapter(turn, *, mcp=False):
                     reject_action("Actions require a JSON POST during a turn", 422)
 
             def restore(value):
+                if discovery and isinstance(value, dict) and "catalog_z" in value:
+                    value = unpack_catalog(value["catalog_z"])
                 if action:
                     if isinstance(value, dict):
                         reject_action(
@@ -1658,10 +1664,17 @@ def http_adapter(turn, *, mcp=False):
                 return Reply(*value)
 
             def remember(value):
+                stored = value
+                if (
+                    discovery
+                    and json.get("method") == "tools/list"
+                    and isinstance(value, list)
+                ):
+                    stored = pack_catalog(value)
                 if setup:
-                    turn.setup.append([key, value])
+                    turn.setup.append([key, stored])
                 else:
-                    tape.record("http", key, value)
+                    tape.record("http", key, stored)
                 return restore(value)
 
             if setup:
@@ -1694,6 +1707,14 @@ def http_adapter(turn, *, mcp=False):
                 h.update(auth)
             if mcp and isinstance(json, dict) and json.get("method") == "tools/call":
                 h.update(mcp_receipt_headers(turn, url, body.encode()))
+            elif discovery:
+                h.update(
+                    action_headers(
+                        turn.env.LIVETXT_ACTION_KEY,
+                        tape.request,
+                        _discovery_body(url, body.encode()),
+                    )
+                )
             if method not in ("GET", "HEAD"):
                 scope = "setup" if setup else ["input", tape.request["id"]]
                 h.setdefault("idempotency-key", digest([turn.identity, scope, n, key]))
@@ -2124,7 +2145,7 @@ def mcp_payload(resp, number, updates=None):
     return matches[0]
 
 
-def mcp_rpc(turn, client, url, headers):
+def mcp_rpc(turn, client, url, headers, *, discovery=False):
     async def rpc(method, params, number, updates=None):
         body = dict(jsonrpc="2.0", method=method, params=params)
         if number is not None:
@@ -2151,6 +2172,8 @@ def mcp_rpc(turn, client, url, headers):
                     Failure("MCP outcome unknown. Retry the same input ID.", 503)
                 )
             raise
+        if discovery and resp.status_code in (401, 403):
+            turn.reject(Failure("MCP authorization denied", 403))
         if signed:
             check_mcp_status(turn, resp.status_code)
         if not resp.is_success or "mcp-session-id" in resp.headers:
