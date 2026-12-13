@@ -8,7 +8,7 @@ import sys
 
 EDGE = """
 import { DurableObject } from 'cloudflare:workers';
-const keys = ["LIVETXT_ACTION_KEY","LIVETXT_ACTION_URL","LIVETXT_MCP_URL","LIVETXT_MCP_PROGRESS","LIVETXT_WARM_TRANSFER",
+const keys = ["LIVETXT_SESSION_KEY","LIVETXT_ACTION_KEY","LIVETXT_ACTION_URL","LIVETXT_MCP_URL","LIVETXT_MCP_PROGRESS","LIVETXT_WARM_TRANSFER",
               "LIVETXT_KEY","LIVETXT_TOKEN","OPENAI_API_KEY","LIVETXT_BASE_URL",
               "LIVETXT_PROVIDER_KEY","LIVETXT_MODEL","LIVEKIT_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"];
 export class LiveTxt extends DurableObject {
@@ -262,6 +262,9 @@ CMD ["main.handler"]
     for key in (
         "LIVETXT_KEY",
         "LIVETXT_TOKEN",
+        "LIVETXT_SESSION_KEY",
+        "LIVETXT_ACTION_KEY",
+        "LIVETXT_ACTION_URL",
         "LIVETXT_MODEL",
         "OPENAI_API_KEY",
         "LIVETXT_BASE_URL",

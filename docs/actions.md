@@ -60,3 +60,45 @@ Pass the original request bytes and headers. Return the indicated status and JSO
 - Treat agents as trusted application code. The HMAC authenticates the runtime to the service. It cannot establish that a user consented to an action. Avoid storing sensitive results in the readable turn journal.
 
 Run `python -m pytest -q tests/test_receipts.py` with the test dependencies and Wrangler installed. Both agent styles run on each engine using scripted inference and real loopback HTTP. Each case kills a writer process after commit, retries with changed arguments and an extra lookup, rejects a malformed acknowledgement, then recovers the original booking.
+
+## Bind text turns to an authenticated customer
+
+Use this option when a caller owns the customer relationship and can authorize each inbound message. It works on the portable and SDK engines. Existing agents can keep their tool signatures. The caller supplies an opaque text session identifier, and the action handler resolves it to an active principal. LiveTxt never translates it into a call SID.
+
+1. Generate an independent secret of at least 32 random bytes, encoded as hex. Configure it as `LIVETXT_SESSION_KEY` on the caller and runtime. Keep the existing bearer token, state key and action key separate. Enabling this key requires a signed header on every turn, including retries and streaming.
+2. Authenticate the inbound channel. Load the authorized tenant and customer from trusted records. Generate `secrets.token_hex(16)` once per conversation and persist it with the routing scope, principal, permissions and expiry. Do not reuse an identifier after a tenant, account or permission change. Use separate secrets per trust boundary.
+3. Hold the conversation lock, load the latest signed state and sign the final JSON request. Send it over HTTPS with the usual bearer credential.
+
+```python
+from livetxt.action_protocol import session_headers
+
+path = "/v1/sms"
+body = {
+    "conversation": conversation_id, "MessageSid": inbound_id,
+    "From": verified_sender, "To": verified_recipient, "Body": message,
+    "state": latest_state,
+}
+headers = session_headers(session_key, path, session_id, body)
+headers["Authorization"] = f"Bearer {token}"
+response = httpx.post(base_url + path, json=body, headers=headers)
+```
+
+The signature covers the route, identifier, expiry and canonical JSON request, including previous state. Default lifetime is 60 seconds, maximum 300 seconds. Re-sign retries with the same inbound ID and body. The header is short-lived and replayable until expiry. The caller must reject stale state, serialize competing turns, deduplicate deliveries and commit results atomically. An agent can read `ctx.job.text_session_id`. The identifier may appear in readable state. It is neither a secret nor proof of consent.
+
+4. When using signed actions, replace the plain authorization callback in the booking example with a lookup that runs inside the receipt transaction. This example assumes a unique active grant per scope, tenant-specific service and Unix expiry timestamps.
+
+```python
+from livetxt.receipts import TextBinding
+
+def authorize(db, scope):
+    row = db.execute(
+        "SELECT principal, session_id FROM grants "
+        "WHERE scope=? AND tenant=? AND active=1 AND expires_at > unixepoch()",
+        (scope, trusted_tenant),
+    ).fetchone()
+    return TextBinding(*row) if row else None
+```
+
+The runtime signs the session identifier into the action request. The service verifies the signature and current binding before applying a write or returning an existing receipt. Revocation at the service takes effect even while an inbound signature remains valid. Also enforce permissions and tenant membership in the business callback. A bound request with a plain principal callback, or an unbound request with a bound callback, is denied.
+
+This protocol covers the configured HTTP action endpoint. An independently launched MCP server with its own authentication still needs a compatible service binding. To exercise both engines locally, run `python -m pytest -q tests/test_text_session.py`.

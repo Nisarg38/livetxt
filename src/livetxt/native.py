@@ -140,7 +140,13 @@ async def native_request(data, previous, identity):
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN", "LIVETXT_DEV_KEY")
+        if k
+        not in (
+            "LIVETXT_KEY",
+            "LIVETXT_TOKEN",
+            "LIVETXT_DEV_KEY",
+            "LIVETXT_SESSION_KEY",
+        )
     }
     try:
         child = await asyncio.to_thread(

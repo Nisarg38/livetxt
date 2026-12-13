@@ -6,10 +6,23 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 
 from .action_protocol import _action_signature, conversation_scope
 
-__all__ = ["ActionConflict", "ActionDenied", "conversation_scope", "transact"]
+__all__ = [
+    "ActionConflict",
+    "ActionDenied",
+    "TextBinding",
+    "conversation_scope",
+    "transact",
+]
+
+
+@dataclass(frozen=True)
+class TextBinding:
+    principal: str
+    session_id: str
 
 
 class ActionConflict(Exception):
@@ -23,9 +36,10 @@ class ActionDenied(Exception):
 def transact(database, secret, headers, body, *, authorize, apply):
     """Verify a POST, resolve its principal, then commit a JSON result once.
 
-    authorize(connection, scope) must return a stable opaque principal string
-    from caller-controlled state or None to deny. apply(connection, principal,
-    payload) must use only this database transaction, without committing it.
+    authorize(connection, scope) returns a TextBinding for a signed text session,
+    a stable opaque principal string for unbound requests, or None to deny.
+    apply(connection, principal, payload) must use only this database
+    transaction, without committing it.
     """
     h = {k.lower(): v for k, v in headers.items()}
     scope, operation, request, signature = (
@@ -42,8 +56,13 @@ def transact(database, secret, headers, body, *, authorize, apply):
         for v in (scope, operation, request, signature)
     ):
         raise ActionDenied()
+    session = h.get("x-livetxt-session-id")
+    if session is not None and (
+        not isinstance(session, str) or not re.fullmatch("[0-9a-f]{32}", session)
+    ):
+        raise ActionDenied()
     if not hmac.compare_digest(
-        signature, _action_signature(secret, scope, operation, request, body)
+        signature, _action_signature(secret, scope, operation, request, body, session)
     ):
         raise ActionDenied()
     payload = json.loads(body)
@@ -53,6 +72,15 @@ def transact(database, secret, headers, body, *, authorize, apply):
     with closing(sqlite3.connect(database, timeout=10)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         principal = authorize(db, scope)
+        if isinstance(principal, TextBinding):
+            if not session or principal.session_id != session:
+                raise ActionDenied()
+            principal = principal.principal
+            # Keep the operation stable across rebinding but conflict on an
+            # existing receipt, even if the new session has the same principal.
+            request = hashlib.sha256((session + request).encode()).hexdigest()
+        elif session is not None:
+            raise ActionDenied()
         if not isinstance(principal, str) or not principal:
             raise ActionDenied()
         db.execute("""CREATE TABLE IF NOT EXISTS livetxt_receipts(

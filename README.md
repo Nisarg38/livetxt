@@ -88,7 +88,7 @@ For the real roomless LiveKit SDK on CPython, install `uv pip install -e '.[sdk]
 
 ## Compatibility and safety
 
-- The HTTP API accepts chat, webhook, SMS and WhatsApp inputs. Your application verifies channel signatures and delivers the replies. Direct Workers also support event streaming.
+- The HTTP API accepts chat, webhook, SMS and WhatsApp inputs. Your application verifies channel signatures and delivers the replies. Direct Workers also support event streaming. [Signed text sessions](docs/actions.md#bind-text-turns-to-an-authenticated-customer) let your caller bind each turn and its writes to a customer without creating a voice room.
 - The portable runtime switches between snapshots and bounded replay. The SDK engine replays. Tools and setup code can run more than once. Use downstream idempotency keys, serialize updates per conversation and atomically commit state with outbound messages. For caller-owned JSON writes, see [recovering a write after a lost response](docs/actions.md).
 - State is signed and readable. Keep it on a trusted server. Both modes cap conversations at 256 accepted requests or 500,000 encoded state characters, whichever comes first. Source changes can invalidate saved state.
 - RTC media, live call transfers, arbitrary native packages and long-lived background tasks require separate integration. Existing agents are not guaranteed to work unchanged.

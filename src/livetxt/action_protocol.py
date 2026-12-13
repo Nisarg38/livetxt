@@ -22,12 +22,14 @@ def conversation_scope(channel, conversation, sender, recipient):
     return _action_hash("livetxt.scope.v1", channel, conversation, sender, recipient)
 
 
-def _action_signature(secret, scope, operation, request, body):
+def _action_signature(secret, scope, operation, request, body, session=None):
     if not isinstance(secret, str) or len(secret.encode()) < 32:
         raise ValueError("Use a dedicated action secret of at least 32 bytes")
     parts = _action_hash(
         "livetxt.action.v1", scope, operation, request, hashlib.sha256(body).hexdigest()
     )
+    if session is not None:
+        parts = _action_hash("livetxt.bound-action.v1", parts, session)
     return hmac.new(secret.encode(), parts.encode(), "sha256").hexdigest()
 
 
@@ -39,11 +41,50 @@ def action_headers(secret, request, body):
     # silently acquire a new operation ID after an ambiguous commit.
     operation = _action_hash("livetxt.write.v1", scope, request["id"])
     fingerprint = _action_hash(request["input"], request.get("metadata", {}))
+    session = request.get("_text_session")
     return {
+        **({"x-livetxt-session-id": session} if session is not None else {}),
         "idempotency-key": operation,
         "x-livetxt-scope": scope,
         "x-livetxt-request": fingerprint,
         "x-livetxt-signature": _action_signature(
-            secret, scope, operation, fingerprint, body
+            secret, scope, operation, fingerprint, body, session
         ),
     }
+
+
+def _session_mac(secret, path, session, expires, request):
+    import re
+
+    if not isinstance(secret, str) or len(secret.encode()) < 32:
+        raise ValueError("Use a dedicated text session key of at least 32 bytes")
+    if not isinstance(session, str) or not re.fullmatch("[0-9a-f]{32}", session):
+        raise ValueError("Expected a random 16-byte hex session identifier")
+    message = _action_hash("livetxt.text.v1", path, session, expires, request)
+    return hmac.new(secret.encode(), message.encode(), "sha256").hexdigest()
+
+
+def session_headers(secret, path, session, request, *, ttl=60):
+    """Sign an exact JSON turn after authenticating the caller and loading its state."""
+    import time
+
+    if type(ttl) is not int or not 1 <= ttl <= 300:
+        raise ValueError("Expected a lifetime of 1 to 300 seconds")
+    expires = int(time.time()) + ttl
+    mac = _session_mac(secret, path, session, expires, request)
+    return {"X-Livetxt-Session": f"v1.{session}.{expires}.{mac}"}
+
+
+def _verify_session(secret, path, header, request):
+    import time
+
+    if not isinstance(header, str) or len(header) > 128 or not header.isascii():
+        raise ValueError("Invalid session")
+    version, session, stamp, signature = header.split(".")
+    now = int(time.time())
+    if version != "v1" or not stamp.isdecimal() or not now < int(stamp) <= now + 300:
+        raise ValueError("Invalid session")
+    expected = _session_mac(secret, path, session, int(stamp), request)
+    if not hmac.compare_digest(signature, expected):
+        raise ValueError("Invalid session")
+    return session

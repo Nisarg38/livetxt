@@ -1560,6 +1560,7 @@ def http_adapter(turn):
                     )
                 except ValueError:
                     reject_action("Configure a dedicated action signing key", 503)
+                h.pop("x-livetxt-session-id", None)
                 h.update(auth)
 
             def restore(value):
@@ -1568,6 +1569,8 @@ def http_adapter(turn):
                         reject_action(
                             "Action outcome unknown. Retry the same input ID.", 503
                         )
+                    if value[0] in (401, 403):
+                        reject_action("Action authorization denied", 403)
                     if value[0] == 409:
                         reject_action(
                             "Action conflicts with a committed operation", 409
@@ -3149,7 +3152,11 @@ class Turn:
             simulation_context=lambda: None,
             tagger=TextTagger(self),
             wait_for_participant=wait_for_participant,
-            job=Options(metadata=room.metadata, room=room),
+            job=Options(
+                metadata=room.metadata,
+                room=room,
+                text_session_id=self.data.get("_text_session"),
+            ),
             log_context_fields={},
             proc=Options(userdata={}),
             api=NS(
@@ -3284,9 +3291,10 @@ def sign(key, payload):
 
 def validate_request(data, key):
     previous = data.pop("state", None)
-    identity = digest(
-        [REVISION, data["channel"], data["conversation"], data["from"], data["to"]]
-    )
+    parts = [REVISION, data["channel"], data["conversation"], data["from"], data["to"]]
+    if "_text_session" in data:
+        parts.append(data["_text_session"])
+    identity = digest(parts)
     seen, version = {}, 0
     fingerprint = digest(
         dict(
@@ -3428,7 +3436,26 @@ class Default(WorkerEntrypoint):
                 encode(data)
             except (ValueError, OverflowError):
                 raise Failure("Invalid JSON number", 400)
+            session_key = getattr(self.env, "LIVETXT_SESSION_KEY", None)
+            proof = request.headers.get("X-Livetxt-Session")
+            session = None
+            if session_key is not None:
+                if (
+                    not isinstance(session_key, str)
+                    or len(session_key.encode()) < 32
+                    or session_key
+                    in (key, token, getattr(self.env, "LIVETXT_ACTION_KEY", None))
+                ):
+                    raise Failure("Configure a dedicated text session key", 503)
+                try:
+                    session = _verify_session(session_key, path, proof, data)
+                except ValueError:
+                    raise Failure("Missing, invalid or expired text session", 403)
+            elif proof is not None:
+                raise Failure("Text session verification is not configured", 503)
             data = normalize(data, path.split("/")[-1])
+            if session is not None:
+                data["_text_session"] = session
             if "model_frames" in data and not (
                 DEV and getattr(self.env, "SIMULATE", None)
             ):
