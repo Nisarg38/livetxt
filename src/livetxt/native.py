@@ -414,7 +414,7 @@ def sdk_modules(turn):
 
     local_stdio = "LOCAL_STDIO" in globals()
     mapped_stdio = "MCP_HTTP_MODULE" in globals()
-    requests_client = "install_requests" in globals()
+    http_clients = "install_requests" in globals() or "install_aiohttp" in globals()
     if local_stdio:
         turn.stdio_commands = {
             name: (
@@ -530,7 +530,7 @@ def sdk_modules(turn):
             if turn.fault or getattr(turn, "abort_generation", False):
                 return
             try:
-                if local_stdio or mapped_stdio or requests_client:
+                if local_stdio or mapped_stdio or http_clients:
                     await turn.settle_children()
                 context = [
                     [
@@ -1115,10 +1115,12 @@ def sdk_modules(turn):
         agent_session=proxy(agents.voice.agent_session, AgentSession=Session),
     )
 
-    if local_stdio or mapped_stdio or requests_client:
+    if local_stdio or mapped_stdio or http_clients:
         track_mcp_tasks(turn)
-    if requests_client:
+    if "install_requests" in globals():
         install_requests(turn)
+    if "install_aiohttp" in globals():
+        install_aiohttp(turn)
     if mapped_stdio:
         install_mcp_http(turn, proxy)
     elif local_stdio:

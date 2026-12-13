@@ -3021,7 +3021,11 @@ class Turn:
                 and resolved.startswith("requests.")
             ):
                 return imports(resolved, fromlist=("*",))
-            if ENGINE == "sdk" and resolved == "requests" and resolved in self.modules:
+            if (
+                ENGINE == "sdk"
+                and resolved in ("requests", "aiohttp")
+                and resolved in self.modules
+            ):
                 return self.modules[resolved]
             if ENGINE == "sdk" and resolved == "asyncio":
                 return self.modules["asyncio"]

@@ -131,6 +131,22 @@ def test_lost_ack(tmp_path, monkeypatch, target, engine, agent):
     exercise_recovery(tmp_path, monkeypatch, target, engine, agent, COMMON)
 
 
+def test_aiohttp_lost_ack(tmp_path, monkeypatch):
+    helper = """
+import aiohttp
+from livekit.agents import Agent, AgentServer, AgentSession, cli, function_tool
+async def book(quantity,lookup):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        if lookup:
+            response=await session.get(URL+"/check")
+            response.raise_for_status()
+        async with session.post(URL,json={"quantity":quantity}) as response:
+            response.raise_for_status()
+            return str((await response.json(content_type=None))["booking"])
+"""
+    exercise_recovery(tmp_path, monkeypatch, "python", "sdk", SERVER, helper)
+
+
 def test_requests_lost_ack(tmp_path, monkeypatch):
     helper = """
 import asyncio, requests

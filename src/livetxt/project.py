@@ -121,6 +121,7 @@ class Project:
         self.legacy_sse = False
         self.mcp_client = False
         self.requests_client = False
+        self.aiohttp_client = False
         self.local_stdio = set()
         self.stdio_import = False
         self.stdio_overrides = False
@@ -196,6 +197,13 @@ class Project:
             self.errors.append(
                 f"{where}: missing local module {name}. Check the project root and generated source files."
             )
+            return
+        if self.engine == "sdk" and name == "aiohttp":
+            if not self.aiohttp_client:
+                msg = f"{where}: SDK journals buffered aiohttp GET. JSON POST requires LIVETXT_ACTION_URL. Other operations and redirects reject the turn."
+                self.runtime_guards.append(msg)
+                self.warnings.append(msg)
+            self.aiohttp_client = True
             return
         if self.engine == "sdk" and name in ("requests", "requests.exceptions"):
             if not self.requests_client:

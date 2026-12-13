@@ -329,3 +329,7 @@ The adapter uses the same setup and turn journal as HTTPX. It returns buffered R
 Session clients, file uploads, arbitrary writes, redirects and overlapping calls are unsupported. An attempted redirect fails the turn unless `allow_redirects=False` requests the raw response. In a Requests-enabled bundle, overlapping journaled HTTP calls fail with 409. Synchronous calls block their calling thread. The adapter does not replace networking inside third-party packages.
 
 SDK builds also flag direct `.sip.create_sip_participant(...)` and `.sip.transfer_sip_participant(...)` calls, including calls on named clients. A text session can use another branch. Activating either operation rejects the turn with 409 before evaluating the call arguments.
+
+### Buffered aiohttp clients
+
+The SDK supports sequential `aiohttp.ClientSession` lookups with GET and JSON POST to the configured signed action endpoint. Use `async with session.get(...)` or `await session.get(...)`. Responses expose status, headers, buffered text, bytes, JSON and HTTP error handling. JSON decoding checks the response content type by default. The adapter accepts numeric timeouts or a total-only `ClientTimeout`. It rejects non-action POSTs, redirects followed automatically, overlapping requests and unsupported transport options. Streaming downloads, cookie persistence, uploads and websocket sessions require other bindings. Installed library internals continue to use their own networking.

@@ -251,6 +251,10 @@ def build(
                 ", ".join(overrides),
                 file=sys.stderr,
             )
+    if project.aiohttp_client:
+        runtime = (
+            Path(__file__).with_name("aiohttp_sdk.py").read_text() + "\n" + runtime
+        )
     if project.requests_client:
         runtime = (
             Path(__file__).with_name("requests_sdk.py").read_text() + "\n" + runtime

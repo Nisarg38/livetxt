@@ -172,3 +172,55 @@ def test_mixed_requests_and_httpx_refuse_overlap(tmp_path, monkeypatch):
         assert calls == [("http://127.0.0.1/first", asyncio.get_running_loop())]
 
     asyncio.run(check())
+
+
+def test_aiohttp_lookup_context_and_cold_replay():
+    source = (
+        SOURCE.replace(
+            "import requests\nfrom requests.exceptions import HTTPError",
+            "import aiohttp\nfrom aiohttp import ClientError as HTTPError",
+        )
+        .replace(
+            'resp = await asyncio.to_thread(requests.get, URL, params={"q":q})\n            resp.raise_for_status()\n            return resp.json()["value"] + resp.headers["X-Count"]',
+            """async with aiohttp.ClientSession() as client:
+                async with client.get(URL,params={"q":q}) as resp:
+                    resp.raise_for_status()
+                    return (await resp.json())["value"] + resp.headers["x-count"]""",
+        )
+        .replace("str(exc.response.status_code)", "str(exc.status)")
+    )
+    hits = []
+
+    class Store(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path.endswith("absent"):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-Count", str(len(hits)))
+            self.end_headers()
+            self.wfile.write(b'{"value":"item"}')
+
+    with HTTPServer(("127.0.0.1", 0), Store) as service:
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{service.server_port}/"
+            rows = run_agent(
+                f"URL={url!r}\n" + source,
+                engine="sdk",
+                turns=[query("a b"), query("absent")],
+            )
+            assert [status for status, _ in rows] == [200, 200], rows
+            assert [
+                e["output"]
+                for _, body in rows
+                for e in body["events"]
+                if e["type"] == "tool"
+            ] == ["item1", "404"]
+            assert hits == ["/?q=a+b", "/?q=absent"]
+        finally:
+            service.shutdown()
+            thread.join()
