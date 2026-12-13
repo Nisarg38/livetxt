@@ -32,6 +32,29 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | Additional state_tracking example | Pass | Pass |
 | Additional agent_transfer example | Pass | Pass |
 
+### CLI and container inference
+
+At `a86f3aa`, [cli_inference.py](../tests/core/cli_inference.py) exercised the unmodified transfer worker through authenticated `POST /v1/run`. Before the adapter fix, SDK 1.8.11 exhausted four attempts without sending a completion because the roomless context lacked `room.isconnected()`. This was invisible to the scripted model tests.
+
+| Target | Cold HTTP turns | Identical Chat Completions request bodies | Duplicate submissions with no extra completion |
+| --- | ---: | ---: | ---: |
+| CLI, SDK 1.8.11 | 4 | 4 | 4 |
+| CLI, SDK 1.9.2 | 4 | 4 | 4 |
+| Generated Docker image, SDK 1.8.11 | 4 | 4 | 4 |
+
+Each CLI process or container served one turn and its retry. Every run used synthetic credentials, disabled external networking and LiveKit's real `inference.LLM` with `LIVEKIT_INFERENCE_URL` pointing at a loopback HTTP fixture. The fixture supplied streaming responses. No model factory or plugin substitution supplied the text model. The independent continuous session used the same SDK version, the upstream `ShortAgent` class and the same inference model. Both hosts settled the initial greeting before the first input. The comparison checks every request body including prompts, tools and settings, projected history including tool outputs and both transfers, and the active class. It separately checks the opaque inference job header and original Unicode state ID. Hosted gateway authentication, model quality and network latency remain untested by this fixture.
+
+Run with the README’s pinned file and voice dependencies. Use SDK 1.8.11 for the image comparison to match the packaged version.
+
+```sh
+python tests/core/cli_inference.py agent_transfer.py
+livetxt package agent_transfer.py --out .livetxt/transfer
+docker build -t livetxt-transfer:local .livetxt/transfer
+python tests/core/cli_inference.py agent_transfer.py livetxt-transfer:local
+```
+
+Wrangler dry run also passed on this worker. This additional check uses the supplemental transfer example and leaves the archive count unchanged.
+
 ### Switching classes in both directions
 
 At `e439eca` we ran LiveKit’s [agent_transfer.py](https://github.com/livekit-examples/python-agents-examples/blob/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/agent_transfer/agent_transfer.py) unchanged. Its tool calls `session.update_agent()` directly. The file belongs to the Python examples repository, outside the 18-file SDK archive selection. SHA-256 was `8466d8264a7b671f70795945998d89fd9bd197f0ef499963e8a3319322c60324`.
@@ -244,4 +267,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 969 lines, SDK compatibility 510, ASGI 97, CLI and Cloudflare packaging 294. Total 1,870 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 969 lines, SDK compatibility 519, ASGI 97, CLI and Cloudflare packaging 294. Total 1,879 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
