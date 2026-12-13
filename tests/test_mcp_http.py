@@ -101,10 +101,22 @@ def test_caller_env_keeps_launch_guard(tmp_path, monkeypatch, extra):
         build(worker, "shop", target="python", engine="sdk", mcp_env="caller")
 
 
-@pytest.mark.parametrize("caller", [False, True])
-@pytest.mark.parametrize("release", [False, True])
-def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
+@pytest.mark.parametrize(
+    ("caller", "release", "route"),
+    [
+        (False, False, "run"),
+        (True, False, "run"),
+        (False, True, "run"),
+        (True, True, "run"),
+        (True, True, "sms"),
+        (True, True, "whatsapp"),
+    ],
+)
+def test_mapped_recovery(tmp_path, monkeypatch, release, caller, route):
     monkeypatch.chdir(tmp_path)
+    path = "/v1/" + route
+    channel = "http" if route == "run" else route
+    address = {} if route == "run" else {"From": "c", "To": "shop"}
     canary = secrets.token_hex(32)
     monkeypatch.setenv("CHILD_SETTING", canary)
     source = SOURCE
@@ -122,7 +134,11 @@ def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
         conn.execute("CREATE TABLE grants(scope,account,session)")
         conn.execute(
             "INSERT INTO grants VALUES(?,?,?)",
-            (conversation_scope("http", "c", "c", ""), "alice", sid),
+            (
+                conversation_scope(channel, "c", "c", address.get("To", "")),
+                "alice",
+                sid,
+            ),
         )
     with shop(
         db,
@@ -196,6 +212,7 @@ def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
 
             def send(status, item="tea", idx="1", state=None):
                 body = {
+                    **address,
                     "conversation": "c",
                     "id": idx,
                     "input": "order",
@@ -213,9 +230,9 @@ def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
                 if release:
                     del body["model_frames"]
                 r = httpx.post(
-                    host + "/v1/run",
+                    host + path,
                     json=body,
-                    headers=auth | session_headers(key, "/v1/run", sid, body),
+                    headers=auth | session_headers(key, path, sid, body),
                     timeout=90,
                     trust_env=False,
                 )
@@ -226,9 +243,10 @@ def test_mapped_recovery(tmp_path, monkeypatch, release, caller):
                 return r.json()
 
             forged = httpx.post(
-                host + "/v1/run",
+                host + path,
                 headers=auth,
                 json={
+                    **address,
                     "conversation": "c",
                     "id": "1",
                     "input": "order",

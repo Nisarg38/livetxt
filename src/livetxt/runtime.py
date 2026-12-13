@@ -2353,8 +2353,7 @@ class MCPToolset:
                     )
                 content = result.get("content")
                 if (
-                    result.get("isError")
-                    or not content
+                    not content
                     or not isinstance(content, list)
                     or any(
                         not isinstance(c, dict)
@@ -2364,6 +2363,8 @@ class MCPToolset:
                     )
                 ):
                     raise error("MCP invocation failed or returned non-text data")
+                if result.get("isError"):
+                    raise error("\n".join(part["text"] for part in content))
                 if len(content) == 1:
                     item = {
                         "type": "text",
@@ -3675,8 +3676,8 @@ def normalize(data, route):
             or data.get("cancel")
         ):
             raise Failure("Expected a mapped MCP tool name for a live turn", 400)
-        if "MCP_HTTP_MODULE" not in globals() or route != "run":
-            raise Failure("require_mcp_tool needs /v1/run and --mcp-http", 409)
+        if "MCP_HTTP_MODULE" not in globals() or route not in ("run", "sms", "whatsapp"):
+            raise Failure("require_mcp_tool needs run, sms or whatsapp and --mcp-http", 409)
     fields = {
         "require_mcp_tool",
         "conversation",

@@ -223,7 +223,7 @@ For a worker written against the older MCP client API, put `mcp==1.30.0` on its 
 - Set `LIVETXT_MCP_RECEIPT_URL` to the exact endpoint over HTTPS or IP loopback HTTP. Use a separate endpoint from `LIVETXT_ACTION_URL`. Leave `LIVETXT_MCP_URL` unset. Redirects and server-assigned MCP session IDs are rejected.
 - Configure distinct state, bearer, action and session secrets. Follow [signed text turns](#bind-text-turns-to-an-authenticated-customer), including in simulation. The mapping makes real requests even with scripted model frames. Use isolated test services.
 - During startup, signed discovery and application HTTP calls can complete in either order. LiveTxt replays each sequence independently. A missing or changed request within either sequence rejects the turn with HTTP 409. Keep discovery independent of application setup writes. Large catalogs are compressed against the first compressed catalog in the same signed conversation. This preserves the response order and content of each live check. Compression does not encrypt state or increase the state limit.
-- Without `--mcp-env caller`, initialization, ping and tool discovery are unsigned. Keep that catalog public and free of private data. Every tool call requires a signed turn after session startup. Validate private reads on the server. Use [transactional MCP receipts](#signed-mcp-mutations) for writes. Only one distinct write may commit per input ID. If business validation fails, raise an application exception inside the transaction to roll it back. Translate it outside the transaction into an MCP tool error so the model can correct its arguments. Returning an error as a committed receipt consumes the ID.
+- Without `--mcp-env caller`, initialization, ping and tool discovery are unsigned. Keep that catalog public and free of private data. Every tool call requires a signed turn after session startup. Validate private reads on the server. Use [transactional MCP receipts](#signed-mcp-mutations) for writes. Only one distinct write may commit per input ID. For deterministic argument errors use the validation exception below. Returning an error as a normal result commits it and consumes the ID.
 - The bridge checks the current catalog and input schema before dispatch. It supports a matching negotiated protocol version and rejects interactive extensions such as progress callbacks. It journals responses for cold replay. A retry after a lost acknowledgment still needs the service's atomic receipt and the same request ID.
 - The service owns any state previously held by the child, such as pending offers. The mapping does not migrate that state. Use the authenticated session and principal to isolate it. Keep signed state private because it can include tool results. A successful build alone cannot establish equivalence with the original server.
 
@@ -231,9 +231,31 @@ For a worker written against the older MCP client API, put `mcp==1.30.0` on its 
 
 For a server-owned bookkeeping tool that stores one session update per input, use `sync_mcp(db, secret, headers, body, tool="set_context", authorize=authorize, apply=apply)` from `livetxt.receipts`. Select the tool name from a fixed server policy. Bind the storage key to the verified session and owner. The transaction deduplicates by session, inbound operation and tool name. Changed arguments under that key conflict. This leaves the business receipt available for one order or other mutation. Never select the receipt policy from client flags or use session receipts for business writes. Each update commits independently, so a failed turn can leave a committed update. Retry with the same input ID.
 
+### Correcting invalid tool arguments
+
+Inside the caller service, raise `MCPValidationError` from the `transact_mcp` apply callback for deterministic argument errors. Use a safe message the model can see.
+
+```python
+from livetxt.receipts import MCPValidationError
+
+def apply_order(db, principal, payload):
+    quantity = payload["arguments"].get("quantity")
+    if type(quantity) is not int or quantity < 1:
+        raise MCPValidationError({
+            "isError": True,
+            "content": [{"type": "text", "text": "Enter a positive quantity."}],
+        })
+    db.execute("INSERT INTO orders(owner, quantity) VALUES (?, ?)", (principal, quantity))
+    return {"content": [{"type": "text", "text": "Order submitted."}]}
+```
+
+The helper rolls back the callback's SQLite changes and remembers the rejection separately. A corrected call may then commit once. If its acknowledgement is lost, the model can repeat the earlier rejected call and receive the same error before recovering the corrected receipt. Every request still needs an active grant. An unseen change after commit conflicts. Keep rejection records with their corresponding receipts for the entire retry window. Each input can retain eight distinct rejections of up to 16 KiB each. More distinct rejections conflict.
+
+Use this only when the error is fixed for the same principal, input and arguments throughout the retry window. The rejection is replayed immediately, even before a correction commits. If another tool could make the same arguments valid in this turn, handle that prerequisite separately. Reserve this exception for the business callback. It does not apply to session updates, queries or setup. Its result must have exactly `isError: true` and a nonempty `content` list of plain text blocks. Keep authorization and intent lookups read-only. If invalid arguments prevent deriving an intent key, return `None` from `intent_key` and reject them in `apply`. A callback must never commit its own transaction or perform external effects. SQLite cannot undo those. For transient failures, raise the original exception to roll back and handle it as a failed request. A previously rejected call alone does not establish whether a subsequent call committed. Reconcile ambiguous outcomes against the caller's ledger before accepting new state.
+
 ### Requiring a mapped tool on a specific turn
 
-If the caller knows an accepted order must reach the service, include `"require_mcp_tool": "order"` in the signed JSON body of `POST /v1/run`. The name refers to the mapped MCP server tool, which may differ from the model-facing function name. The SDK checks for a completed call with a successful MCP result in the live turn. Model text, replayed calls, a successful lookup with another name and MCP error results do not satisfy it. A missing acknowledgement returns HTTP 409 without new state or messages. An identical duplicate of an accepted turn with its returned state still uses normal deduplication.
+If the caller knows an accepted order must reach the service, include `"require_mcp_tool": "order"` in the signed JSON body of `POST /v1/run`, `/v1/sms` or `/v1/whatsapp`. The name refers to the mapped MCP server tool, which may differ from the model-facing function name. The SDK checks for a completed call with a successful MCP result in the live turn. Model text, replayed calls, a successful lookup with another name and MCP error results do not satisfy it. A missing acknowledgement returns HTTP 409 without new state or messages. An identical duplicate of an accepted turn with its returned state still uses normal deduplication.
 
 This optional check does not force the model to act, validate the order details or prove a database commit. Require it only when the caller can identify a mandatory operation before inference. A clarification or validation response without that operation will also be withheld. Verify the service receipt before retrying an ambiguous write and reuse the same input ID. The service must still authorize and deduplicate mutations. Other transports and bundles reject this option.
 

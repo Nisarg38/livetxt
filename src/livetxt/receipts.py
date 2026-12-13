@@ -20,6 +20,7 @@ from .action_protocol import (
 __all__ = [
     "ActionConflict",
     "ActionDenied",
+    "MCPValidationError",
     "TextBinding",
     "conversation_scope",
     "discover_mcp",
@@ -43,6 +44,38 @@ class ActionConflict(Exception):
 
 class ActionDenied(Exception):
     """Authentication or caller authorization failed."""
+
+
+class MCPValidationError(Exception):
+    """Reject this argument set without consuming the turn's business receipt.
+
+    Raise only in transact_mcp's apply callback for deterministic validation
+    errors. Supply the complete, caller-safe MCP error result.
+    """
+
+    def __init__(self, result):
+        if not isinstance(result, dict) or result.get("isError") is not True:
+            raise ValueError("Expected an MCP isError result")
+        content = result.get("content")
+        if (
+            not isinstance(content, list)
+            or not content
+            or any(
+                not isinstance(part, dict)
+                or part.get("type") != "text"
+                or not isinstance(part.get("text"), str)
+                or not part["text"].strip()
+                or set(part) - {"type", "text"}
+                for part in content
+            )
+        ):
+            raise ValueError("Expected nonempty MCP text error content")
+        if set(result) - {"content", "isError"}:
+            raise ValueError("Only text validation errors are supported")
+        self.result = json.dumps(result, allow_nan=False, separators=(",", ":"))
+        if len(self.result.encode()) > 16384:
+            raise ValueError("MCP validation result exceeds 16 KiB")
+        super().__init__("MCP argument validation failed")
 
 
 def transact(
@@ -112,7 +145,8 @@ def transact_mcp(database, secret, headers, body, *, authorize, apply, intent_ke
 
     authorize(db, scope, session_id) returns the active TextBinding or None.
     apply(db, principal, payload) receives only name and arguments and returns
-    the JSON tool result. intent_key follows transact. Attach the current JSON-RPC ID outside the transaction.
+    the JSON tool result. Raise MCPValidationError for a replayable rejection.
+    intent_key follows transact. Attach the current JSON-RPC ID outside the transaction.
     """
     return _transaction(
         database, secret, headers, body, authorize, apply, True, True, intent_key
@@ -325,11 +359,41 @@ def _transaction(
             (operation,),
         ).fetchone()
         if row:
-            if row[:3] != (principal, request, content):
+            if row[:2] != (principal, request):
                 raise ActionConflict()
-            return json.loads(row[3])
+            if row[2] == content:
+                return json.loads(row[3])
+        business_call = mcp and sync_tool is None
+        # Both HTTP actions and MCP mutations claim the same inbound write slot.
+        # An HTTP retry cannot replace an in-progress MCP correction.
+        if business_call or (not mcp and setup_endpoint is None):
+            db.execute("""CREATE TABLE IF NOT EXISTS livetxt_rejections(
+                operation TEXT NOT NULL, principal TEXT NOT NULL, request TEXT NOT NULL,
+                content TEXT NOT NULL, result TEXT NOT NULL,
+                PRIMARY KEY(operation, content))""")
+            rejected = db.execute(
+                "SELECT principal,request,content FROM livetxt_rejections WHERE operation=?",
+                (operation,),
+            ).fetchall()
+            if any(
+                not business_call or (owner, fingerprint) != (principal, request)
+                for owner, fingerprint, _ in rejected
+            ):
+                raise ActionConflict()
+            # Cold recovery can revisit a validation error before replaying the
+            # corrected call, even after its business receipt has committed.
+            if any(item[2] == content for item in rejected):
+                error = db.execute(
+                    "SELECT result FROM livetxt_rejections WHERE operation=? AND content=?",
+                    (operation, content),
+                ).fetchone()
+                return json.loads(error[0])
+        if row:
+            raise ActionConflict()
         # Reserve an independent per-message receipt even on a business
         # duplicate. A later changed retry cannot bypass the inbound ID fence.
+        if business_call:
+            db.execute("SAVEPOINT livetxt_apply")
         intent = intent_key(db, principal, payload) if intent_key else None
         prior = None
         if intent is not None:
@@ -354,9 +418,21 @@ def _transaction(
                 raise ActionConflict()
             result = prior[1]
         else:
-            result = json.dumps(
-                apply(db, principal, payload), allow_nan=False, separators=(",", ":")
-            )
+            try:
+                value = apply(db, principal, payload)
+            except MCPValidationError as exc:
+                if not business_call:
+                    raise
+                db.execute("ROLLBACK TO livetxt_apply")
+                db.execute("RELEASE livetxt_apply")
+                if len(rejected) >= 8:
+                    raise ActionConflict()
+                db.execute(
+                    "INSERT INTO livetxt_rejections VALUES(?,?,?,?,?)",
+                    (operation, principal, request, content, exc.result),
+                )
+                return json.loads(exc.result)
+            result = json.dumps(value, allow_nan=False, separators=(",", ":"))
             # Leave room for the JSON-RPC envelope, including its current
             # transport ID. Servers should use compact JSON serialization.
             if len(result.encode()) > (96000 if mcp else 100000) or not isinstance(
@@ -369,6 +445,8 @@ def _transaction(
                 db.execute(
                     "INSERT INTO livetxt_intents VALUES(?,?,?)", (key, content, result)
                 )
+        if business_call:
+            db.execute("RELEASE livetxt_apply")
         db.execute(
             "INSERT INTO livetxt_receipts VALUES(?,?,?,?,?)",
             (operation, principal, request, content, result),

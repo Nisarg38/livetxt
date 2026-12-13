@@ -17,6 +17,7 @@ from livetxt.action_protocol import conversation_scope, session_headers
 from livetxt.receipts import (
     ActionConflict,
     ActionDenied,
+    MCPValidationError,
     TextBinding,
     discover_mcp,
     query_mcp,
@@ -76,6 +77,16 @@ def shop(
 
     def apply(conn, owner, params):
         assert params["name"] == "order"
+        if params["arguments"]["item"] == "unavailable":
+            raise MCPValidationError(
+                {
+                    "isError": True,
+                    "content": [
+                        {"type": "text", "text": "Item unavailable."},
+                        {"type": "text", "text": "Select another item."},
+                    ],
+                }
+            )
         row = conn.execute(
             "INSERT INTO orders VALUES(?,?)", (owner, params["arguments"]["item"])
         )
@@ -481,3 +492,66 @@ def test_invalid_receipt_configuration(engine, mode):
     )
     assert status == (409 if mode == "legacy" else 503), result
     assert "state" not in result
+
+
+@pytest.mark.parametrize("target", ["workers", "python"])
+def test_mcp_validation_message(tmp_path, monkeypatch, target):
+    key = secrets.token_hex(32)
+    secret = secrets.token_hex(32)
+    sid = secrets.token_hex(16)
+    db = tmp_path / "shop.db"
+    scope = conversation_scope("http", "c", "c", "")
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE orders(owner,item)")
+        conn.execute("CREATE TABLE grants(scope,account,session)")
+        conn.execute("INSERT INTO grants VALUES(?,?,?)", (scope, "account", sid))
+    with (
+        shop(db, secret, disconnect=False) as (
+            remote,
+            _writes,
+            _reads,
+        ),
+        runner(
+            tmp_path,
+            monkeypatch,
+            SOURCE,
+            target,
+            {
+                "APP_URL": remote,
+                "LIVETXT_SESSION_KEY": key,
+                "LIVETXT_ACTION_KEY": secret,
+                "LIVETXT_MCP_RECEIPT_URL": remote,
+            },
+        ) as url,
+    ):
+
+        def sign(body, session=sid):
+            return session_headers(key, "/v1/run", session, body)
+
+        def send(body, headers, status):
+            r = httpx.post(url, json=body, headers=headers, timeout=90)
+            assert r.status_code == status, r.text[:300]
+            if status != 200:
+                assert "state" not in r.json() and "events" not in r.json()
+            return r.json()
+
+        body = {
+            "id": "one",
+            "conversation": "c",
+            "input": "order",
+            "model_frames": [
+                {"name": "order", "args": {"item": "unavailable"}},
+                {"name": "order", "args": {"item": "tea"}},
+                "done",
+            ],
+        }
+        result = send(body, sign(body), 200)
+        rejected, accepted = [e for e in result["events"] if e["type"] == "tool"]
+        assert (
+            rejected["is_error"]
+            and rejected["output"] == "Item unavailable.\nSelect another item."
+        )
+        assert not accepted["is_error"] and "saved-1" in accepted["output"]
+        assert result["messages"] == ["done"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT * FROM orders").fetchall() == [("account", "tea")]
