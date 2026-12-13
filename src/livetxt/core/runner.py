@@ -8,8 +8,8 @@ from .compat import open_worker
 from .state import Unsupported, events, snapshot
 
 
-async def execute(file, request, prior=None, model=None):
-    session = await open_worker(file, request, prior, model)
+async def execute(file, request, prior=None, model_factory=None):
+    session = await open_worker(file, request, prior, model_factory)
     seen = {i.id for i in session.history.items} if prior else set()
     if request["input"]:
         await session.run(user_input=request["input"])
@@ -31,9 +31,9 @@ async def execute(file, request, prior=None, model=None):
 
 
 def main():
-    file, request, prior = json.load(sys.stdin)
+    file, request, prior, factory = json.load(sys.stdin)
     try:
-        result = asyncio.run(execute(Path(file), request, prior))
+        result = asyncio.run(execute(Path(file), request, prior, factory))
         raw = json.dumps(result, allow_nan=False)
     except Exception as exc:
         raw = json.dumps({"failure": type(exc).__name__, "detail": str(exc)[:360]})

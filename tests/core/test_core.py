@@ -96,6 +96,12 @@ def test_request_id_and_process_boundary(tmp_path, monkeypatch):
         source.replace(
             "return ctx.userdata.count",
             '''import os, livetxt
+        from livekit.agents import get_job_context
+        job=get_job_context(required=False)
+        assert job is get_job_context() and job.job.id==livetxt.request_id()
+        local=job.room.local_participant
+        await local.set_attributes({"role":"tester"})
+        assert local.attributes["role"]=="tester"
         assert "LIVETXT_KEY" not in os.environ
         assert "livetxt.runtime" not in __import__("sys").modules
         return f"{livetxt.request_id()}/{os.getpid()}"''',
@@ -233,3 +239,69 @@ def test_sdk_private_access_is_quarantined():
                 and not attr.endswith("__")
             ):
                 assert ast.unparse(node) == "os._exit", (path.name, ast.unparse(node))
+
+
+def test_rebuilt_readonly_dependency(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (ROOT / "examples/local/worker.py").read_text()
+    worker.write_text(
+        source.replace(
+            "@dataclass\nclass Counter:",
+            """
+import os
+from dataclasses import field
+class Catalog:
+    def __init__(self):
+        self.contents=os.environ["CATALOG"]
+    @classmethod
+    def from_bytes(cls,data):
+        raise AssertionError("Use the newly initialized instance")
+    def serialize(self):
+        return self.contents.encode()
+@dataclass
+class Counter:
+    catalog:Catalog=field(default_factory=Catalog)""",
+        ).replace(
+            "ctx.userdata.count += 1",
+            '''ctx.userdata.count += 1
+        if os.getenv("MUTATE"): ctx.userdata.catalog.contents="changed"''',
+        )
+    )
+    key = secrets.token_bytes()
+    first = dict(id="one", conversation="a", input="read")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("CATALOG", "sensitive catalog data")
+        result = run_turn(worker, first, key=key)
+        assert "sensitive catalog data" not in json.dumps(result)
+        second = dict(first, id="two", state=result["state"])
+        assert (
+            run_turn(worker, second, key=key)["state"]["memory"]["userdata"]["count"]
+            == 2
+        )
+        env.setenv("MUTATE", "1")
+        with pytest.raises(TurnError, match="changed during") as error:
+            run_turn(worker, second, key=key)
+        assert error.value.status == 422
+        env.delenv("MUTATE")
+        env.setenv("CATALOG", "different")
+        with pytest.raises(TurnError, match="differs from signed") as error:
+            run_turn(worker, second, key=key)
+        assert error.value.status == 422
+
+
+def test_recording_options_are_refused(tmp_path):
+    from livetxt.core import TurnError, run_turn
+
+    path = tmp_path / "worker.py"
+    path.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace("room=ctx.room", "room=ctx.room,record={'audio':True}")
+    )
+    with pytest.raises(TurnError, match="Recording") as err:
+        run_turn(
+            path, dict(id="a", conversation="b", input="hi"), key=secrets.token_bytes()
+        )
+    assert err.value.status == 422

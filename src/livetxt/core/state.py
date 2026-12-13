@@ -1,4 +1,6 @@
 import dataclasses
+import hashlib
+import inspect
 import json
 from typing import get_type_hints
 
@@ -43,6 +45,33 @@ def userdata(value, saved=DUMP):
         ) from exc
 
 
+def dependency(value):
+    """Only rebind a freshly constructed, byte-identical resource."""
+    if not (
+        callable(getattr(type(value), "from_bytes", None))
+        and callable(getattr(type(value), "serialize", None))
+    ):
+        return None
+    if inspect.iscoroutinefunction(type(value).serialize):
+        raise Unsupported("Resource serialization must be synchronous")
+    raw = value.serialize()
+    if not isinstance(raw, bytes):
+        raise Unsupported("Expected bytes from userdata resource serializer")
+    return {"resource": name(value), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def resources(data):
+    if not dataclasses.is_dataclass(data):
+        return {}
+    found = {}
+    for field in dataclasses.fields(data):
+        value = getattr(data, field.name)
+        stamp = dependency(value) or resources(value)
+        if stamp:
+            found[field.name] = stamp
+    return found
+
+
 def convert(value, saved):
     if saved is None:
         return None
@@ -51,11 +80,21 @@ def convert(value, saved):
         fields = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
         hints = get_type_hints(type(value))
         if saved is DUMP:
-            return {k: userdata(v) for k, v in fields.items() if not callable(v)}
+            return {
+                k: dependency(v) or userdata(v)
+                for k, v in fields.items()
+                if not callable(v)
+            }
         for k, v in fields.items():
             if callable(v):
                 if k in saved:
                     raise Unsupported("Userdata callback changed")
+                continue
+            if (stamp := dependency(v)) is not None:
+                if stamp != saved[k]:
+                    raise Unsupported(
+                        "Rebuilt userdata resource differs from signed state"
+                    )
                 continue
             restored = (
                 userdata(v, saved[k])
@@ -77,6 +116,10 @@ def snapshot(session):
     if isinstance(agent, agents.AgentTask):
         raise Unsupported("A suspended task requires a live session")
     data = data_of(session)
+    if resources(data) != session.text_resources:
+        raise Unsupported(
+            "A userdata resource changed during the turn. Persist writes in your backend."
+        )
     for item in agent.chat_ctx.items:
         if item.type == "message" and any(
             not isinstance(part, str) for part in item.content

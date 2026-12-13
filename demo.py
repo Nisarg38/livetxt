@@ -1,13 +1,10 @@
 """Cold restart demo. The upstream agent file is never rewritten."""
 
 import argparse
-import asyncio
 import hashlib
 import json
 import os
 import secrets
-import subprocess
-import sys
 from pathlib import Path
 
 SHA = "a5ef7a2ed1d6015412cef628e18beff21b291208f0241a60859493f34f863602"
@@ -28,39 +25,67 @@ TURNS = [
 ]
 
 
-def process():
-    from livetxt.core.runner import execute
+def script():
+    from livekit.agents import APIConnectOptions, llm
 
-    path, request, prior, provider, model_name = json.load(sys.stdin)
-    if provider:
+    class Model(llm.LLM):
+        frames = []
+        missing = False
+
+        def chat(self, *, chat_ctx, tools=None, **kw):
+            return Stream(
+                self,
+                chat_ctx=chat_ctx,
+                tools=tools or [],
+                conn_options=kw.get("conn_options", APIConnectOptions()),
+            )
+
+    class Stream(llm.LLMStream):
+        async def _run(self):
+            if not self._llm.frames:
+                self._llm.missing = True
+                return
+            f = self._llm.frames.pop(0)
+            delta = (
+                llm.ChoiceDelta(content=f)
+                if isinstance(f, str)
+                else llm.ChoiceDelta(
+                    tool_calls=[
+                        llm.FunctionToolCall(
+                            name=f["name"],
+                            arguments=json.dumps(f["args"]),
+                            call_id=os.urandom(8).hex(),
+                        )
+                    ]
+                )
+            )
+            self._event_ch.send_nowait(llm.ChatChunk(id="answer", delta=delta))
+
+    return Model()
+
+
+def create_model(*args, **kwargs):
+    from livetxt import request_id
+
+    if os.getenv("DEMO_PROVIDER"):
         from livekit.plugins import openai
 
-        model = openai.responses.LLM(
+        return openai.responses.LLM(
             use_websocket=False,
             store=False,
             parallel_tool_calls=False,
             max_output_tokens=768,
-            model=model_name,
+            model=os.environ["DEMO_PROVIDER"],
             api_key=os.environ["OPENAI_API_KEY"],
             base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
-    else:
-        sys.path.insert(0, str(Path(__file__).parent / "tests" / "core"))
-        from gate import script
-
-        model = script()
-        model.frames = TURNS[int(request["id"])][1].copy()
-    result = asyncio.run(
-        asyncio.wait_for(execute(Path(path), request, prior, model), timeout=60)
-    )
-    if not provider and (model.missing or model.frames):
-        raise RuntimeError("Script and SDK model requests did not match")
-    print("\nDEMO " + json.dumps(result), flush=True)
-    os._exit(0)
+    model = script()
+    model.frames = TURNS[int(request_id())][1].copy()
+    return model
 
 
 def main():
-    from livetxt.core.api import run
+    from livetxt.core import run_turn
 
     parser = argparse.ArgumentParser()
     parser.add_argument("worker", type=Path)
@@ -73,38 +98,26 @@ def main():
     if args.provider and not os.getenv("OPENAI_API_KEY"):
         parser.error("Supply OPENAI_API_KEY for --provider")
 
-    def invoke(path, request, prior):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("LIVETXT_", "LIVEKIT_"))
-            and (args.provider or not k.startswith("OPENAI_"))
-        }
-        env["PYTHON_DOTENV_DISABLED"] = "1"
-        p = subprocess.run(
-            [sys.executable, __file__, "child"],
-            cwd=worker.parent,
-            env=env,
-            input=json.dumps([str(path), request, prior, args.provider, args.model]),
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-            timeout=90,
-        )
-        return json.loads(p.stdout.rsplit("\nDEMO ", 1)[1])
-
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    if args.provider:
+        os.environ["DEMO_PROVIDER"] = args.model
+    else:
+        os.environ.pop("DEMO_PROVIDER", None)
+        for k in list(os.environ):
+            if k.startswith(("OPENAI_", "LIVEKIT_")):
+                os.environ.pop(k)
     state = None
     key = secrets.token_bytes(32)
     seen = set()
     for i, (text, _) in enumerate(TURNS):
-        status, out = run(
+        out = run_turn(
             worker,
-            key,
             dict(conversation="demo", id=str(i), input=text, state=state),
-            invoke,
+            key=key,
+            model_factory=__file__,
         )
-        if status != 200:
-            raise RuntimeError(out)
+        if not out["messages"]:
+            raise RuntimeError("No assistant reply")
         state = out["state"]
         print(f"Turn {i + 1} | {text}")
         for e in out["events"]:
@@ -124,7 +137,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["child"]:
-        process()
-    else:
-        main()
+    main()

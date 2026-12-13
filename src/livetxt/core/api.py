@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from functools import partial
 from pathlib import Path
 
 
@@ -22,7 +23,7 @@ def digest(data):
     return hashlib.sha256(encode(data)).hexdigest()
 
 
-def child(worker, request, memory):
+def child(worker, request, memory, *, model_factory=None):
     env = {
         k: v for k, v in os.environ.items() if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN")
     }
@@ -30,7 +31,7 @@ def child(worker, request, memory):
         [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
         env=env,
         cwd=worker.parent,
-        input=encode([str(worker), request, memory]),
+        input=encode([str(worker), request, memory, model_factory]),
         stdout=subprocess.PIPE,
         timeout=90,
     )
@@ -155,7 +156,7 @@ class TurnError(Exception):
         self.status = status
 
 
-def run_turn(worker, request, *, key: bytes, cache=None):
+def run_turn(worker, request, *, key: bytes, cache=None, model_factory=None):
     """Run one turn using the /v1/run JSON contract, raising TurnError on refusal."""
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
@@ -168,7 +169,16 @@ def run_turn(worker, request, *, key: bytes, cache=None):
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(422, str(exc)) from exc
     try:
-        status, result = run(path, key, request, cache=cache)
+        factory = (
+            str(Path(model_factory).resolve(strict=True)) if model_factory else None
+        )
+        status, result = run(
+            path,
+            key,
+            request,
+            invoke=partial(child, model_factory=factory),
+            cache=cache,
+        )
     except subprocess.TimeoutExpired as exc:
         raise TurnError(504, "Worker turn timed out") from exc
     except (RuntimeError, ValueError, OSError) as exc:

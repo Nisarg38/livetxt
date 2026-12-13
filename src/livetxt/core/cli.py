@@ -50,6 +50,15 @@ def package(worker, root):
                     elif base.with_suffix(".py").is_file():
                         pending.append(base.with_suffix(".py"))
                 if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "glob"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "*.md"
+                ):
+                    pending.extend(file.parent.glob("*.md"))
+                if (
                     isinstance(node, ast.Constant)
                     and isinstance(node.value, str)
                     and node.value.endswith(".md")

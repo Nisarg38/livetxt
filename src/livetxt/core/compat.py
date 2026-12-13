@@ -5,6 +5,7 @@ import importlib
 import inspect
 import json
 import os
+import runpy
 import sys
 import warnings
 from types import ModuleType
@@ -14,7 +15,7 @@ from typing import TypeVar
 from livekit import agents
 from livekit.agents import llm
 
-from .state import Unsupported, data_of, name, userdata
+from .state import Unsupported, data_of, name, resources, userdata
 
 
 async def noop(*args, **kwargs):
@@ -90,7 +91,7 @@ class Media:
         raise Unsupported("Background audio requires a live room")
 
 
-async def open_worker(file, request, prior=None, model=None):
+async def open_worker(file, request, prior=None, model_factory=None):
     # These bindings exist only inside this single-request child process.
     os.environ["LIVETXT_REQUEST_ID"] = request["id"]
     captured = []
@@ -143,11 +144,14 @@ async def open_worker(file, request, prior=None, model=None):
             return await super()._update_activity(agent, **kw)
 
         async def start(self, agent, **options):
-            if options.get("record") is True:
-                raise Unsupported("Recording requires a live room")
+            record = options.get("record", False)
+            if record is not False and record is not agents.NOT_GIVEN:
+                errors.append("Recording requires a live room")
+                raise Unsupported(errors[-1])
             if sessions:
                 raise Unsupported("Expected exactly one AgentSession")
             sessions.append(self)
+            self.text_resources = resources(data_of(self))
             if prior:
                 try:
                     agent, self.userdata = await restore(agent, data_of(self), prior)
@@ -182,16 +186,22 @@ async def open_worker(file, request, prior=None, model=None):
         def generate_reply(self, **kwargs):
             return self._speech(super().generate_reply, **kwargs)
 
-    if model is not None:
-        agents.inference.LLM = lambda **kw: model
+    if model_factory:
+        factory = runpy.run_path(model_factory)["create_model"]
+        agents.inference.LLM = factory
     agents.AgentSession = agents.voice.AgentSession = (
         agents.voice.agent_session.AgentSession
     ) = TextSession
     agents.cli.run_app = lambda server, **kw: captured.append(server)
     agents.inference.STT = agents.inference.TTS = agents.BackgroundAudioPlayer = Media
-    agents.get_job_context = agents.job.get_job_context = lambda required=True: (
-        ctx if required else None
-    )
+    ctx = None
+
+    def current_job(*, required=True):
+        if ctx is None and required:
+            raise RuntimeError("No active job")
+        return ctx
+
+    agents.get_job_context = agents.job.get_job_context = current_job
     if importlib.util.find_spec("livekit.plugins") is None:
         # The base SDK has no plugins namespace until the first plugin is installed.
         import livekit
@@ -231,8 +241,24 @@ async def open_worker(file, request, prior=None, model=None):
         prewarm(proc)
     metadata = json.dumps(request.get("metadata", {}))
     sender = NS(identity=request.get("from") or request["conversation"], attributes={})
-    local = NS(set_attributes=noop, register_rpc_method=lambda *a, **k: lambda fn: fn)
+
+    async def set_attributes(attrs):
+        warnings.warn(
+            "Local participant attributes are turn-local in text mode.", stacklevel=2
+        )
+        for key, value in attrs.items():
+            if value:
+                local.attributes[key] = value
+            else:
+                local.attributes.pop(key, None)
+
+    local = NS(
+        attributes={},
+        set_attributes=set_attributes,
+        register_rpc_method=lambda *a, **k: lambda fn: fn,
+    )
     room = NS(
+        sid="",
         name=request["conversation"],
         metadata=metadata,
         local_participant=local,
@@ -244,6 +270,7 @@ async def open_worker(file, request, prior=None, model=None):
         return sender
 
     ctx = NS(
+        _telemetry_state=None,
         log_context_fields={},
         room=room,
         api=Unavailable(),

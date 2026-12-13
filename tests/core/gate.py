@@ -98,42 +98,10 @@ def steps(key):
 
 
 def script():
-    from livekit.agents import llm
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from demo import script as make_model
 
-    class Model(llm.LLM):
-        frames = []
-        missing = False
-
-        def chat(self, *, chat_ctx, tools=None, **kw):
-            return Stream(
-                self,
-                chat_ctx=chat_ctx,
-                tools=tools or [],
-                conn_options=kw["conn_options"],
-            )
-
-    class Stream(llm.LLMStream):
-        async def _run(self):
-            if not self._llm.frames:
-                self._llm.missing = True
-                return
-            f = self._llm.frames.pop(0)
-            delta = (
-                llm.ChoiceDelta(content=f)
-                if isinstance(f, str)
-                else llm.ChoiceDelta(
-                    tool_calls=[
-                        llm.FunctionToolCall(
-                            name=f["name"],
-                            arguments=json.dumps(f["args"]),
-                            call_id=os.urandom(8).hex(),
-                        )
-                    ]
-                )
-            )
-            self._event_ch.send_nowait(llm.ChatChunk(id="answer", delta=delta))
-
-    return Model()
+    return make_model()
 
 
 async def reference(file, seq, model):
@@ -227,6 +195,11 @@ async def reference(file, seq, model):
                     for f in dataclasses.fields(v)
                     if not callable(getattr(v, f.name))
                 }
+            if hasattr(v, "serialize") and hasattr(type(v), "from_bytes"):
+                return dict(
+                    resource=f"{type(v).__module__}:{type(v).__qualname__}",
+                    sha256=hashlib.sha256(v.serialize()).hexdigest(),
+                )
             return TypeAdapter(type(v)).dump_python(v, mode="json")
 
         row = dict(
@@ -382,6 +355,15 @@ def exercise(file, key):
         assert any(e[0] == "output" and "70°F" in e[2] for e in rows[0]["events"]), (
             rows[0]["events"]
         )
+    if key.startswith("hotel_"):
+        policy = (
+            (file.parent / "policies/cancellation.md")
+            .read_text()
+            .partition("\n")[2]
+            .strip()
+        )
+        assert any(e[0] == "output" and e[2] == policy for e in rows[0]["events"])
+        assert rows[0]["userdata"]["db"] == rows[1]["userdata"]["db"]
     expected = isolated(file, "reference", seq)
     assert before == file.read_bytes()
     if key.startswith("drive_thru"):

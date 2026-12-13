@@ -9,12 +9,17 @@ The supported unit is a completed text turn. The runtime snapshots the current a
 | SIP dial, transfer, Twilio connector transfer, room control | Recognized calls are rejected. No phone numbers or call SIDs are invented. Application-specific phone operations made over HTTP are ordinary tool side effects. |
 | Recording and egress | Explicit recording requests and recognized egress calls fail. Session startup disables recording. |
 | Suspended AgentTask, running timer, open stream | A pending task cannot be serialized. A worker waiting for another turn may time out. Background activity cannot survive the process. |
-| SDK handles, database or service instances in userdata | Unsupported types return 422. Keep live dependencies separate from conversation data. |
+| SDK handles, database or service instances in userdata | Unsupported types return 422. A dataclass field with synchronous `serialize() -> bytes` and a `from_bytes` constructor can be rebound read-only. See below. |
+| Local participant attributes | Changes are readable by the running agent for this turn. They do not propagate to RTC or the next request. |
 | Private agent attributes, closures, changed tool lists, non-field dataclass attributes, or untyped nested Python objects | Outside the state contract. Values can reset or lose type information. Dynamic state belongs in typed userdata. A newly constructed callback is not a saved closure. |
 | Room events, subscription and shutdown callbacks | Registration is possible for startup compatibility. Live room notifications and shutdown delivery are unavailable. |
 | Constructor dependencies or setup mutations | The original entrypoint, prewarm and constructors run each turn. Repeated external writes must be deduplicated. A handoff to a class that cannot be re-created fails on restore. |
 
 Preflight checks direct calls in the entrypoint. Dynamic imports, aliased factories, installed plugins and arbitrary Python are not statically verifiable. Treat an untested worker as unverified even if it starts. LiveTxt is not an execution sandbox. Run trusted code with least-privilege credentials. Normal model, tool, file and network operations run as written.
+
+## Read-only dependencies
+
+An entrypoint may create an object such as a seeded catalog and put it in a userdata dataclass. LiveTxt compares its class and SHA-256 digest of its public serialized bytes before and after the turn, and again on resume. It retains the fresh instance and its callbacks. Only the fingerprint travels in caller state. The serializer must be deterministic, side-effect-free and cover every meaningful field. The digest cannot protect behavior omitted by the serializer. A different rebuild or a mutation detected at the turn boundary returns 422. The check provides no rollback for external writes.
 
 ## HTTP v1
 

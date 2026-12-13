@@ -1,6 +1,6 @@
 # LiveTxt
 
-Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running **livekit-agents 1.8.11**. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
+Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. A clean install currently selects 1.9.2. The generated container pins 1.8.11. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
 **Alpha.** Eight of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
 
@@ -17,6 +17,8 @@ python -m pip install .
 curl -fL https://raw.githubusercontent.com/livekit-examples/python-agents-examples/2d0b212b2dfefd46f32eabfd49b03938f4872048/docs/examples/state_tracking/state_tracking.py -o state_tracking.py
 python demo.py state_tracking.py
 ```
+
+The demo calls the public `run_turn` API. Its trusted `model_factory` argument points to a local Python file exporting `create_model(*args, **kwargs)`. This replaces SDK inference LLM construction inside the child. Only your Python host can set the factory. HTTP clients cannot supply executable paths.
 
 The offline model calls `adjust_rapport`, hands off to a fresh instance of the same NPC class via `return_to_main`, then replies with rapport still at 12. Every turn runs in a new process. The script fails if a tool, handoff or state assertion is missing.
 
@@ -98,7 +100,7 @@ npm ci
 livetxt deploy worker.py
 ```
 
-This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. Packaging follows local Python imports and literal sibling Markdown filenames. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
+This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and adjacent `requirements.txt`. Packaging follows local Python imports and sibling Markdown files referenced by literal filenames or a literal `*.md` glob. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
 
 ## Optional engines and license
 
