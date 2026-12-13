@@ -156,6 +156,22 @@ The inventory command verifies the archive SHA-256 and parses all 83 example fil
 
 A comparison exits 0 when all selected examples match, 1 when only known refusals remain, and 2 for unexpected failures or divergences. Each known refusal requires HTTP-equivalent status 422 and a specific reason. Only the first unconfigured request can qualify. An error during a retry or a later turn, a 500 or a timeout fails the comparison. A successful text response from any of the four required media refusals also fails the comparison. Append path substrings to select a subset. Each supplemental example is hash-checked and counted separately from the SDK archive. Select only the two supplemental workers by appending `state_tracking agent_transfer`.
 
+## Distribution and fresh install
+
+At `c4f6e6d`, the wheel contained 10 Python files totaling 73,321 uncompressed bytes. The previous build from `d0405da` included 45 application files totaling 652,110 bytes. The wheel and source archive now ship only the SDK modules under `livetxt`. The source archive includes the demo launcher, local worker, caller example, schema and SDK documentation. The release workflow runs the distribution check before uploading. The check rejected the old wheel and accepted the new one.
+
+To reproduce locally from a clean checkout with Python 3.12, run
+
+```sh
+python -m pip install build
+python -m build
+python tests/core/distribution.py
+```
+
+A local clone of `c4f6e6d` used a fresh virtual environment and empty home with the pip cache disabled. The standard install selected SDK 1.9.2. Neither the legacy CLI module nor the replay runtime was importable. Both pinned demos passed, as did the voice extra installation, Silero prewarm, console import, four cold HTTP turns against the continuous inference client, and `pip check` before and after installing the voice extra. The two worker files came from a local upstream checkout and retained their original hashes. This check did not fetch the public repository or exercise a microphone.
+
+A separate editable repository checkout ran `livetxt legacy --help` and `livetxt legacy build worker.py --target python`. The CLI, packaging and private SDK access checks passed on both SDK versions. The optional legacy modules remain in the repository.
+
 ## Fresh-install and request checks
 
 At `a640bc8`, all 90 tests passed on each SDK with both supplemental files supplied. A delayed duplicate test records each entrypoint start. Three distinct turns started it three times. Resubmitting the first two IDs with the third signed state returned the original outputs on both an empty host and one with a warm response cache. Changed metadata and removal of the signed index each returned 409. None of the retries started the worker.
@@ -303,4 +319,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,071 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 294. Total 2,026 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,071 lines, SDK compatibility 543, ASGI 118, CLI and Cloudflare packaging 302. Total 2,034 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

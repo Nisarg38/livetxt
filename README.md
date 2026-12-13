@@ -93,7 +93,7 @@ Pass the previous result's `state` in the next request. The synchronous library 
 From the checkout, use Python 3.12 in a virtual environment.
 
 ```sh
-python -m pip install -e .
+python -m pip install .
 livetxt dev worker.py
 ```
 
