@@ -42,6 +42,12 @@ In the upstream data capture worker, the parent tool awaits `GetNameTask`. The f
 
 For a cold process, an SDK continuation would need a stable parent call ID, serializable task progress and a registered way to consume the completed result without rerunning the tool prefix. A task group also needs its current step and prior results. Arbitrary Python await points have no such contract. Until the SDK or the worker provides one, LiveTxt refuses at suspension and saves no partial state.
 
+### Can a remote session or report restore a task?
+
+On both 1.8.11 and 1.9.2, `RemoteSession.get_session_state()` returns `agent_state`, `user_state`, `agent_id`, `options` and `created_at`. The protocol exposes chat history separately. It has no request for importing a pending call. `SessionHost` routes requests to an attached session and returns an error when no session is attached. Using it to retain the original coroutine would require a live process between turns.
+
+`SessionReport` records history, events, configuration and job metadata. It has no continuation loader. The SDK's internal activity resume path requires the original activity. It cannot reattach a new agent to a coroutine that ended with its interpreter.
+
 ### Reproduce the missing parent tool
 
 Run `python -m pytest -q tests/core/test_continuation.py`. The [reservation probe](../tests/core/test_continuation.py) passed on SDK 1.8.11 and 1.9.2. It uses a synthetic worker outside the upstream score. Two continuous sessions create different local reservation IDs before awaiting confirmation. Their saved contexts, history, agent class and userdata match after excluding SDK item IDs, timestamps and speech metrics. Neither saved state contains its reservation ID. Each continuous session returns its own ID on confirmation.
