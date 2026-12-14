@@ -250,9 +250,16 @@ def run(
             not isinstance(mac, str)
             or not mac.isascii()
             or not hmac.compare_digest(mac, sign(body))
-            or body["identity"] != identity
         ):
-            return 409, {"error": "State signature or conversation mismatch"}
+            return 409, {
+                "error": "Invalid state signature. Check the signing key and return the original state unchanged."
+            }
+        if body.get("identity") != identity:
+            return 409, {
+                "error": "State belongs to a different conversation or worker. "
+                "Check conversation, from, to, worker source, factory, policy and codec. "
+                "Use the original configuration or start a new conversation."
+            }
         if body["id"] == request["id"]:
             if body["request"] != digest(request):
                 return 409, {"error": "Request ID reused with different input"}

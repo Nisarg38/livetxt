@@ -423,3 +423,92 @@ def test_delayed_duplicate_preserves_newest_state(tmp_path):
         run_turn(worker, dict(req, state=latest["state"]), key=key)
     assert tampered.value.status == 409
     assert (tmp_path / "starts").read_text() == "xxx"
+
+
+def test_state_change_guidance(tmp_path):
+    from livetxt.core.api import run
+
+    worker = tmp_path / "worker.py"
+    worker.write_text("# initial")
+    req = {"id": "1", "conversation": "test", "input": "hi"}
+    key = b"k" * 32
+
+    def fake(*args, **kw):
+        return {
+            "memory": {"chat_ctx": {"items": [], "session_items": []}},
+            "item_ids": [],
+            "messages": [],
+            "events": [],
+        }
+
+    status, result = run(worker, key, req, invoke=fake)
+    assert status == 200
+    req["state"] = result["state"]
+    worker.write_text("# changed")
+    status, result = run(worker, key, req, invoke=fake)
+    assert status == 409 and "worker" in result["error"]
+    status, result = run(worker, b"z" * 32, req, invoke=fake)
+    assert status == 409 and "signing key" in result["error"]
+
+
+def test_backend_retry_after_commit_and_response_loss(tmp_path, monkeypatch):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.syspath_prepend(str(ROOT / "examples"))
+    from action_backend import check_status, customer_message, submit
+
+    path = tmp_path / "orders.db"
+
+    assert "could not verify" in check_status(path, "a", "1")
+
+    def write(review):
+        return submit(path, "a", "1", review, approved_review=review)
+
+    with pytest.raises(ValueError):
+        submit(path, "a", "1", "tea", approved_review=None)
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(write, ["tea", "tea"])) == ["submitted"] * 2
+    with pytest.raises(ValueError):
+        write("coffee")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM orders").fetchone() == (1,)
+        db.execute("UPDATE orders SET status='fulfilled'")
+    assert write("tea") == "fulfilled"
+    assert "fulfilled" in check_status(path, "a", "1")
+    assert "could not verify" in check_status(path, "b", "1")
+    assert submit(path, "b", "1", "tea", approved_review="tea") == "submitted"
+    assert "pending" in customer_message("submitted")
+    assert "fulfilled" in customer_message("fulfilled")
+    assert "could not verify" in customer_message("unknown")
+
+
+def test_durable_caller_remembers_factory_result(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "examples"))
+    import durable_caller
+
+    calls = []
+
+    def invoke(worker, request, *, key, agent_factory):
+        calls.append(agent_factory)
+        return {"state": {"id": request["id"]}, "messages": ["done"], "events": []}
+
+    monkeypatch.setattr(durable_caller, "run_turn", invoke)
+
+    def send(factory):
+        return durable_caller.submit(
+            tmp_path,
+            "owner",
+            "c",
+            "1",
+            "hi",
+            worker=WORKER,
+            key=b"k" * 32,
+            agent_factory=factory,
+        )
+
+    assert send("build") == send("build")
+    with pytest.raises(TurnError) as exc:
+        send("other")
+    assert exc.value.status == 409
+    assert calls == ["build"]

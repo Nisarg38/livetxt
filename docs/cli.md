@@ -107,6 +107,23 @@ return agents.ToolResult({"status": receipt.status}, reply_required=False)
 
 This controls the reply when the tool runs. It cannot make a model call a tool. Test ordinary approvals, missing consent, stale selections and retries against the backend before enabling writes.
 
+### Keep critical replies accurate
+
+For a review screen with **Approve** and **Check status**, your backend already knows which action the user selected. Authenticate the account, retrieve the exact review and use your backend directly. Render its result as the whole transaction reply. Do not stream model text into that confirmation. A free-form chat question can still get an inaccurate answer when the model skips a tool.
+
+See [action_backend.py](../examples/action_backend.py) for a local example. The order row is the write. One transaction checks for an existing request before inserting. Here `review` and `approved_review` are canonical strings stored by the application, and `original_id` is the submission ID, even for later status reads.
+
+```python
+status = submit(db_path, account, original_id, review, approved_review=approved_review)
+display(customer_message(status))
+# Later, even after a restart or lost response
+display(check_status(db_path, account, original_id))
+```
+
+If a tool performs the write, use `livetxt.request_id()` as the submission ID. Scope it to the authenticated account and conversation if IDs are only unique within a conversation. For multiple writes per turn, include a stable operation identifier. An external service must implement deduplication where it commits the change. A local SQLite transaction cannot make a remote operation atomic.
+
+[durable_caller.py](../examples/durable_caller.py) separately stores completed LiveTxt results before returning them to the client. Pass `agent_factory="build"` to use a factory. Keep one private storage directory per deployment. If a tool commits before the caller saves the result, retrying with older state can still invoke the tool again. Keep backend deduplication in place.
+
 ### Start from a voice worker
 
 Run this beside the file that defines your Agent.
@@ -157,18 +174,27 @@ def facts(row):
 def review(order, account, row):
     order.pending = Selection.capture(scope=account, facts=facts(row))
 
-async def confirm(order, account, catalog, approved):
+async def confirm(order, account, catalog, approved_review):
+    from livetxt import request_id
+
     pending, order.pending = order.pending, None
-    if not approved or pending is None:
-        return "No order placed."
+    if pending is None or pending.review != approved_review:
+        return "No matching approval."
+    key = request_id()
+    prior = await catalog.lookup(account, key)
+    if prior is not None:
+        if prior.review != pending.review:
+            raise ValueError("Request ID reused for a different order")
+        return prior
     row = pending.resolve(await catalog.refresh(), scope=account, facts=facts)
     if row is None:
         return "The offer changed. Please review it again."
-    from livetxt import request_id
-    return await catalog.submit(row["handle"], idempotency_key=request_id())
+    return await catalog.submit(
+        row["handle"], account=account, review=pending.review, idempotency_key=key
+    )
 ```
 
-Choose a trusted account scope and include every material fact in the review. The helper stores readable JSON. Keep credentials out. Explicit customer consent, authorization, atomic availability checks, deduplication and fulfillment remain backend responsibilities. After a lost response, reconcile an existing request by ID before rechecking availability. A successful submission alone does not establish fulfillment.
+Here `catalog` is an application backend and `approved_review` comes from a verified approval action. Choose a trusted account scope and include every material fact in the review. The helper stores readable JSON. Keep credentials out. Explicit customer consent, authorization, atomic availability checks, deduplication and fulfillment remain backend responsibilities. After a lost response, reconcile an existing request by ID before rechecking availability. A successful submission alone does not establish fulfillment.
 
 ### Keep an async client open through tool calls
 
@@ -185,6 +211,20 @@ async def entrypoint(ctx):
 ```
 
 Supply your application's async context manager and shared Agent. Call `enter_context` in the entrypoint task. It enters the context immediately and runs cleanup in reverse order after the snapshot or on ordinary Python errors. A hard timeout or process exit can interrupt cleanup. Keep the handle out of userdata. Each request opens a new client. Persist any cross-turn business state in typed userdata or your backend. LiveTxt does not replay, inspect or retry client operations.
+
+For an in-process FastMCP adapter, a handler can return text blocks alone or a pair of blocks and structured data. Prefer the MCP client's public `call_tool` result. If invoking the server directly in tests, preserve a returned `CallToolResult`, or normalize the two other shapes without assuming text is JSON.
+
+```python
+from mcp.types import CallToolResult
+
+def as_result(raw):
+    if isinstance(raw, CallToolResult):
+        return raw
+    blocks, data = raw if isinstance(raw, tuple) else (raw, None)
+    return CallToolResult(content=list(blocks), structuredContent=data)
+```
+
+A successful transport can carry a business rejection. Check the application's result before reporting success.
 
 ### Exercise the real tool locally
 

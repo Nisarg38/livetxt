@@ -15,7 +15,16 @@ def canonical(value):
 
 
 def submit(
-    root, principal, conversation, request_id, text, *, worker, key, metadata=None
+    root,
+    principal,
+    conversation,
+    request_id,
+    text,
+    *,
+    worker,
+    key,
+    metadata=None,
+    agent_factory=None,
 ):
     """Use an authenticated tenant/user ID and private storage per deployment."""
     if not all(
@@ -24,9 +33,11 @@ def submit(
         raise ValueError("Expected principal, conversation and request ID")
     scope = hashlib.sha256(canonical([principal, conversation]).encode()).hexdigest()
     request = {"conversation": scope, "id": request_id, "input": text}
-    if metadata is not None:
+    if metadata is not None and metadata != {}:
         request["metadata"] = metadata
-    payload = canonical(request)
+    payload = (
+        canonical([agent_factory, request]) if agent_factory else canonical(request)
+    )
     # Independent files allow other conversations to run while this writer waits.
     folder = Path(root)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -50,7 +61,7 @@ def submit(
         ).fetchone()
         if last:
             request["state"] = json.loads(last[0])["state"]
-        result = run_turn(worker, request, key=key)
+        result = run_turn(worker, request, key=key, agent_factory=agent_factory)
         db.execute(
             "INSERT INTO turns(id, request, response) VALUES (?,?,?)",
             (request_id, payload, canonical(result)),

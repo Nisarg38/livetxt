@@ -123,7 +123,7 @@ Send `"input": "account"` with that `state`, and the agent hands off to `Special
 | Field | Meaning |
 | --- | --- |
 | `conversation` | Stable ID for this thread, such as a phone number pair or chat ID |
-| `id` | Unique ID for this message. Resending the same ID is a safe retry. |
+| `id` | Unique ID for this message. Reuse it for retries. A lost response can mean tools run again. |
 | `input` | The user's text |
 | `from`, `to` | Optional sender and recipient bound to signed state. The sender becomes the participant identity. Neither field creates SIP attributes. |
 | `metadata` | Optional JSON object, exposed as `ctx.room.metadata` |
@@ -141,6 +141,8 @@ result = run_turn("worker.py", {"conversation": "ann", "id": "1", "input": "add 
                   key=os.environ["LIVETXT_KEY"].encode())
 next_state = result["state"]
 ```
+
+**Retries and confirmations.** With the returned state, an identical retry can reuse recorded results. After a crash with only the previous state, a fresh server may call the model and tools again. [Save completed responses in your caller](examples/durable_caller.py) and [deduplicate writes in your backend](examples/action_backend.py). Display the backend’s actual status for a transaction. A successful tool call alone cannot establish fulfillment.
 
 See the full [CLI and HTTP reference](docs/cli.md).
 
