@@ -62,7 +62,70 @@ livetxt scaffold text_worker.py --factory service.factory:build_agent
 livetxt doctor text_worker.py --probe
 ```
 
-Omit `--factory` to generate an editable stub that explicitly fails until connected. No existing file is overwritten. Configure the text model, typed userdata and allowed tools. Resolve account identity through a trusted backend. Keep voice transfers and recording on the voice path. Rebuild clients per turn and keep durable mutations in your backend. For a thin entrypoint outside the application package, run the static scan on that package's worker too.
+Omit both `--factory` and `--from-worker` to generate an editable stub that explicitly fails until connected. No existing file is overwritten. Configure the text model, typed userdata and allowed tools. Resolve account identity through a trusted backend. Keep voice transfers and recording on the voice path. Rebuild clients per turn and keep durable mutations in your backend. For a thin entrypoint outside the application package, run the static scan on that package's worker too.
+
+### Start from a voice worker
+
+Run this beside the file that defines your Agent.
+
+```sh
+livetxt scaffold text_worker.py --from-worker voice.py
+livetxt doctor text_worker.py --probe
+```
+
+The generator reads source without running it. It imports one top-level Agent subclass and supplies required `ctx` or `job_context` arguments. For other required arguments, implement the generated `resolve_dependencies(ctx)` to return a dictionary keyed by constructor argument. Resolve the authenticated account and approved capabilities there. Use `await livetxt.enter_context(manager)` for clients that must stay open during tool calls. The generator never invents a phone participant or a voice session ID. For multiple agents or custom construction, use `--factory` instead. The factory can return either the Agent or `(agent, typed_userdata)`.
+
+The default model uses LiveKit text inference. For a live OpenAI-compatible text provider install the SDK extra, then configure the generated worker in the server environment. Run the offline probe before enabling a provider. Its model override only covers LiveKit inference.
+
+```sh
+export LIVETXT_OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+export LIVETXT_MODEL=your-served-model
+export LIVETXT_MODEL_KEY=local  # only for a local server without auth
+livetxt dev text_worker.py
+```
+
+Use a model and server that implement streamed tool calls if the Agent requires them. Validate the actual tool events and backend records. Text describing a tool call does not execute it.
+
+### Check the schema the model actually sees
+
+When a gateway or application policy transforms tool schemas, export the **final** tools list from that environment. Pass an MCP tools/list response or an OpenAI tools array and point the checker at the Python file declaring those tools.
+
+```sh
+livetxt check tools/server.py --tool-schema published.json --json
+```
+
+The static check reports LT301 for missing or ambiguous declarations, parameter names, required flags and primitive type differences. It checks each exported tool against decorated source functions. A Python default may still be mandatory on the wire. For intentional differences, supply the stricter argument when calling the tool and review that finding in CI. The checker cannot infer runtime policies, nested constraints, aliases or dynamically generated tools. It never contacts a server.
+
+### Revalidate choices across cold turns
+
+Keep the facts a user reviewed in signed typed userdata. A temporary quote ID from yesterday's client may be invalid in a new process. Rebuild the client, fetch fresh rows and use the new handle only after finding one exact match.
+
+```python
+from dataclasses import dataclass
+from livetxt.selection import Selection
+
+@dataclass
+class Order:
+    pending: Selection | None = None
+
+def facts(row):
+    return {k: row[k] for k in ("sku", "quantity", "price_cents", "currency")}
+
+def review(order, account, row):
+    order.pending = Selection.capture(scope=account, facts=facts(row))
+
+async def confirm(order, account, catalog, approved):
+    pending, order.pending = order.pending, None
+    if not approved or pending is None:
+        return "No order placed."
+    row = pending.resolve(await catalog.refresh(), scope=account, facts=facts)
+    if row is None:
+        return "The offer changed. Please review it again."
+    from livetxt import request_id
+    return await catalog.submit(row["handle"], idempotency_key=request_id())
+```
+
+Choose a trusted account scope and include every material fact in the review. The helper stores readable JSON. Keep credentials out. Explicit customer consent, authorization, atomic availability checks, deduplication and fulfillment remain backend responsibilities. After a lost response, reconcile an existing request by ID before rechecking availability. A successful submission alone does not establish fulfillment.
 
 ### Keep an async client open through tool calls
 

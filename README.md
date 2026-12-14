@@ -21,7 +21,9 @@ livetxt deploy worker.py   # build a Docker image for it
 
 **Trying a real project?** Install LiveTxt alongside the worker in one environment so the resolver sees both sets of SDK constraints. Run `livetxt doctor path/to/worker.py` first. On a trusted development copy with test data, add `--probe` to run two cold turns. This executes application code.
 
-**Does startup depend on a phone call or a live room?** Use `livetxt scaffold text_worker.py` to wire the same Agent into a roomless entrypoint. [Test a real tool locally](docs/cli.md#trying-an-existing-project) with `scripted_model`, `tool_call` and `tool_result` without implementing an LLM stream.
+**Does startup depend on a phone call or a live room?** Use `livetxt scaffold text_worker.py --from-worker voice.py` beside the Agent definition to wire the same Agent into a roomless entrypoint. [Test a real tool locally](docs/cli.md#trying-an-existing-project) with `scripted_model`, `tool_call` and `tool_result` without implementing an LLM stream.
+
+**Do tools depend on temporary IDs?** [Revalidate a selected offer after restart](docs/cli.md#revalidate-choices-across-cold-turns) using signed userdata. [Check the published schema](docs/cli.md#check-the-schema-the-model-actually-sees) with `livetxt check tools.py --tool-schema published.json` before testing [live text inference](docs/cli.md#start-from-a-voice-worker).
 
 > **Status: working proof of concept.** Tested against the real `livekit-agents` SDK 1.8.11 and 1.9.2. It runs 10 of 18 unmodified official LiveKit examples, and it has passed real OpenAI and local-model tests. It is not production-hardened yet. See [what works today](#what-works-today).
 

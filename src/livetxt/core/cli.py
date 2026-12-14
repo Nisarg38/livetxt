@@ -148,6 +148,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
     (root / "livetxt/core").mkdir(parents=True)
     for file in [
         package.parent / "__init__.py",
+        package.parent / "selection.py",
         package / "__init__.py",
         package / "runner.py",
         *([package / "testing.py"] if needs_testing else []),
@@ -240,6 +241,14 @@ def main():
         "--factory",
         help="scaffold only: importable module:agent_factory taking a JobContext",
     )
+    parser.add_argument(
+        "--from-worker", type=Path, help="scaffold from a sibling Agent definition"
+    )
+    parser.add_argument(
+        "--tool-schema",
+        type=Path,
+        help="check signatures against a published tools/list JSON file",
+    )
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument(
         "--dry-run",
@@ -269,14 +278,18 @@ def main():
     args = parser.parse_args()
     if args.probe and args.command != "doctor":
         parser.error("--probe requires doctor")
+    if args.tool_schema and args.command != "check":
+        parser.error("--tool-schema requires check")
+    if args.from_worker and (args.command != "scaffold" or args.factory):
+        parser.error("--from-worker requires scaffold without --factory")
     if args.factory and args.command != "scaffold":
         parser.error("--factory requires scaffold")
     if args.command == "scaffold":
         from .doctor import scaffold
 
         try:
-            return scaffold(args.worker, args.factory)
-        except (ValueError, OSError) as exc:
+            return scaffold(args.worker, args.factory, args.from_worker)
+        except (ValueError, OSError, SyntaxError) as exc:
             parser.error(str(exc))
     if args.out is None:
         args.out = Path(".livetxt/review" if args.command == "fix" else ".livetxt/sdk")
@@ -299,6 +312,12 @@ def main():
             return doctor(worker, args, policy)
         if args.command in {"check", "fix"}:
             results = diagnose(worker, policy, args.userdata_codec is not None)
+            if args.tool_schema:
+                from .contracts import compare_schema
+
+                results.extend(
+                    compare_schema(worker, json.loads(args.tool_schema.read_text()))
+                )
             if args.command == "fix" and results:
                 from .fix import fix
 

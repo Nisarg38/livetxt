@@ -110,7 +110,7 @@ def doctor(worker, args, policy):
     if sip:
         hints.append(
             "Text senders have STANDARD kind and no SIP attributes. If the entrypoint "
-            "requires a phone call, use 'livetxt scaffold text_worker.py' with your "
+            "requires a phone call, use 'livetxt scaffold text_worker.py --from-worker agent.py' with your "
             "existing agent and trusted account routing."
         )
     if sip and result and result.get("file") in {ref.rsplit(":", 1)[0] for ref in sip}:
@@ -161,10 +161,73 @@ def doctor(worker, args, policy):
         raise SystemExit(1)
 
 
-def scaffold(path, factory):
+def shared_agent(source, output):
+    from .check import package_parts
+
+    source = source.resolve()
+    if source.parent != output.resolve().parent or source.suffix != ".py":
+        raise ValueError("Place the text entrypoint beside the source .py file")
+    parts = [*package_parts(source.parent), source.stem]
+    if not all(p.isidentifier() and not keyword.iskeyword(p) for p in parts):
+        raise ValueError("Use an importable module or specify --factory")
+    classes = [
+        n
+        for n in ast.parse(source.read_bytes()).body
+        if isinstance(n, ast.ClassDef)
+        and any(ast.unparse(b).split(".")[-1] == "Agent" for b in n.bases)
+    ]
+    if len(classes) != 1:
+        raise ValueError(
+            "Expected one top-level Agent subclass. Select the starting Agent with --factory module:build_agent"
+        )
+    cls = classes[0]
+    init = next(
+        (
+            f
+            for f in cls.body
+            if isinstance(f, ast.FunctionDef) and f.name == "__init__"
+        ),
+        None,
+    )
+    if not init:
+        raise ValueError(
+            "Inherited Agent constructor needs instructions. Use --factory module:build_agent"
+        )
+    a = init.args
+    if len(a.posonlyargs) > 1:
+        raise ValueError(
+            "Positional-only dependencies need --factory module:build_agent"
+        )
+    positional = a.posonlyargs + a.args
+    required = [x.arg for x in positional[1 : len(positional) - len(a.defaults)]]
+    required += [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
+    call = ", ".join(f"{k}={k}" for k in required)
+    setup = f"from {'.'.join(parts)} import {cls.name} as SharedAgent\n\n\nasync def build_agent(ctx):\n"
+    unresolved = [k for k in required if k not in ("ctx", "job_context")]
+    if "job_context" in required:
+        setup += "    job_context = ctx\n"
+    if unresolved:
+        setup += "    # Supply trusted dependencies here. Use await livetxt.enter_context(manager) for async clients.\n"
+        setup += "    dependencies = await resolve_dependencies(ctx)\n"
+        call = ", ".join(
+            f"{k}=dependencies[{k!r}]" if k in unresolved else f"{k}={k}"
+            for k in required
+        )
+        setup += f"    return SharedAgent({call})\n\n\nasync def resolve_dependencies(ctx):\n"
+        print("Required dependencies:", ", ".join(unresolved))
+        return (
+            setup
+            + f'    raise NotImplementedError("Supply {", ".join(unresolved)} before starting the shared Agent")'
+        )
+    return setup + f"    return SharedAgent({call})"
+
+
+def scaffold(path, factory, source=None):
     if path.suffix != ".py":
         raise ValueError("Choose a new .py file")
-    if factory:
+    if source:
+        setup = shared_agent(source, path)
+    elif factory:
         module, sep, name = factory.partition(":")
         if not sep or not all(
             part.isidentifier() and not keyword.iskeyword(part)
@@ -180,6 +243,7 @@ def scaffold(path, factory):
     code = (
         '''"""Roomless entrypoint. Keep the original worker for voice."""
 import inspect
+import os
 
 from livekit import agents
 
@@ -193,8 +257,15 @@ async def entrypoint(ctx: agents.JobContext):
     agent = build_agent(ctx)
     if inspect.isawaitable(agent):
         agent = await agent
-    # Set typed userdata here if your agent needs it. Select a text LLM.
-    session = agents.AgentSession(llm="openai/gpt-4.1-mini")
+    # A factory may also return (agent, typed_userdata).
+    agent, data = agent if isinstance(agent, tuple) else (agent, None)
+    model = os.getenv("LIVETXT_MODEL", "openai/gpt-4.1-mini")
+    if os.getenv("LIVETXT_OPENAI_BASE_URL"):
+        from livekit.plugins import openai
+        model = openai.LLM(model=os.environ["LIVETXT_MODEL"],
+                           base_url=os.environ["LIVETXT_OPENAI_BASE_URL"],
+                           api_key=os.environ["LIVETXT_MODEL_KEY"])
+    session = agents.AgentSession(llm=model, userdata=data)
     await session.start(agent=agent)
 
 
