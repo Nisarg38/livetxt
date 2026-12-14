@@ -21,6 +21,7 @@ def check(folder):
         for path in (
             PACKAGE / "__init__.py",
             PACKAGE / "cli.py",
+            PACKAGE / "selection.py",
             *(PACKAGE / "core").glob("*.py"),
         )
     }

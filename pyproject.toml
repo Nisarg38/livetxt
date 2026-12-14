@@ -34,6 +34,7 @@ dev-mode-dirs = ["src"]
 include = [
     "/src/livetxt/__init__.py",
     "/src/livetxt/cli.py",
+    "/src/livetxt/selection.py",
     "/src/livetxt/core/*.py",
 ]
 
@@ -44,6 +45,7 @@ sources = ["src"]
 include = [
     "/src/livetxt/__init__.py",
     "/src/livetxt/cli.py",
+    "/src/livetxt/selection.py",
     "/src/livetxt/core/*.py",
     "/tests/core/*.py",
     "/tests/migration/*.py",
