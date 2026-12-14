@@ -15,7 +15,7 @@ from .http import serve
 from .policy import preflight
 
 
-def dependencies(folder, needs_openai):
+def dependencies(folder, needs_openai, sdk="1.8.11"):
     requirements = folder / "requirements.txt"
     if requirements.is_file():
         return requirements.read_text()
@@ -54,11 +54,11 @@ def dependencies(folder, needs_openai):
         except (InvalidRequirement, tomllib.TOMLDecodeError, AttributeError, TypeError):
             raise ValueError("Invalid pyproject.toml or project dependencies") from None
     if needs_openai:
-        lines.append("livekit-plugins-openai==1.8.11\n")
+        lines.append(f"livekit-plugins-openai=={sdk}\n")
     return "".join(lines)
 
 
-def package(worker, root, userdata_codec=None):
+def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.8.11"):
     # Use a fresh allowlisted context so project secrets and old builds stay out.
     package = Path(__file__).parent
     app = root / "app"
@@ -132,20 +132,23 @@ def package(worker, root, userdata_codec=None):
         package / "compat.py",
         package / "api.py",
         package / "policy.py",
+        package / "check.py",
         package / "http.py",
     ]:
         shutil.copyfile(file, root / file.relative_to(package.parent.parent))
     if userdata_codec is not None:
         shutil.copyfile(userdata_codec, root / "app" / ".livetxt-userdata.py")
+    if text_policy:
+        shutil.copyfile(text_policy, root / "app" / ".livetxt-policy.json")
     (root / "requirements.txt").write_text(
-        "livekit-agents==1.8.11\npython-dotenv\nuvicorn>=0.30\n"
-        + dependencies(worker.parent, needs_openai)
+        f"livekit-agents=={sdk}\npython-dotenv\nuvicorn>=0.30\n"
+        + dependencies(worker.parent, needs_openai, sdk)
     )
     (root / "Dockerfile").write_text(
-        """FROM python:3.12-slim-trixie
+        f"""FROM python:3.12-slim-trixie
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents==1.8.11
+RUN pip install --no-cache-dir --disable-pip-version-check livekit-agents=={sdk}
 ENV PYTHONPATH=/opt
 WORKDIR /opt
 COPY requirements.txt .
@@ -168,6 +171,7 @@ EXPOSE 8080
                     if userdata_codec is not None
                     else ""
                 )
+                + (",text_policy='app/.livetxt-policy.json'" if text_policy else "")
                 + ")",
             ]
         )
@@ -195,17 +199,33 @@ def main():
     parser = argparse.ArgumentParser(
         description="Run an unchanged LiveKit worker as a roomless text API"
     )
-    parser.add_argument("command", choices=["dev", "deploy", "package"])
+    parser.add_argument("command", choices=["dev", "deploy", "package", "check", "fix"])
     parser.add_argument("worker", type=Path)
     parser.add_argument("--out", type=Path, default=Path(".livetxt/sdk"))
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument(
-        "--dry-run", action="store_true", help="Always enabled for deploy"
+        "--dry-run",
+        action="store_true",
+        help="Generate Docker context only. Cloudflare always runs a dry run.",
     )
     parser.add_argument(
         "--userdata-codec",
         type=Path,
         help="Trusted Python file defining dump(data) and restore(data, saved)",
+    )
+    parser.add_argument("--target", choices=["docker", "cloudflare"], default="docker")
+    parser.add_argument("--sdk", choices=["1.8.11", "1.9.2"], default="1.8.11")
+    parser.add_argument("--text-policy", type=Path)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--agent", choices=["codex", "claude", "prompt-only"], default="prompt-only"
+    )
+    parser.add_argument("--text-test", type=Path)
+    parser.add_argument("--voice-test", type=Path)
+    parser.add_argument(
+        "--candidate",
+        type=Path,
+        help="Verify a separately prepared migration directory",
     )
     args = parser.parse_args()
     if args.userdata_codec is not None:
@@ -216,24 +236,55 @@ def main():
     if not worker.is_file():
         parser.error("Worker file not found")
     try:
-        preflight(worker)
-    except ValueError as exc:
+        from .check import diagnose, load_policy, report
+
+        policy = load_policy(args.text_policy)
+        if args.command in {"check", "fix"}:
+            results = diagnose(worker, policy, args.userdata_codec is not None)
+            if args.command == "fix" and results:
+                from .fix import fix
+
+                return fix(args, worker, results)
+            report(worker, results, args.json)
+            if results:
+                raise SystemExit(1)
+            return
+        preflight(worker, policy=policy)
+    except (ValueError, OSError, SyntaxError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))
     if args.command == "dev":
-        return serve(worker, args.port, True, args.userdata_codec)
+        return serve(worker, args.port, True, args.userdata_codec, args.text_policy)
 
     def generate(root):
         try:
-            package(worker, root, args.userdata_codec)
+            package(
+                worker,
+                root,
+                args.userdata_codec,
+                text_policy=args.text_policy,
+                sdk=args.sdk,
+            )
         except ValueError as exc:
             parser.error(str(exc))
 
-    if args.command == "package":
+    if args.command == "package" or args.target == "docker":
         if args.out.exists():
             parser.error("Select a new --out directory")
         args.out.mkdir(parents=True)
         generate(args.out)
         print(f"Container context in {args.out}")
+        if args.command == "deploy" and not args.dry_run:
+            subprocess.run(
+                [
+                    "docker",
+                    "build",
+                    "--pull=false",
+                    "-t",
+                    "livetxt:local",
+                    str(args.out),
+                ],
+                check=True,
+            )
         return
     wrangler = shutil.which("wrangler") or next(
         (

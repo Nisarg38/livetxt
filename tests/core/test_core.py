@@ -139,6 +139,7 @@ def test_build_boundary(tmp_path):
     assert sorted(p.name for p in (root / "livetxt/core").iterdir()) == [
         "__init__.py",
         "api.py",
+        "check.py",
         "compat.py",
         "http.py",
         "policy.py",

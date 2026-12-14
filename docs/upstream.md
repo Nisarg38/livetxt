@@ -1,9 +1,23 @@
-# LiveKit SDK integration points
+# RFC · Resume a roomless AgentSession
+
+**Goal.** A host can discard the process after every completed text turn. A fresh host accepts an authenticated snapshot and the next user message. A continuous SDK session remains the reference for messages, ordered tool results, handoffs and both chat histories.
+
+**Proposed SDK changes**, in priority order
+
+1. Add a text channel and resume argument to `AgentSession.start` plus a public snapshot method. Restore active agent identity, tool set, instructions, session history, agent context and typed userdata through caller factories. Attach listeners once per process. Skip greetings, synthetic handoffs and media setup on resume.
+2. Expose suspension on `RunResult`. Offer a declarative task handoff with a serializable phase, pending tool call, parent context and named completion handler. Let built-in workflows export their confirmation state. Resume through the SDK tool executor exactly once. Arbitrary Python coroutine frames cannot be serialized reliably.
+3. Let an application select tools and instructions by channel on startup, handoff and updates. Expose ordered text events, a request ID and a roomless job context without substituting SDK constructors.
+
+**Acceptance.** Compare continuous execution against a fresh process after each turn, including an email correction before confirmation. Require identical visible history, typed data, active tools and side-effect counts. Reject unsupported snapshots before invoking a tool. These are proposals. The POC refuses suspended tasks and uses explicit handoffs in migrated text flows.
+
+## Current integration points
 
 [compat.py](../src/livetxt/core/compat.py) contains the runtime's SDK workarounds. They are process-local and apply to trusted Python workers. The outer function validates the request, starts a disposable interpreter, and signs a result. It never imports an application into the HTTP process.
 
 | Integration point | Why it exists | SDK change that would remove it |
 | --- | --- | --- |
+| Apply text policy in the session constructor, activity changes and a process-local Agent.update_tools wrapper | A voice transfer must stay off the text schema after a handoff or tool update. | A channel-aware tool filter and instructions hook on the session. |
+| Forward conversation and tool events from AgentSession.emit to the host via a private pipe | SSE can show progress before final state is available. | A unified public ordered text event stream on RunResult. |
 | Capture `cli.run_app`, read `AgentServer._entrypoint_fnc` (private) or `WorkerOptions.entrypoint_fnc` | Find the callable from a normal script using its main guard. | Public offline registration context exposing entrypoint and process initializer. |
 | Execute the entry file as `__main__` and retain it through the turn | Keep dataclasses, imports and handoff classes resolvable without worker source edits. | Public loader for an importable agent application with stable class IDs. |
 | Lightweight process, job, room and participant objects, replacement `get_job_context` and `_telemetry_state=None` (private) | Supply prewarm userdata, metadata, request ID, conversation and sender, without connecting to RTC. Connect, subscription registration and shutdown registration cover startup only. Both required and optional lookups see the same application context. The SDK's internal roomless context remains unbound. Local participant attributes are readable for this turn only, with a warning. Calling participant RPC raises a live-room error. The room SID is empty. No live callbacks or network room exist. | SDK text JobContext factory with a capability map, a supported current-context binding and lifecycle ownership. |

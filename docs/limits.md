@@ -143,7 +143,7 @@ The SDK still sees and can select the tool. A completed call to a flagged tool o
 
 ## Container dependencies
 
-`livetxt package` and the `livetxt deploy` dry run generate a Python 3.12 build context. They always pin LiveKit Agents 1.8.11. A self-contained `requirements.txt` beside the worker takes precedence over automatic dependency detection. Its contents go into the generated context, so keep credentials and references to unavailable local files out of it.
+`livetxt package` and the `livetxt deploy` dry run generate a Python 3.12 build context. They pin LiveKit Agents 1.8.11 by default. Pass `--sdk 1.9.2` to select the second tested release. A self-contained `requirements.txt` beside the worker takes precedence over automatic dependency detection. Its contents go into the generated context, so keep credentials and references to unavailable local files out of it.
 
 Without that file, the CLI reads the adjacent `pyproject.toml` and adds its standard `[project].dependencies` to the container requirements. It preserves extras and environment markers on individual requirements. It omits optional dependency groups, build-system packages, private settings and the project file itself. Dynamic dependency lists, direct URL requirements and declared dependencies with uv source overrides require an explicit `requirements.txt`. Supply one for workspace dependencies, custom indexes or lockfile-based installs too. No project build hook runs during packaging.
 
@@ -152,3 +152,13 @@ The local `dev` command uses your environment. Install the worker's dependencies
 ## Offline task simulation
 
 An editable checkout includes an experimental `livetxt legacy relay simulate` command. It can reconstruct a suspended task from scripted turns by re-executing previous tools. Keep this mode in isolated tests with disposable data. It cannot protect a real service against repeated effects. The CLI requires explicit `--replay-safe` confirmation. Neither the SDK library nor the HTTP endpoint accepts Relay state.
+
+## Text policies and static checks
+
+The child sets `LIVETXT_CHANNEL=text` before importing the worker. Keep voice as the default when the variable is absent. The checker understands explicit `if os.getenv("LIVETXT_CHANNEL") == "text":` and `!=` branches. It follows static imports below the worker directory and recognizes common task and opaque-field patterns. Dynamic imports, helper indirection, aliases and generated schemas need integration tests. A checker warning can describe a dormant path that a narrower scenario never uses.
+
+Use `--text-policy policy.json` or the host's `text_policy=path` argument. The policy accepts an omit list of decorated function-tool IDs and optional string guidance. Configure it on the server. Changing it invalidates prior state. Omission filters top-level SDK tools, including later updates, before they reach the model. Do not rely on it to filter members of dynamic toolsets, authorize backend operations or constrain free-form model output. Avoid voice-only work in module initialization. Run check before enabling any policy. Unconfigured voice-only operations remain subject to the standard 422 refusal.
+
+## Streaming POST /v1/run
+
+Send the usual JSON request with `Accept: text/event-stream`. Each SSE frame has one JSON data line. A preview event represents a completed SDK message, handoff or tool event. It is tentative and may precede a failed turn. There is no token-level streaming. Persist only the single terminal result event, whose payload is the unchanged v1 JSON response. A retry may have no previews. Before streaming, failures use normal HTTP error statuses. After headers, an error event carries status and error with no state. Treat a disconnect before the terminal frame as an unknown outcome. Backend writes may already have happened.

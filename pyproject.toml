@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livetxt"
-version = "2.0.0a1"
+version = "2.0.0"
 requires-python = ">=3.11"
 dependencies = ["livekit-agents>=1.8.11,<=1.9.2", "python-dotenv>=1", "packaging>=24", "pydantic>=2", "uvicorn>=0.30"]
 description = "Run LiveKit Python agents as stateless text endpoints"
@@ -25,8 +25,8 @@ livetxt = "livetxt.cli:main"
 voice = ["livekit-plugins-silero>=1.8.11,<=1.9.2"]
 corpus = ["llama-index-core==0.12.52.post1", "aiocsv==1.4.0", "apsw==3.54.1.0"]
 sdk = ["requests==2.34.2", "livekit-plugins-openai>=1.8.11,<=1.9.2"]
-mcp = ["livekit-agents[mcp]==1.8.11", "mcp==2.3.0"]
-test = ["requests==2.34.2", "livekit-agents[mcp]==1.8.11", "mcp==2.3.0", "uvicorn", "livekit-plugins-openai==1.8.11", "python-dotenv", "pytest", "httpx", "jsonschema"]
+mcp = ["livekit-agents[mcp]>=1.8.11,<=1.9.2", "mcp==2.3.0"]
+test = ["requests==2.34.2", "livekit-agents[mcp]>=1.8.11,<=1.9.2", "mcp==2.3.0", "uvicorn", "livekit-plugins-openai>=1.8.11,<=1.9.2", "python-dotenv", "pytest", "httpx", "jsonschema"]
 
 # An editable checkout also exposes the optional compatibility engines.
 [tool.hatch.build]
@@ -46,6 +46,7 @@ include = [
     "/src/livetxt/cli.py",
     "/src/livetxt/core/*.py",
     "/tests/core/*.py",
+    "/tests/migration/*.py",
     "/tests/core/edge.cjs",
     "/examples/local/worker.py",
 ]
@@ -59,3 +60,5 @@ include = [
 "docs/v1-run.schema.json" = "docs/v1-run.schema.json"
 "docs/sdk-gate.md" = "docs/sdk-gate.md"
 "docs/sdk-matrix.json" = "docs/sdk-matrix.json"
+
+"docs/livekit-pitch.md" = "docs/livekit-pitch.md"

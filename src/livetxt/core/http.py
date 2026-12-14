@@ -19,7 +19,9 @@ def unique_object(pairs):
     return value
 
 
-def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
+def application(
+    worker, key, token=None, *, max_workers=2, userdata_codec=None, text_policy=None
+):
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
     if token is not None and (
@@ -28,7 +30,7 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
         raise ValueError("Use a separate nonempty bearer token")
     cache = Responses(max_workers)
 
-    def dispatch(raw):
+    def dispatch(raw, on_event=None):
         data = json.loads(raw, object_pairs_hook=unique_object)
         if len(raw) > REQUEST_LIMIT:
             # A retry can include both the full original input and our signed result.
@@ -42,7 +44,13 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
             ):
                 raise TurnError(413, "Request too large")
         return run_turn(
-            worker, data, key=key, cache=cache, userdata_codec=userdata_codec
+            worker,
+            data,
+            key=key,
+            cache=cache,
+            on_event=on_event,
+            userdata_codec=userdata_codec,
+            text_policy=text_policy,
         )
 
     async def app(scope, receive, send):
@@ -83,18 +91,68 @@ def application(worker, key, token=None, *, max_workers=2, userdata_codec=None):
                 return await respond(413, {"error": "Request too large"})
             if not part.get("more_body"):
                 break
+        streaming = any(
+            k.lower() == b"accept" and b"text/event-stream" in v.lower()
+            for k, v in scope["headers"]
+        )
+        started = False
+
+        async def event(name, payload):
+            nonlocal started
+            if not started:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 200,
+                        "headers": [
+                            (b"content-type", b"text/event-stream"),
+                            (b"cache-control", b"no-store, no-transform"),
+                            (b"x-accel-buffering", b"no"),
+                        ],
+                    }
+                )
+                started = True
+            await send(
+                {
+                    "type": "http.response.body",
+                    "body": b"event: " + name + b"\ndata: " + encode(payload) + b"\n\n",
+                    "more_body": name == b"preview",
+                }
+            )
+
         try:
-            result = await asyncio.to_thread(dispatch, raw)
+            if not streaming:
+                return await respond(200, await asyncio.to_thread(dispatch, raw))
+            loop = asyncio.get_running_loop()
+            queue = asyncio.Queue()
+
+            def invoke():
+                try:
+                    return dispatch(
+                        raw,
+                        lambda item: loop.call_soon_threadsafe(queue.put_nowait, item),
+                    )
+                finally:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
+
+            pending = asyncio.create_task(asyncio.to_thread(invoke))
+            while (item := await queue.get()) is not None:
+                await event(b"preview", item)
+            result = await pending
         except (ValueError, RecursionError):
-            return await respond(400, {"error": "Malformed request"})
+            status, message = 400, "Malformed request"
         except TurnError as exc:
-            return await respond(exc.status, {"error": str(exc)})
-        await respond(200, result)
+            status, message = exc.status, str(exc)
+        else:
+            return await event(b"result", result)
+        if started:
+            return await event(b"error", {"status": status, "error": message})
+        return await respond(status, {"error": message})
 
     return app
 
 
-def serve(worker, port, local, userdata_codec=None):
+def serve(worker, port, local, userdata_codec=None, text_policy=None):
     import uvicorn
 
     key = os.getenv("LIVETXT_KEY") or (secrets.token_hex(32) if local else "")
@@ -108,7 +166,13 @@ def serve(worker, port, local, userdata_codec=None):
         sock.listen()
         server = uvicorn.Server(
             uvicorn.Config(
-                application(worker, key.encode(), token, userdata_codec=userdata_codec),
+                application(
+                    worker,
+                    key.encode(),
+                    token,
+                    userdata_codec=userdata_codec,
+                    text_policy=text_policy,
+                ),
                 lifespan="off",
                 ws="none",
                 access_log=False,

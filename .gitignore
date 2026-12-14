@@ -14,3 +14,5 @@ build/
 dist/
 /state_tracking.py
 /agent_transfer.py
+
+.pitch/

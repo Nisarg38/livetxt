@@ -52,6 +52,10 @@ def check(folder):
                 p.relative_to(ROOT).as_posix()
                 for p in (ROOT / "tests/core").glob("*.py")
             ),
+            *(
+                p.relative_to(ROOT).as_posix()
+                for p in (ROOT / "tests/migration").glob("*.py")
+            ),
             "tests/core/edge.cjs",
             "examples/local/worker.py",
             *metadata["license-files"],

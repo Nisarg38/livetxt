@@ -10,9 +10,9 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-
 
 RESULT_LIMIT = 1_500_000
 
@@ -31,22 +31,64 @@ def digest(data):
     return hashlib.sha256(encode(data)).hexdigest()
 
 
+@contextmanager
+def preview_pipe(callback):
+    if callback is None:
+        yield ()
+        return
+    read, write = os.pipe()
+
+    def drain():
+        with os.fdopen(read, "rb") as stream:
+            for line in stream:
+                callback(json.loads(line))
+
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    try:
+        yield (write,)
+    finally:
+        os.close(write)
+        thread.join(timeout=1)
+
+
 def child(
-    worker, request, memory, *, config_key, model_factory=None, codec=None, transfers=()
+    worker,
+    request,
+    memory,
+    *,
+    config_key,
+    model_factory=None,
+    codec=None,
+    transfers=(),
+    on_event=None,
 ):
     env = {
         k: v for k, v in os.environ.items() if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN")
     }
-    result = subprocess.run(
-        [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
-        env=env,
-        cwd=worker.parent,
-        input=encode(
-            [str(worker), request, memory, model_factory, config_key, codec, transfers]
-        ),
-        stdout=subprocess.PIPE,
-        timeout=90,
-    )
+    env.pop("LIVETXT_EVENTS_FD", None)
+    with preview_pipe(on_event) as fds:
+        if fds:
+            env["LIVETXT_EVENTS_FD"] = str(fds[0])
+        result = subprocess.run(
+            [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
+            env=env,
+            pass_fds=fds,
+            cwd=worker.parent,
+            input=encode(
+                [
+                    str(worker),
+                    request,
+                    memory,
+                    model_factory,
+                    config_key,
+                    codec,
+                    transfers,
+                ]
+            ),
+            stdout=subprocess.PIPE,
+            timeout=90,
+        )
     if result.returncode or b"\nLIVETXT " not in result.stdout:
         raise RuntimeError("Worker process exited without a result")
     return json.loads(result.stdout.rsplit(b"\nLIVETXT ", 1)[1])
@@ -118,7 +160,17 @@ def historical_reply(context, ids):
     return reply(llm.ChatContext.from_dict({"items": [items[i] for i in ids]}).items)
 
 
-def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None):
+def run(
+    worker,
+    key,
+    data,
+    invoke=child,
+    cache=None,
+    *,
+    factory=None,
+    codec=None,
+    policy=None,
+):
     if not isinstance(data, dict) or set(data) - {
         "id",
         "conversation",
@@ -152,6 +204,8 @@ def run(worker, key, data, invoke=child, cache=None, *, factory=None, codec=None
         ]
     )
 
+    if policy:
+        identity = digest(["channel.v1", identity, policy])
     if codec is not None:
         identity = digest(["userdata.v1", identity, codec])
 
@@ -246,6 +300,8 @@ def run_turn(
     model_factory=None,
     userdata_codec=None,
     defer_transfers=False,
+    text_policy=None,
+    on_event=None,
 ):
     """Run one turn using the /v1/run JSON contract, raising TurnError on refusal."""
     if not isinstance(key, bytes) or len(key) < 32:
@@ -258,7 +314,14 @@ def run_turn(
     except (TypeError, ValueError, RecursionError) as exc:
         raise TurnError(400, "Invalid request JSON") from exc
     try:
-        transfers = preflight(path, check_models=False, defer_transfers=defer_transfers)
+        from .check import load_policy
+
+        policy = load_policy(text_policy)
+        transfers = preflight(
+            path, check_models=False, defer_transfers=defer_transfers, policy=policy
+        )
+        if policy:
+            transfers = {"policy": policy, "deferred": transfers}
     except OSError as exc:
         raise TurnError(500, "Worker unavailable") from exc
     except (TypeError, ValueError, RecursionError) as exc:
@@ -277,11 +340,16 @@ def run_turn(
             key,
             request,
             invoke=partial(
-                child, model_factory=factory, codec=codec, transfers=transfers
+                child,
+                model_factory=factory,
+                codec=codec,
+                transfers=transfers,
+                on_event=on_event,
             ),
             codec=codec,
             cache=cache,
             factory=factory,
+            policy=policy,
         )
     except subprocess.TimeoutExpired as exc:
         raise TurnError(504, "Worker turn timed out") from exc

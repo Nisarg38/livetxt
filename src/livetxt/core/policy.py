@@ -1,6 +1,45 @@
 import ast
 import warnings
 
+VOICE = {
+    "transfer_sip_participant",
+    "create_sip_participant",
+    "start_room_composite_egress",
+    "start_track_egress",
+    "WarmTransferTask",
+    "TwilioConnectorWarmTransferTask",
+    "AudioStream",
+    "AudioSource",
+    "publish_track",
+}
+REALTIME = {"RealtimeModel", "MultimodalLiveModel", "DuplexModel"}
+
+
+def tool_name(fn):
+    for d in fn.decorator_list:
+        expr = d.func if isinstance(d, ast.Call) else d
+        if ast.unparse(expr).split(".")[-1] == "function_tool":
+            for k in getattr(d, "keywords", ()):
+                if k.arg == "name" and isinstance(k.value, ast.Constant):
+                    return k.value.value
+            return fn.name
+
+
+class TextBranch(ast.NodeTransformer):
+    def visit_If(self, node):
+        condition = ast.unparse(node.test)
+        if condition in (
+            "os.getenv('LIVETXT_CHANNEL') == 'text'",
+            "os.getenv('LIVETXT_CHANNEL') != 'text'",
+        ):
+            self.generic_visit(node)
+            return node.body if "==" in condition else node.orelse
+        return self.generic_visit(node)
+
+
+def text_tree(path):
+    return TextBranch().visit(ast.parse(path.read_bytes(), filename=str(path)))
+
 
 def voice_model(model):
     from livekit.agents import inference
@@ -67,8 +106,15 @@ def mixed_models(tree):
     return optional
 
 
-def preflight(worker, *, check_models=True, defer_transfers=False):
-    tree = ast.parse(worker.read_bytes())
+def preflight(worker, *, check_models=True, defer_transfers=False, policy=None):
+    tree = text_tree(worker)
+    if policy:
+        for fn in ast.walk(tree):
+            if (
+                isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and tool_name(fn) in policy["omit"]
+            ):
+                fn.body = []
     optional = mixed_models(tree)
     # A transfer available as a tool can remain dormant on a text route.
     imports = {
@@ -118,17 +164,7 @@ def preflight(worker, *, check_models=True, defer_transfers=False):
         if not isinstance(node, ast.Call):
             continue
         operation = ast.unparse(node.func).split(".")[-1]
-        if operation in {
-            "transfer_sip_participant",
-            "create_sip_participant",
-            "start_room_composite_egress",
-            "start_track_egress",
-            "WarmTransferTask",
-            "TwilioConnectorWarmTransferTask",
-            "AudioStream",
-            "AudioSource",
-            "publish_track",
-        }:
+        if operation in VOICE:
             raise ValueError(
                 f"{operation} needs a live room. SIP, audio and recording are unsupported."
             )

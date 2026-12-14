@@ -1,6 +1,6 @@
 # SDK release evidence
 
-**Gate open.** On 14 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
+**Zero-edit baseline.** On 14 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
 The full comparisons used the gate revision recorded in each matrix row and ran in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
@@ -362,4 +362,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,159 lines, SDK compatibility 595, ASGI 118, CLI and Cloudflare packaging 354. Total 2,226 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The 2.0 POC before the optional startup experiment contains 3,111 lines including compatibility, static checks, migration, streaming, terminal client and embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

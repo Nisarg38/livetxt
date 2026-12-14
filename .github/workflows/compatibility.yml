@@ -1,0 +1,32 @@
+name: Roomless SDK compatibility
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ["1.8.11", "1.9.2"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e '.[test]' 'livekit-agents==${{ matrix.sdk }}' 'livekit-plugins-openai==${{ matrix.sdk }}'
+      - run: livetxt check worker.py --json
+      - run: python -m pytest -q tests/core
+      - run: livetxt deploy worker.py --sdk ${{ matrix.sdk }}
+      - name: Exercise the local SDK container
+        shell: bash
+        run: |
+          set -eu
+          export LIVETXT_KEY="$(openssl rand -hex 32)" LIVETXT_TOKEN="$(openssl rand -hex 32)"
+          docker run -d --name livetxt-pitch --read-only --tmpfs /tmp --cap-drop ALL \
+            -p 127.0.0.1:8080:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN livetxt:local
+          trap 'docker rm -f livetxt-pitch' EXIT
+          curl --retry 15 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health
+          livetxt chat --demo --restart livetxt-pitch

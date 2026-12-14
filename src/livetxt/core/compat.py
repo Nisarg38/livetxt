@@ -177,6 +177,26 @@ async def open_worker(
 ):
     # These bindings exist only inside this single-request child process.
     os.environ["LIVETXT_REQUEST_ID"] = request["id"]
+    os.environ["LIVETXT_CHANNEL"] = "text"
+    event_fd = os.environ.pop("LIVETXT_EVENTS_FD", None)
+    stream = os.fdopen(int(event_fd), "w", buffering=1) if event_fd else None
+    policy = {}
+    if isinstance(unavailable, dict):
+        policy = unavailable["policy"]
+        unavailable = unavailable["deferred"]
+    omitted = set(policy.get("omit", ()))
+    guidance = policy.get("guidance", "")
+
+    def visible(tools):
+        return [t for t in tools if t.id not in omitted]
+
+    if omitted:
+        original_update = agents.Agent.update_tools
+
+        async def filter_update(agent, tools):
+            return await original_update(agent, visible(tools))
+
+        agents.Agent.update_tools = filter_update
     from livekit.agents.beta.workflows import WarmTransferTask
 
     def refuse_transfer(*args, **kwargs):
@@ -216,6 +236,8 @@ async def open_worker(
                 "expressive",
             ):
                 kwargs.pop(key, None)
+            if omitted and kwargs.get("tools"):
+                kwargs["tools"] = visible(kwargs["tools"])
             model = kwargs.get("llm")
             if isinstance(model, (str, llm.RealtimeModel, llm.DuplexModel)):
                 require_text(model)
@@ -249,9 +271,38 @@ async def open_worker(
                 and arg.item.old_agent_id is None
             ):
                 return  # The SDK announces the restored agent as a new session.
+            if stream and event in {
+                "conversation_item_added",
+                "function_tools_executed",
+            }:
+                from .state import events
+
+                if event == "conversation_item_added":
+                    items = [arg.item]
+                else:
+                    items = [
+                        *arg.function_calls,
+                        *(
+                            item
+                            for item in arg.function_call_outputs
+                            if item is not None
+                        ),
+                    ]
+                for item in events(items):
+                    if item.get("role") != "user":
+                        print(json.dumps(item), file=stream)
             super().emit(event, arg)
 
         async def _update_activity(self, agent, **kw):
+            if omitted and any(t.id in omitted for t in agent.tools):
+                await agent.update_tools(visible(agent.tools))
+            if guidance:
+                if not isinstance(agent.instructions, str):
+                    raise Unsupported("Text guidance requires string instructions")
+                if not agent.instructions.endswith("\n\n" + guidance):
+                    await agent.update_instructions(
+                        agent.instructions + "\n\n" + guidance
+                    )
             if isinstance(agent.llm, (llm.RealtimeModel, llm.DuplexModel)):
                 require_text(agent.llm)
             if (

@@ -5,6 +5,10 @@ from importlib.util import find_spec
 
 
 def main():
+    if sys.argv[1:2] == ["chat"]:
+        from .core.chat import main as chat
+
+        return chat(sys.argv[2:])
     if sys.argv[1:2] == ["legacy"]:
         if find_spec("livetxt.legacy_cli") is None:
             raise SystemExit(

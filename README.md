@@ -1,8 +1,29 @@
-# LiveTxt
+# LiveTxt 2.0
 
-Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. A clean install currently selects 1.9.2. The generated container pins 1.8.11. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
+Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. The tested SDK versions are 1.8.11 and 1.9.2. Docker defaults to 1.8.11 and accepts `--sdk 1.9.2`. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
-**Alpha.** Ten of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Seven use the offline model factory without retrieval stubs and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+**Local engineering POC.** Ten of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Seven use the offline model factory without retrieval stubs and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+
+## Start with Docker
+
+From the checkout, use Python 3.12 and a running Docker daemon.
+
+```sh
+python3.12 -m venv .pitch
+. .pitch/bin/activate
+python -m pip install .
+livetxt check worker.py
+livetxt deploy worker.py --out .livetxt/pitch
+export LIVETXT_KEY="$(openssl rand -hex 32)" LIVETXT_TOKEN="$(openssl rand -hex 32)"
+docker run -d --name livetxt-pitch --read-only --tmpfs /tmp \
+  -p 127.0.0.1:8080:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN livetxt:local
+curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health
+livetxt chat --demo --restart livetxt-pitch
+livetxt chat
+docker rm -f livetxt-pitch
+```
+
+The scripted run checks a tool, a signed retry after container restart and a handoff. Type `add 3`, `account` or `/quit` in interactive mode. Docker builds locally. For a Python-only server run `livetxt dev worker.py` instead. See the [three-minute voice and text walkthrough](docs/livekit-pitch.md) for the CI check, optional text policy and verified `livetxt fix` migrations.
 
 ## Three turns with an upstream agent
 
@@ -168,7 +189,7 @@ Use a new output directory for each build. Send `Authorization: Bearer <LIVETXT_
 
 ```sh
 npm ci
-livetxt deploy worker.py
+livetxt deploy worker.py --target cloudflare --dry-run
 ```
 
 This generates a Worker front door and SDK container context and runs Wrangler with `--dry-run`. It does not upload or build an image. The container installs the pinned SDK and uses `requirements.txt` next to the worker. When that file is absent, packaging reads static `[project].dependencies` from an adjacent `pyproject.toml`. It also adds the matching OpenAI plugin for direct imports if the project does not declare it. See [container dependencies](docs/limits.md#container-dependencies) for precedence and restrictions. Packaging follows local Python imports and sibling Markdown files referenced by literal filenames or a literal `*.md` glob. Check dynamic imports, additional assets and dependencies separately. The edge forwards the two LiveTxt secrets and the OpenAI and LiveKit variables listed in [the template](src/livetxt/core/cli.py). No remote deployment is enabled.
