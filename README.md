@@ -180,3 +180,5 @@ After the Docker build and `npm ci`, run the [local front door check](docs/sdk-g
 The standard wheel, source archive and SDK container exclude the portable Workers engine, replay, receipts, I/O adapters and Relay. To use the [previous CLI](docs/legacy.md), install an editable repository checkout in a separate virtual environment with `python -m pip install -e .` and run `livetxt legacy --help`.
 
 [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use outside the permitted purposes requires [prior permission](COMMERCIAL-LICENSE.md). LiveTxt is independent of LiveKit.
+
+For trusted offline tests of nested tasks, the [Relay simulator](docs/relay.md) can reconstruct a suspended workflow from scripted inputs. It reruns earlier tools and must stay isolated from real services.

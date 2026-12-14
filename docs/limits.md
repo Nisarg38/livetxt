@@ -142,3 +142,7 @@ The SDK still sees and can select the tool. A completed call to a flagged tool o
 Without that file, the CLI reads the adjacent `pyproject.toml` and adds its standard `[project].dependencies` to the container requirements. It preserves extras and environment markers on individual requirements. It omits optional dependency groups, build-system packages, private settings and the project file itself. Dynamic dependency lists, direct URL requirements and declared dependencies with uv source overrides require an explicit `requirements.txt`. Supply one for workspace dependencies, custom indexes or lockfile-based installs too. No project build hook runs during packaging.
 
 The local `dev` command uses your environment. Install the worker's dependencies there first. The dry run checks the deployment plan. Build the Docker image to verify package resolution, Python compatibility and imports.
+
+## Offline task simulation
+
+An editable checkout includes an experimental `livetxt legacy relay simulate` command. It can reconstruct a suspended task from scripted turns by re-executing previous tools. Keep this mode in isolated tests with disposable data. It cannot protect a real service against repeated effects. The CLI requires explicit `--replay-safe` confirmation. Neither the SDK library nor the HTTP endpoint accepts Relay state.

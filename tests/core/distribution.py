@@ -12,7 +12,8 @@ PACKAGE = SOURCE / "livetxt"
 
 
 def check(folder):
-    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    metadata = config["project"]
     version = metadata["version"]
     base = f"livetxt-{version}"
     expected = {
@@ -43,9 +44,16 @@ def check(folder):
         if sorted(sources) != sorted(f"{base}/src/{name}" for name in expected):
             raise ValueError(f"Unexpected SDK source modules: {sources}")
         for name in [
-            "demo.py",
-            "worker.py",
-            "docs/v1-run.schema.json",
+            *config["tool"]["hatch"]["build"]["targets"]["sdist"][
+                "force-include"
+            ].values(),
+            *("src/" + name for name in expected),
+            *(
+                p.relative_to(ROOT).as_posix()
+                for p in (ROOT / "tests/core").glob("*.py")
+            ),
+            "tests/core/edge.cjs",
+            "examples/local/worker.py",
             *metadata["license-files"],
         ]:
             if tar.extractfile(f"{base}/{name}").read() != (ROOT / name).read_bytes():

@@ -163,7 +163,15 @@ class Media:
 
 
 async def open_worker(
-    file, request, prior, model_factory, config_key, codec=None, unavailable=()
+    file,
+    request,
+    prior,
+    model_factory,
+    config_key,
+    codec=None,
+    unavailable=(),
+    *,
+    allow_pending=False,
 ):
     # These bindings exist only inside this single-request child process.
     os.environ["LIVETXT_REQUEST_ID"] = request["id"]
@@ -268,6 +276,8 @@ async def open_worker(
                 raise RuntimeError("Unrecoverable SDK error")
             # A nested task can switch agents while its parent speech is pending.
             if any(s.active and not s.until.done() for s in self._run_suspensions):
+                if allow_pending:
+                    return True
                 raise Unsupported(
                     "A suspended AgentTask needs a live session across messages"
                 )
@@ -391,7 +401,11 @@ async def open_worker(
 
     resolve = agents.inference.llm_from_model_string
     if model_factory:
-        factory = runpy.run_path(model_factory)["create_model"]
+        factory = (
+            model_factory
+            if callable(model_factory)
+            else runpy.run_path(model_factory)["create_model"]
+        )
 
         class BoundLLM(agents.inference.LLM):
             def __new__(cls, *args, **kwargs):
@@ -561,11 +575,11 @@ async def open_worker(
         raise Unsupported(errors[0])
     if not sessions:
         raise Unsupported("Entrypoint did not start an AgentSession")
-    sessions[0].check_boundary()
-    for handle in handles:
-        await handle
-    for watcher in watchers:
-        await watcher
+    if not sessions[0].check_boundary():
+        for handle in handles:
+            await handle
+        for watcher in watchers:
+            await watcher
     session = sessions[0]
     session.check_boundary()
     if prior:

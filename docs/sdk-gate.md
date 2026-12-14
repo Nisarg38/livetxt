@@ -1,8 +1,8 @@
 # SDK release evidence
 
-**Gate open.** On 13 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
+**Gate open.** On 14 December 2026, both SDKs matched on 10 of 18 upstream examples (55.6%). Each passing example completed two turns. Both supplemental handoff examples also matched on each version. No hosted provider or live room is required for this comparison.
 
-The latest full comparisons ran at `e1172eb` in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
+The full comparisons used the gate revision recorded in each matrix row and ran in network-disabled, read-only containers. Each run verified the 29-entrypoint inventory and rechecked all 83 Python files after the comparisons. Both runs returned status 1 for eight expected refusals and reported zero unexpected failures. The separately configured healthcare and front-desk lookups matched on both SDKs.
 
 The [machine-readable results](sdk-matrix.json) agree across versions. Each archive run recorded 20 matched turns, 34 scripted model calls, six tool calls and one expected tool error. The two supplemental examples exercise handoffs separately.
 
@@ -41,6 +41,19 @@ The fixture is the same [LiveKit Agents examples archive](https://codeload.githu
 | **Matched** | **10/18** | **10/18** |
 | Additional state_tracking example | Pass | Pass |
 | Additional agent_transfer example | Pass | Pass |
+
+### Optional Relay workflows
+
+On 14 December 2026, all four scripted workflows matched a continuous SDK session on 1.8.11 and 1.9.2. Each SDK completed 23 cold turns. These are separate offline simulations. They do not raise the default 10/18 score or demonstrate safe production retries for side effects.
+
+| Workflow | Turns per SDK | End condition |
+| --- | ---: | --- |
+| Front desk | 4 | Selected a real offer from the example's generated calendar, collected email, booked once and removed that slot. |
+| Healthcare | 7 | Found the synthetic patient, selected a doctor and time, recorded a reason and checked the appointment and remaining availability. |
+| Data capture | 4 | Confirmed a name and returned to the waiting parent agent. |
+| Survey | 8 | Completed the task group, evaluated the summary and checked one disposable CSV row. Required a test workaround. |
+
+The checkout-only harness uses the pinned archive above and scripted model responses. Each cold process reruns earlier tools in isolation. The booking fixtures restore the original generated inputs in place before processing user messages. Front desk cannot push UI updates without a room and healthcare transfer was never selected. On both SDKs the original survey fails at evaluation because the last context item is an AgentConfigUpdate. The test reproduces that exception first and then adjusts the example's summary view in both processes. See the checkout's `docs/relay.md` for the comparison procedure.
 
 ### CLI and container inference
 
@@ -347,4 +360,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,129 lines, SDK compatibility 579, ASGI 118, CLI and Cloudflare packaging 354. Total 2,180 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,129 lines, SDK compatibility 593, ASGI 118, CLI and Cloudflare packaging 354. Total 2,194 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

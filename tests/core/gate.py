@@ -258,7 +258,7 @@ def fixture(folder):
     return lambda *args, **kw: model
 
 
-async def reference(file, seq, model, calendar=None):
+async def reference(file, seq, model, calendar=None, observer=None):
     # Independent entrypoint harness, continuous session and SDK history.
     import runpy
 
@@ -349,6 +349,8 @@ async def reference(file, seq, model, calendar=None):
         if i == 0:
             await entry(ctx)
             (session,) = sessions
+            if observer:
+                observer.seed(session, ctx)
             if calendar is not None:
                 # Match the randomized availability input only. The continuous
                 # agent builds its own offered-slot map from its real tool.
@@ -404,7 +406,7 @@ async def reference(file, seq, model, calendar=None):
             instructions=instructions
             if isinstance(instructions, str)
             else vars(instructions),
-            userdata=project(data),
+            userdata=observer.project(session) if observer else project(data),
             model_inputs=model.inputs,
             history=history(session.current_agent.chat_ctx.to_dict()),
             session_history=history(session.history.to_dict()),
@@ -884,22 +886,26 @@ def measurements(key, rows):
     }
 
 
-def gate(archive, select):
+def unpack(archive, base):
 
     assert (
         hashlib.sha256(archive.read_bytes()).hexdigest()
         == "558a416d9eedbf2dc108882fac79c8314c89aececc517f6ea721b7b418b9159b"
     )
+    with tarfile.open(archive) as src:
+        for m in src:
+            bits = Path(m.name).parts
+            if m.isfile() and bits[1:2] == ("examples",) and ".." not in bits:
+                file = base.joinpath(*bits[2:])
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(src.extractfile(m).read())
+    inventory(base)
+
+
+def gate(archive, select):
     with tempfile.TemporaryDirectory() as folder:
         base = Path(folder)
-        with tarfile.open(archive) as src:
-            for m in src:
-                bits = Path(m.name).parts
-                if m.isfile() and bits[1:2] == ("examples",) and ".." not in bits:
-                    file = base.joinpath(*bits[2:])
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    file.write_bytes(src.extractfile(m).read())
-        inventory(base)
+        unpack(archive, base)
         if select == ["--inventory"]:
             for key in FILES:
                 print("candidate", key)

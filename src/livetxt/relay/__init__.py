@@ -219,6 +219,18 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="livetxt relay", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     parser.set_defaults(agent=None, sdk=False)
+    simulate = commands.add_parser(
+        "simulate", help="Reconstruct trusted offline SDK tasks in fresh interpreters"
+    )
+    simulate.add_argument("worker", type=Path)
+    simulate.add_argument("--cases", required=True, type=Path)
+    simulate.add_argument("--fixture", type=Path)
+    simulate.add_argument(
+        "--replay-safe",
+        required=True,
+        action="store_true",
+        help="Confirm that replaying every earlier tool is safe",
+    )
     for action in ("analyze", "diff", "compile", "verify"):
         cmd = commands.add_parser(action)
         cmd.add_argument("worker", type=Path)
@@ -236,7 +248,12 @@ def main(argv):
                 help="Additionally run the original project with the roomless SDK twice",
             )
     try:
-        execute(parser.parse_args(argv))
+        args = parser.parse_args(argv)
+        if args.action == "simulate":
+            from .tasks import transcript
+
+            return transcript(args.worker, cases(args.cases), args.fixture)
+        execute(args)
     except (
         ValueError,
         TypeError,

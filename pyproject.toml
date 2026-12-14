@@ -40,6 +40,16 @@ include = [
 [tool.hatch.build.targets.wheel]
 sources = ["src"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/livetxt/__init__.py",
+    "/src/livetxt/cli.py",
+    "/src/livetxt/core/*.py",
+    "/tests/core/*.py",
+    "/tests/core/edge.cjs",
+    "/examples/local/worker.py",
+]
+
 [tool.hatch.build.targets.sdist.force-include]
 "demo.py" = "demo.py"
 "worker.py" = "worker.py"
