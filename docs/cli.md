@@ -96,6 +96,17 @@ After configuring the model as described below, run `livetxt doctor --probe-tool
 
 Use a tool-capable server with the model's own chat template and streamed function calls. For llama.cpp try `llama-server -m model.gguf --jinja --host 127.0.0.1 --port 8000`. LiveTxt requests automatic tool choice on the configured OpenAI-compatible endpoint. It never parses assistant prose into actions. Keep consent, authorization and idempotency in the application.
 
+For actions that need confirmation, use the backend receipt as the source of truth. An assistant may say “done” even if it skipped a tool or the backend refused the action. A trusted client handling an approval should show success only after verifying a matching receipt and status. If a response is lost, look up the original request ID before retrying.
+
+A LiveKit tool can give the customer the exact result without a second model response. For example, inside a function tool with a LiveKit run context and an application-defined receipt, use the public SDK directly.
+
+```python
+await context.session.say(receipt.customer_message)
+return agents.ToolResult({"status": receipt.status}, reply_required=False)
+```
+
+This controls the reply when the tool runs. It cannot make a model call a tool. Test ordinary approvals, missing consent, stale selections and retries against the backend before enabling writes.
+
 ### Start from a voice worker
 
 Run this beside the file that defines your Agent.
@@ -326,8 +337,8 @@ Headers: `Authorization: Bearer $LIVETXT_TOKEN` and `Content-Type: application/j
 | `conversation` | ✓ | string | Stable thread ID |
 | `id` | ✓ | string | Unique per message. Reuse it only to retry. |
 | `input` | ✓ | string | User text |
-| `from` | | string | Becomes `sip.phoneNumber` on the virtual participant |
-| `to` | | string | Becomes `sip.trunkPhoneNumber` |
+| `from` | | string | Standard text participant identity, defaults to the conversation ID |
+| `to` | | string | Recipient bound to signed state. No SIP attributes are added |
 | `metadata` | | object | Becomes `ctx.room.metadata` as JSON |
 | `state` | | object or null | The previous response's `state`, unchanged |
 

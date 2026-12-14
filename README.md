@@ -64,7 +64,7 @@ Every text message is one short-lived turn:
 
 1. **Your backend owns the state.** It sends the previous state with each message. LiveTxt signs that state with HMAC, so nobody can tamper with it.
 2. **Every turn starts a clean process** running the real, unmodified LiveKit SDK. Conversations never share memory, and a crash affects one turn only.
-3. **LiveTxt supplies a virtual room.** It provides a text-only `JobContext`, room and participant. Calls such as `ctx.connect()`, `wait_for_participant()` and `room.metadata` work. The sender's phone number appears as `sip.phoneNumber`, so existing lookups keep working.
+3. **LiveTxt supplies a virtual room.** It provides a text-only `JobContext`, room and participant. Calls such as `ctx.connect()`, `wait_for_participant()` and `room.metadata` work. The text participant has standard kind and empty attributes. If dispatch requires a SIP caller, start the shared Agent with `--factory` and supply trusted application bindings.
 4. **Voice-only operations fail clearly.** A call transfer, background audio or realtime model returns `422 Unsupported`. LiveTxt never pretends a voice action happened.
 
 For the full design, see [How it works](docs/how-it-works.md).
@@ -125,7 +125,7 @@ Send `"input": "account"` with that `state`, and the agent hands off to `Special
 | `conversation` | Stable ID for this thread, such as a phone number pair or chat ID |
 | `id` | Unique ID for this message. Resending the same ID is a safe retry. |
 | `input` | The user's text |
-| `from`, `to` | Optional sender and recipient. They become `sip.phoneNumber` and `sip.trunkPhoneNumber` on the virtual participant. |
+| `from`, `to` | Optional sender and recipient bound to signed state. The sender becomes the participant identity. Neither field creates SIP attributes. |
 | `metadata` | Optional JSON object, exposed as `ctx.room.metadata` |
 | `state` | The `state` from the previous response. Omit it on the first message. |
 
