@@ -28,6 +28,8 @@
         "properties":{"type":{"const":"tool_call"},"name":{"type":"string"},"arguments":{"type":"string"},"call_id":{"type":"string"}}},
         {"type":"object","additionalProperties":false,"required":["type","name","output","error","call_id"],
         "properties":{"type":{"const":"tool_output"},"name":{"type":"string"},"output":{"type":"string"},"error":{"type":"boolean"},"call_id":{"type":"string"}}},
+        {"type":"object","additionalProperties":false,"required":["type","tool","destination","call_id"],
+        "properties":{"type":{"const":"escalation"},"tool":{"type":"string"},"destination":{"type":"string"},"call_id":{"type":"string"}}},
         {"type":"object","additionalProperties":false,"required":["type","agent"],
         "properties":{"type":{"const":"handoff"},"agent":{"type":"string"}}}
       ]

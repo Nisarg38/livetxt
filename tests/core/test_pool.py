@@ -65,3 +65,39 @@ def test_reserve_bound(tmp_path):
         reserve(tmp_path / "worker.py", 3),
     ):
         pytest.fail("invalid reserve started")
+
+
+def test_replacements_must_signal_before_checkout(tmp_path, monkeypatch):
+    import time
+    import select
+    from livetxt.core import pool
+
+    worker = tmp_path / "worker.py"
+    with reserve(worker, 1) as take:
+        monkeypatch.setattr(
+            pool,
+            "START",
+            """import pathlib,sys,time
+pathlib.Path("started").touch()
+while not pathlib.Path("release").exists(): time.sleep(.01)
+sys.stdout.buffer.write(b"R")
+sys.stdout.buffer.flush()
+sys.stdin.buffer.read()
+""",
+        )
+        with take(worker) as pair:
+            assert pair is not None
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (tmp_path / "started").exists()
+        with take(worker) as pair:
+            assert pair is None
+        (tmp_path / "release").touch()
+        for _ in range(100):
+            with take(worker) as pair:
+                if pair:
+                    assert not select.select([pair[0].stdout], [], [], 0)[0]
+                    return
+            time.sleep(0.02)
+        pytest.fail("No ready replacement")

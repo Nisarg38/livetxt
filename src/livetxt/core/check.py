@@ -15,8 +15,8 @@ def load_policy(path):
     if not path:
         return {}
     obj = json.loads(Path(path).read_text())
-    if not isinstance(obj, dict) or set(obj) - {"omit", "guidance"}:
-        raise ValueError("Text policy accepts only omit and guidance")
+    if not isinstance(obj, dict) or set(obj) - {"omit", "guidance", "escalate"}:
+        raise ValueError("Text policy accepts only omit, guidance and escalate")
     omit = obj.get("omit", [])
     guidance = obj.get("guidance", "")
     if (
@@ -26,7 +26,24 @@ def load_policy(path):
         or not isinstance(guidance, str)
     ):
         raise ValueError("Expected distinct tool IDs and string guidance")
-    return {"omit": sorted(omit), "guidance": guidance}
+    mapping = obj.get("escalate", {})
+    if not isinstance(mapping, dict) or any(
+        k not in omit
+        or not k.isascii()
+        or not k.isidentifier()
+        or len(k) > 56
+        or not isinstance(v, str)
+        or not v.strip()
+        for k, v in mapping.items()
+    ):
+        raise ValueError(
+            "escalate maps omitted tool identifiers to nonempty destinations"
+        )
+    return {
+        "omit": sorted(omit),
+        "guidance": guidance,
+        **({"escalate": mapping} if mapping else {}),
+    }
 
 
 def sources(worker, *, include_voice=False):
@@ -94,6 +111,15 @@ def diagnose(worker, policy=None, codec=False):
         )
 
     modules = list(sources(worker))
+    resources = {
+        n.name
+        for _, t in modules
+        if isinstance(t, ast.Module)
+        for n in t.body
+        if isinstance(n, ast.ClassDef)
+        and {"serialize", "from_bytes"}
+        <= {m.name for m in n.body if isinstance(m, ast.FunctionDef)}
+    }
     classes = {
         n.name
         for _, t in modules
@@ -124,6 +150,46 @@ def diagnose(worker, policy=None, codec=False):
             ).split(".")[-1]
             return aliases.get(name, name)
 
+        agents = {"Agent"}
+        for cls in tree.body:
+            if isinstance(cls, ast.ClassDef) and any(
+                label(b) in agents for b in cls.bases
+            ):
+                agents.add(cls.name)
+                for stmt in ast.walk(cls):
+                    if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    v = stmt.value
+                    if (
+                        isinstance(
+                            v,
+                            (
+                                ast.Dict,
+                                ast.List,
+                                ast.Set,
+                                ast.DictComp,
+                                ast.ListComp,
+                                ast.SetComp,
+                            ),
+                        )
+                        or isinstance(v, ast.Call)
+                        and label(v.func)
+                        in {"dict", "list", "set", "deque", "defaultdict"}
+                    ):
+                        for target in (
+                            stmt.targets
+                            if isinstance(stmt, ast.Assign)
+                            else [stmt.target]
+                        ):
+                            if isinstance(target, ast.Attribute) and ast.unparse(
+                                target
+                            ).startswith("self._"):
+                                add(
+                                    target,
+                                    "LT103",
+                                    f"Private agent state {target.attr} resets across cold turns",
+                                    DATA_FIX,
+                                )
         optional = mixed_models(tree)
         tasks = {
             n.name
@@ -166,14 +232,17 @@ def diagnose(worker, policy=None, codec=False):
                 ) and tool_name(node):
                     return tool_name(node)
 
-        opaque_types = plain | {
-            "Client",
-            "Connection",
-            "JobContext",
-            "object",
-            "AgentSession",
-            "Lock",
-        }
+        opaque_types = (
+            plain
+            | {
+                "Client",
+                "Connection",
+                "JobContext",
+                "object",
+                "AgentSession",
+                "Lock",
+            }
+        ) - resources
         for n in ast.walk(tree):
             tool = owner(n)
             if tool in omit:

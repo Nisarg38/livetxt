@@ -1,4 +1,4 @@
-"""Terminal client for a local Docker /v1/run endpoint."""
+"""Terminal client for a local Docker /v1/run endpoint. SSE shows completed items, not token deltas."""
 
 import argparse
 import json
@@ -30,6 +30,8 @@ def turn(url, token, request):
                     kind = item["type"]
                     if kind == "message":
                         print("Agent>", item["text"], flush=True)
+                    elif kind == "escalation":
+                        print("Escalation requested>", item["destination"], flush=True)
                     elif kind == "handoff":
                         print("→", item["agent"], flush=True)
                     elif kind.startswith("tool_"):
@@ -93,7 +95,7 @@ def main(argv):
                     subprocess.run(
                         ["docker", "restart", "--", args.restart], check=True
                     )
-                    for _ in range(100):
+                    for _ in range(300):
                         try:
                             with urllib.request.urlopen(
                                 url + "/health", timeout=1

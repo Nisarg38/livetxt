@@ -15,7 +15,7 @@ from .http import serve
 from .policy import preflight
 
 
-def dependencies(folder, needs_openai, sdk="1.8.11"):
+def dependencies(folder, needs_openai, sdk="1.9.2"):
     requirements = folder / "requirements.txt"
     if requirements.is_file():
         return requirements.read_text()
@@ -58,7 +58,7 @@ def dependencies(folder, needs_openai, sdk="1.8.11"):
     return "".join(lines)
 
 
-def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.8.11"):
+def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2"):
     # Use a fresh allowlisted context so project secrets and old builds stay out.
     package = Path(__file__).parent
     app = root / "app"
@@ -202,7 +202,7 @@ def main():
     )
     parser.add_argument("command", choices=["dev", "deploy", "package", "check", "fix"])
     parser.add_argument("worker", type=Path)
-    parser.add_argument("--out", type=Path, default=Path(".livetxt/sdk"))
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument(
         "--dry-run",
@@ -215,7 +215,8 @@ def main():
         help="Trusted Python file defining dump(data) and restore(data, saved)",
     )
     parser.add_argument("--target", choices=["docker", "cloudflare"], default="docker")
-    parser.add_argument("--sdk", choices=["1.8.11", "1.9.2"], default="1.8.11")
+    parser.add_argument("--sdk", choices=["1.8.11", "1.9.2"], default="1.9.2")
+    parser.add_argument("--tag", default="livetxt:local", help="Docker image tag")
     parser.add_argument("--text-policy", type=Path)
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
@@ -229,6 +230,10 @@ def main():
         help="Verify a separately prepared migration directory",
     )
     args = parser.parse_args()
+    if args.out is None:
+        args.out = Path(".livetxt/review" if args.command == "fix" else ".livetxt/sdk")
+    if not args.tag or args.tag.startswith("-"):
+        parser.error("Invalid image tag")
     if args.userdata_codec is not None:
         if not args.userdata_codec.is_file():
             parser.error("Missing userdata codec")
@@ -281,7 +286,7 @@ def main():
                     "build",
                     "--pull=false",
                     "-t",
-                    "livetxt:local",
+                    args.tag,
                     str(args.out),
                 ],
                 check=True,

@@ -187,7 +187,19 @@ async def open_worker(
     omitted = set(policy.get("omit", ()))
     guidance = policy.get("guidance", "")
 
+    routes = policy.get("escalate", {})
+
+    def escalation(source):
+        @llm.function_tool(name="request_" + source)
+        async def request():
+            """Request human follow-up through the caller. No live transfer takes place."""
+            return "Human follow-up requested. No live transfer took place."
+
+        return request
+
     def visible(tools):
+        if any(t.id in {"request_" + k for k in routes} for t in tools):
+            raise Unsupported("Escalation tool ID collision")
         return [t for t in tools if t.id not in omitted]
 
     if omitted:
@@ -238,6 +250,11 @@ async def open_worker(
                 kwargs.pop(key, None)
             if omitted and kwargs.get("tools"):
                 kwargs["tools"] = visible(kwargs["tools"])
+            if routes:
+                kwargs["tools"] = [
+                    *(kwargs.get("tools") or []),
+                    *(escalation(k) for k in routes),
+                ]
             model = kwargs.get("llm")
             if isinstance(model, (str, llm.RealtimeModel, llm.DuplexModel)):
                 require_text(model)
@@ -288,20 +305,34 @@ async def open_worker(
                             if item is not None
                         ),
                     ]
-                for item in events(items):
+                for item in events(items, policy):
                     if item.get("role") != "user":
                         print(json.dumps(item), file=stream)
             super().emit(event, arg)
 
         async def _update_activity(self, agent, **kw):
+            if routes:
+                visible(agent.tools)
             if omitted and any(t.id in omitted for t in agent.tools):
                 await agent.update_tools(visible(agent.tools))
             if guidance:
-                if not isinstance(agent.instructions, str):
-                    raise Unsupported("Text guidance requires string instructions")
-                if not agent.instructions.endswith("\n\n" + guidance):
+                instructions = agent.instructions
+                common = (
+                    instructions
+                    if isinstance(instructions, str)
+                    else instructions.common
+                )
+                if not common.endswith("\n\n" + guidance):
+                    common += "\n\n" + guidance
                     await agent.update_instructions(
-                        agent.instructions + "\n\n" + guidance
+                        common
+                        if isinstance(instructions, str)
+                        else llm.chat_context.Instructions(
+                            common,
+                            audio=instructions.audio,
+                            text=instructions.text,
+                            dynamic=instructions.dynamic,
+                        )
                     )
             if isinstance(agent.llm, (llm.RealtimeModel, llm.DuplexModel)):
                 require_text(agent.llm)
@@ -644,3 +675,24 @@ async def open_worker(
     booting = False
     session.text_handles = handles
     return session
+
+
+def smoke_model(*args, **kwargs):
+    """Emit one deterministic text chunk for the standalone migration check."""
+
+    class Local(llm.LLM):
+        def chat(self, *, chat_ctx, tools=None, **options):
+            return Stream(
+                self,
+                chat_ctx=chat_ctx,
+                tools=tools or [],
+                conn_options=options.get("conn_options", agents.APIConnectOptions()),
+            )
+
+    class Stream(llm.LLMStream):
+        async def _run(self):
+            self._event_ch.send_nowait(
+                llm.ChatChunk(id="check", delta=llm.ChoiceDelta(content="Ready."))
+            )
+
+    return Local()

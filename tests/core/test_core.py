@@ -147,7 +147,7 @@ def test_build_boundary(tmp_path):
         "runner.py",
         "state.py",
     ]
-    assert "livekit-agents==1.8.11" in (root / "requirements.txt").read_text()
+    assert "livekit-agents==1.9.2" in (root / "requirements.txt").read_text()
     assert (
         json.loads((root / "wrangler.jsonc").read_text())["containers"][0]["class_name"]
         == "LiveTxt"
@@ -949,7 +949,7 @@ def test_package_openai_agent_dependency(tmp_path):
     worker = tmp_path / "worker.py"
     worker.write_text("from livekit.plugins import openai\n")
     for name, requirement in [
-        ("auto", "livekit-plugins-openai==1.8.11"),
+        ("auto", "livekit-plugins-openai==1.9.2"),
         ("custom", "livekit-plugins-openai>=1.8.11"),
     ]:
         if name == "custom":
@@ -1418,7 +1418,7 @@ secret = "unrelated"
     assert not (out / "app/pyproject.toml").exists()
     lines = (out / "requirements.txt").read_text().splitlines()
     assert lines == [
-        "livekit-agents==1.8.11",
+        "livekit-agents==1.9.2",
         "python-dotenv",
         "uvicorn>=0.30",
         "livekit-agents>=1.6",

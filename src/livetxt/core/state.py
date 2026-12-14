@@ -556,8 +556,8 @@ def startup_guard(session):
     return verify
 
 
-def reply(items):
-    changes = list(events(items))
+def reply(items, policy=None):
+    changes = list(events(items, policy))
     return dict(
         events=changes,
         messages=[
@@ -568,7 +568,8 @@ def reply(items):
     )
 
 
-def events(items):
+def events(items, policy=None):
+    routes = (policy or {}).get("escalate", {})
     seen = set()
     for item in items:
         if item.id in seen:
@@ -591,5 +592,19 @@ def events(items):
                 error=item.is_error,
                 call_id=item.call_id,
             )
+            if (
+                routes
+                and not item.is_error
+                and item.name
+                and item.name.startswith("request_")
+                and item.name[8:] in routes
+            ):
+                source = item.name[8:]
+                yield dict(
+                    type="escalation",
+                    tool=source,
+                    destination=routes[source],
+                    call_id=item.call_id,
+                )
         elif item.type == "agent_handoff":
             yield dict(type="handoff", agent=item.new_agent_id)

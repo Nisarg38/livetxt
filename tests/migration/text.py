@@ -5,6 +5,12 @@ import sys
 from pathlib import Path
 
 
+# Seed the upstream fake before the entrypoint constructs its calendar.
+if __name__ != "__main__" and Path("calendar_api.py").exists():
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from scenario import scenario
+    scenario(True)
+
 def create_model(*args, **kwargs):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from scenario import scenario, script
@@ -39,7 +45,7 @@ if __name__ == "__main__":
         state = json.loads(json.dumps(result["state"], sort_keys=True))
         assert run(dict(req, state=state)) == result
         messages.extend(result["messages"])
-        agents.append(state["memory"]["agent"])
+        agents.append(state["memory"]["agent"].split(":")[-1])
         for ev in result["events"]:
             if ev["type"] == "tool_output":
                 assert not ev["error"], ev

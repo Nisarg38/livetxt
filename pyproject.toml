@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livetxt"
-version = "2.0.0"
+version = "2.0.0rc1"
 requires-python = ">=3.11"
 dependencies = ["livekit-agents>=1.8.11,<=1.9.2", "python-dotenv>=1", "packaging>=24", "pydantic>=2", "uvicorn>=0.30"]
 description = "Run LiveKit Python agents as stateless text endpoints"
@@ -55,6 +55,7 @@ include = [
 "demo.py" = "demo.py"
 "worker.py" = "worker.py"
 "examples/durable_caller.py" = "examples/durable_caller.py"
+"examples/text_model.py" = "examples/text_model.py"
 "docs/upstream.md" = "docs/upstream.md"
 "docs/limits.md" = "docs/limits.md"
 "docs/v1-run.schema.json" = "docs/v1-run.schema.json"

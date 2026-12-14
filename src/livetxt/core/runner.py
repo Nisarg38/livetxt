@@ -78,7 +78,9 @@ async def execute(
     return dict(
         memory=pack_memory(result),
         item_ids=[item.id for item in added if item.type != "agent_config_update"],
-        **reply(added),
+        **reply(
+            added, transfers.get("policy") if isinstance(transfers, dict) else None
+        ),
     )
 
 

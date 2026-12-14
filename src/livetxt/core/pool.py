@@ -5,6 +5,7 @@ import select
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
@@ -56,7 +57,7 @@ def dispose(pair):
 
 @contextmanager
 def reserve(worker, count):
-    """Create one reserve per server. Capacity bounds ready and serving processes together."""
+    """Create one reserve per server. Requests never queue behind a preload."""
     if not count:
         yield None
         return
@@ -65,47 +66,82 @@ def reserve(worker, count):
     directory = Path(worker).resolve().parent
     idle = deque()
     lock = threading.Condition()
-    closed = False
+    closed = threading.Event()
+    active = 0
+    resume = 0
+
+    def ready(pair):
+        process, _ = pair
+        deadline = time.monotonic() + 30
+        while not closed.is_set() and time.monotonic() < deadline:
+            if select.select([process.stdout], [], [], 0.1)[0]:
+                return os.read(process.stdout.fileno(), 1) == b"R"
+        return False
+
+    def replenish():
+        while True:
+            with lock:
+                lock.wait_for(
+                    lambda: closed.is_set() or (not active and len(idle) < count)
+                )
+                if closed.is_set():
+                    return
+                # Leave CPU to foreground imports during uninterrupted bursts.
+                wait = resume - time.monotonic()
+                if wait > 0:
+                    lock.wait(wait)
+                    continue
+            pair = None
+            try:
+                pair = launch(directory)
+                if ready(pair):
+                    with lock:
+                        idle.append(pair)
+                        pair = None
+                    continue
+            except OSError:
+                pass
+            finally:
+                if pair:
+                    dispose(pair)
+            closed.wait(1)
 
     @contextmanager
     def take(path):
+        nonlocal active, resume
         if path.parent != directory:
             raise ValueError("Wrong worker directory")
         with lock:
-            lock.wait_for(lambda: closed or idle)
-            if closed:
+            if closed.is_set():
                 raise RuntimeError("Worker reserve closed")
-            pair = idle.popleft()
+            active += 1
+            pair = idle.popleft() if idle else None
         try:
-            if pair is None:
-                pair = launch(directory)
+            if pair and pair[0].poll() is not None:
+                dispose(pair)
+                pair = None
             yield pair
         finally:
             if pair:
                 dispose(pair)
             with lock:
-                if not closed:
-                    try:
-                        idle.append(launch(directory))
-                    except OSError:
-                        # A committed response must survive a failed replacement.
-                        idle.append(None)
-                    lock.notify()
+                active -= 1
+                resume = time.monotonic() + 0.25
+                lock.notify()
 
+    thread = threading.Thread(target=replenish, daemon=True)
     try:
         for _ in range(count):
             idle.append(launch(directory))
-        for process, _ in idle:
-            if (
-                not select.select([process.stdout], [], [], 30)[0]
-                or os.read(process.stdout.fileno(), 1) != b"R"
-            ):
-                raise RuntimeError("SDK preload failed")
+        if not all(ready(pair) for pair in idle):
+            raise RuntimeError("SDK preload failed")
+        thread.start()
         yield take
     finally:
         with lock:
-            closed = True
+            closed.set()
             lock.notify_all()
-            for pair in idle:
-                if pair:
-                    dispose(pair)
+        if thread.ident is not None:
+            thread.join()
+        for pair in idle:
+            dispose(pair)

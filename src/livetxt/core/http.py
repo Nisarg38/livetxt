@@ -1,4 +1,4 @@
-"""ASGI adapter for the synchronous turn library."""
+"""ASGI adapter for the synchronous turn library. SSE previews completed SDK items, never token deltas."""
 
 import asyncio
 import hmac
@@ -26,6 +26,7 @@ def application(
     token=None,
     *,
     max_workers=2,
+    model_factory=None,
     userdata_codec=None,
     text_policy=None,
     workers=None,
@@ -56,6 +57,7 @@ def application(
             data,
             key=key,
             cache=cache,
+            model_factory=model_factory,
             on_event=on_event,
             workers=workers,
             userdata_codec=userdata_codec,
@@ -181,6 +183,7 @@ def serve(worker, port, local, userdata_codec=None, text_policy=None):
                     key.encode(),
                     token,
                     workers=workers,
+                    model_factory=os.getenv("LIVETXT_MODEL_FACTORY"),
                     userdata_codec=userdata_codec,
                     text_policy=text_policy,
                 ),

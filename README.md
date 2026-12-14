@@ -1,8 +1,10 @@
-# LiveTxt 2.0
+# LiveTxt 2.0.0rc1
 
-Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. The tested SDK versions are 1.8.11 and 1.9.2. Docker defaults to 1.8.11 and accepts `--sdk 1.9.2`. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
+Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts a fresh process running the installed **livekit-agents** SDK. The tested SDK versions are 1.8.11 and 1.9.2. Docker defaults to 1.9.2 and accepts `--sdk 1.8.11`. Your application stores the signed state between turns. No LiveKit room or running voice worker is required.
 
 **Local engineering POC.** Ten of 18 pinned upstream examples match a continuous SDK session on both 1.8.11 and 1.9.2. Seven use the offline model factory without retrieval stubs and three also use retrieval test doubles. See the [upstream SDK comparison](docs/sdk-gate.md) for measured coverage. A worker that depends on a live room, a suspended coroutine, or private in-memory objects can require changes.
+
+See the [three-minute pitch and live Docker demo](docs/livekit-pitch.md) for both channels, the local text model experiment and reproducible benchmark commands.
 
 ## Start with Docker
 
@@ -23,7 +25,11 @@ livetxt chat
 docker rm -f livetxt-pitch
 ```
 
-The scripted run checks a tool, a signed retry after container restart and a handoff. Type `add 3`, `account` or `/quit` in interactive mode. Docker builds locally. For a Python-only server run `livetxt dev worker.py` instead. See the [three-minute voice and text walkthrough](docs/livekit-pitch.md) for the CI check, optional text policy and verified `livetxt fix` migrations.
+The CLI streams completed SDK items over SSE, without token deltas. The scripted run checks a tool, a signed retry after container restart and a handoff. Type `add 3`, `account` or `/quit` in interactive mode. Docker builds locally. For a Python-only server run `livetxt dev worker.py` instead. See the [three-minute voice and text walkthrough](docs/livekit-pitch.md) for the CI check, optional text policy and verified `livetxt fix` migrations.
+
+## Check an existing worker
+
+Run `livetxt check agent.py --json` on onboarding and in CI. A clean worker needs no migration. For blockers, `livetxt fix agent.py` prints a diagnostic prompt. To opt into a coding service, run `livetxt fix agent.py --agent claude` or use `--agent codex` in a trusted environment. These commands can share staged code with the provider and execute its edits. Review `.livetxt/review/migration.diff` before applying changes. By default the command reruns static checks and two cold text turns. Use [both verification flags](docs/livekit-pitch.md#diagnose-and-migrate) to require voice and text parity.
 
 ## Three turns with an upstream agent
 

@@ -177,3 +177,135 @@ session = AgentSession(userdata=State())
     (row,) = diagnose(worker)
     assert row["code"] == "LT102" and row["line"] == 4
     assert not diagnose(worker, codec=True)
+
+
+def test_resources_and_private_drift(tmp_path):
+    file = tmp_path / "worker.py"
+    file.write_text("""
+from livekit.agents import Agent as AgentBase
+class Client:
+    def serialize(self): return b"data"
+    @classmethod
+    def from_bytes(cls, data): return cls()
+session=AgentSession(userdata=Client())
+class Worker(AgentBase):
+    def __init__(self):
+        self._history: list[str]=[]
+        self._slots={}
+""")
+    assert [(d["code"], d["line"]) for d in diagnose(file)] == [
+        ("LT103", 10),
+        ("LT103", 11),
+    ]
+
+
+def test_structured_escalation(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            'instructions="Count messages"',
+            'instructions=llm.chat_context.Instructions("Common",audio="Speak",text="Type",dynamic="Context")',
+        )
+        .replace(
+            "    async def llm_node",
+            '''    @llm.function_tool
+    async def phone(self):
+        """Call the desk."""
+        WarmTransferTask()
+
+    async def llm_node''',
+        )
+        .replace('name="increment"', 'name="request_phone"')
+        .replace(
+            "        last = chat_ctx",
+            """        assert {t.id for t in tools} == {"request_phone","increment"}
+        assert self.instructions.common.count("No calling")==1
+        assert self.instructions.text=="Type" and self.instructions.dynamic=="Context"
+        last = chat_ctx""",
+        )
+    )
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            dict(omit=["phone"], guidance="No calling", escalate={"phone": "desk"})
+        )
+    )
+    key = secrets.token_bytes(32)
+    state = None
+    for i in range(2):
+        result = run_turn(
+            worker,
+            dict(conversation="a", id=str(i), input="Help", state=state),
+            key=key,
+            text_policy=policy,
+        )
+        state = result["state"]
+        (event,) = [e for e in result["events"] if e["type"] == "escalation"]
+        assert event["destination"] == "desk" and event["tool"] == "phone"
+        if not i:
+            first = result["events"]
+    historical = run_turn(
+        worker,
+        dict(conversation="a", id="0", input="Help", state=state),
+        key=key,
+        text_policy=policy,
+    )
+    assert historical["events"] == first
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_standalone_fix(tmp_path, monkeypatch, agent):
+    import os
+
+    worker = tmp_path / "worker.py"
+    worker.write_text("async def task(): await GetEmailTask()\n")
+    stub = tmp_path / agent
+    stub.write_text("""#!/bin/sh
+grep -q LT101 || exit 1
+cat >worker.py <<'APP'
+from livekit.agents import Agent, AgentSession, inference, cli, AgentServer
+server=AgentServer()
+@server.rtc_session()
+async def entrypoint(ctx):
+    session=AgentSession(llm=inference.LLM(model='openai/gpt-4.1-mini'))
+    await session.start(agent=Agent(instructions="Hello"))
+cli.run_app(server)
+APP
+""")
+    stub.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "livetxt.cli",
+            "fix",
+            str(worker),
+            "--json",
+            "--agent",
+            agent,
+            "--out",
+            str(tmp_path / "review"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(proc.stdout)
+    assert not report["parity"] and report["text"]["messages"] == ["Ready.", "Ready."]
+    assert "GetEmailTask" in worker.read_text()
+
+
+def test_reject_channel_fork(tmp_path):
+    from livetxt.core.fix import shared_flow
+
+    file = tmp_path / "agent.py"
+    file.write_text("""if os.getenv("LIVETXT_CHANNEL") != "text":
+    class Voice(Agent): pass
+else:
+    from text_flow import Agent
+""")
+    with pytest.raises(ValueError, match="shared Agent"):
+        shared_flow(file)

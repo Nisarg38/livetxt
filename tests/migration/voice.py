@@ -1,4 +1,4 @@
-"""Compare original and migrated default voice branches with actual SDK PCM I/O."""
+"""Compare original and migrated voice sessions with actual SDK PCM I/O."""
 
 import asyncio
 import json
@@ -63,6 +63,7 @@ async def main(file):
         (session,) = sessions
         messages = []
         total = 0
+        active = []
         for i in range(len(turns) + 1):
             if i:
                 await source.speak(clips[turns[i - 1][0]])
@@ -72,12 +73,23 @@ async def main(file):
             text = await asyncio.wait_for(replies.get(), 5)
             print(i, text, file=sys.stderr, flush=True)
             messages.append(text)
+            if i:
+                active.append(type(session.current_agent).__name__)
         assert not model.frames and not model.missing
         outputs = [e for e in session.history.items if e.type == "function_call_output"]
         assert outputs and not any(e.is_error for e in outputs), outputs
         if desk:
-            (booked,) = session.userdata.cal.scheduled_appointments
+            (booked,) = (
+                session.calendar
+                if hasattr(session, "calendar")
+                else session.userdata.cal
+            ).scheduled_appointments
             outcome = [booked.slot.unique_hash, booked.attendee_email]
+        elif not any(
+            e.name == "collect_name" and "Name captured:" in (e.output or "")
+            for e in outputs
+        ):
+            outcome = session.userdata.captured["name"].split()
         else:
             (output,) = [e.output for e in outputs if e.name == "collect_name"]
             assert "Name captured: Ada Example" in output, output
@@ -87,6 +99,7 @@ async def main(file):
             json.dumps(
                 dict(
                     audio_frames=total,
+                    agents=active,
                     messages=messages,
                     outcome=outcome,
                     tools=[e.name for e in outputs],

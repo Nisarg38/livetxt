@@ -72,7 +72,19 @@ def child(
         [str(worker), request, memory, model_factory, config_key, codec, transfers]
     )
     if workers:
-        with workers(worker) as (result, source):
+        with workers(worker) as pair:
+            if pair is None:
+                return child(
+                    worker,
+                    request,
+                    memory,
+                    config_key=config_key,
+                    model_factory=model_factory,
+                    codec=codec,
+                    transfers=transfers,
+                    on_event=on_event,
+                )
+            result, source = pair
             with preview_pipe(on_event, source):
                 try:
                     output, _ = result.communicate(payload, timeout=90)
@@ -150,7 +162,7 @@ def response(output, state):
     return 200, json.loads(raw)
 
 
-def historical_reply(context, ids):
+def historical_reply(context, ids, policy=None):
     # Interpret saved messages with the SDK, including expressive text formatting.
     from livekit.agents import llm
 
@@ -162,7 +174,9 @@ def historical_reply(context, ids):
     items = {row["id"]: row for row in rows}
     if any(i not in items for i in ids):
         return None
-    return reply(llm.ChatContext.from_dict({"items": [items[i] for i in ids]}).items)
+    return reply(
+        llm.ChatContext.from_dict({"items": [items[i] for i in ids]}).items, policy
+    )
 
 
 def run(
@@ -243,7 +257,7 @@ def run(
         turns = context.get("turns", {})
         if turn_id in turns:
             checksum, ids = turns[turn_id]
-            result = historical_reply(context, ids)
+            result = historical_reply(context, ids, policy)
             if result is None or digest([request, result]) != checksum:
                 return 409, {"error": "Earlier request or SDK history changed"}
             # Returning an old state would roll back every later turn.

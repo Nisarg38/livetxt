@@ -1,4 +1,4 @@
-# LiveTxt 2.0 · LiveKit engineering demo
+# LiveTxt 2.0.0rc1 · LiveKit engineering demo
 
 A backend sends one message and its previous signed state. A disposable Python process runs the real SDK and returns the next state. The SDK executes the tools. The caller owns storage, request IDs and write deduplication. No room, replay or tool proxy on the text path.
 
@@ -18,13 +18,13 @@ docker run -d --name livetxt-pitch --read-only --tmpfs /tmp --cap-drop ALL \
 curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health
 ```
 
-Use a new output directory on each build. Docker is local. The secondary target is always a dry run, using `npm ci` then `livetxt deploy worker.py --target cloudflare --dry-run --sdk 1.9.2`.
+Use a new output directory on each build. Docker builds locally with SDK 1.9.2 and tag `livetxt:local` by default. Use `--sdk 1.8.11` for the baseline. The secondary target is always a dry run, using `npm ci` then `livetxt deploy worker.py --target cloudflare --dry-run --sdk 1.9.2`.
 
 ## Three minutes
 
 **0:00–0:30 · Show worker.py.** Point to the typed counter, the add tool and the return of Specialist. Run `livetxt check worker.py --json` in A. Put the same command in CI to catch new incompatible paths.
 
-**0:30–1:30 · Compare channels.** In B, run `.pitch/bin/python tests/core/pitch_voice.py`. In A, run `livetxt chat --demo --restart livetxt-pitch`. Both use the shop entrypoint and its deterministic model node. B runs a continuous SDK audio session with a local participant fixture, Silero, synthesized PCM and a fixed vocabulary. It prints captured audio lengths. It does not use a microphone, PSTN or hosted inference.
+**0:30–1:30 · Compare channels.** In B, run `.pitch/bin/python tests/core/pitch_voice.py`. In A, run `livetxt chat --demo --restart livetxt-pitch`. The client shows completed messages, tool items and handoffs over SSE. It does not stream individual tokens. Both use the shop entrypoint and its deterministic model node. B runs a continuous SDK audio session with a local participant fixture, Silero, synthesized PCM and a fixed vocabulary. It prints captured audio lengths. It does not use a microphone, PSTN or hosted inference.
 
 | Input | What to show |
 | --- | --- |
@@ -35,9 +35,34 @@ Use a new output directory on each build. Docker is local. The secondary target 
 
 **1:30–2:10 · Explain the restart.** After turn two the client restarts Docker, resends the same ID and returned state and asserts the complete response matches. The next turn resumes from the signed snapshot. A lost response with only older state can re-execute. A durable caller must serialize each conversation and deduplicate effects with `LIVETXT_REQUEST_ID`. Try `livetxt chat` for an interactive session and `add -1` for a tool error.
 
-**2:10–3:00 · Show the boundary.** Show the [matrix](sdk-gate.md), then the migration below. A suspended Python coroutine cannot be reconstructed from JSON. We keep the voice workflow and give text an explicit next agent and typed data. Ask for [SDK resume, task continuation and channel hooks](upstream.md).
+**2:10–3:00 · Show the boundary.** Show the [matrix](sdk-gate.md), then the migration below. A suspended Python coroutine cannot be reconstructed from JSON. Both channels use the same handoff classes and typed session data. Ask for [SDK resume, task continuation and channel hooks](upstream.md).
 
 Clean up with `docker rm -f livetxt-pitch`. No remote deployment is required.
+
+## Live text LLM in Docker
+
+Use the unmodified [pinned state_tracking.py](../README.md#three-turns-with-an-upstream-agent). The server loads a trusted [provider factory](../examples/text_model.py) in each disposable interpreter. It selects the LiveKit OpenAI text plugin for this worker’s inference LLM. The worker supplies all tools and handoffs. This path uses Chat Completions only. Realtime and duplex models remain unsupported.
+
+With the pitch environment active, put the upstream file in a clean directory and set OPENAI_API_KEY and OPENAI_MODEL through your shell or secret manager. OPENAI_BASE_URL is optional for compatible text servers. Use a model with function calling. Keep the state key and bearer from the setup above.
+
+```sh
+src=$(mktemp -d)
+cp state_tracking.py "$src/"
+echo 'livekit-plugins-openai==1.9.2' > "$src/requirements.txt"
+livetxt deploy "$src/state_tracking.py" --tag livetxt:luna --out "$src/image"
+docker run -d --name luna --read-only --tmpfs /tmp --cap-drop ALL \
+  -p 127.0.0.1:8081:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN \
+  -e OPENAI_API_KEY -e OPENAI_MODEL -e OPENAI_BASE_URL \
+  -v "$PWD/examples/text_model.py:/opt/provider.py:ro" \
+  -e LIVETXT_MODEL_FACTORY=/opt/provider.py livetxt:luna
+python tests/core/live_docker.py luna
+livetxt chat --port 8081
+docker rm -f luna
+```
+
+The probe asks for a rapport increase of 12, asks to start over, restarts the app container, then asks for a legend. It checks successful tool outputs, an SDK handoff on turn two and exact retries using the latest signed state. Free-form models can choose different actions. Rehearse with a warmed provider and use the offline shop demo above for predictable timing or unavailable Wi-Fi.
+
+**Measured locally on SDK 1.9.2.** llama.cpp served Qwen3-1.7B on loopback in a network-disabled Docker namespace shared with the app. No hosted API or scripted responses were used. The initial cold provider request exceeded the SDK timeout. After increasing the provider timeout and warming the model, the three-turn run called `adjust_rapport(delta=12)` and `return_to_main()`. A fresh instance of the same NPC class took over. Rapport stayed at 12 after restart. All three signed retries matched. This verifies the workflow, with no guarantee of meeting a live latency target.
 
 ## Compatibility
 
@@ -48,15 +73,17 @@ Clean up with `docker rm -f livetxt-pitch`. No remote deployment is required.
 | Migrated data_capture_sim name confirmation | 4 cold turns | 4 cold turns |
 | Migrated frontdesk simulated booking with email confirmation | 5 cold turns | 5 cold turns |
 
-The upstream suite uses deterministic model fixtures. Three matches also use retrieval doubles. Eight refusals remain in the denominator. The two migrations compare selected flows against their original voice loops and stay outside that score. They cover neither real shared scheduling nor the other data-capture tasks. Text and voice use different internal tool sequences as the handoffs replace nested awaits.
+The release candidate passed 125 core tests per SDK. The complete upstream runner exits 1 while any worker is refused. The [matrix validator](../tests/core/matrix.py) verified the expected outcomes and reproduced the checked-in matrix on both versions.
+
+The upstream suite uses deterministic model fixtures. Three matches also use retrieval doubles. Eight refusals remain in the denominator. The two migrations compare selected flows against their original voice loops and stay outside that score. The migrated voice and cold text loops have identical ordered tools and active agents. Original voice uses nested tasks, so its tool completion order differs. Scheduling uses the upstream fake calendar. Other capture paths have separate text checks below. The card simulation accepts only synthetic references and does not reproduce card credential collection.
 
 ## Diagnose and migrate
 
-`livetxt check path/to/agent.py` reports file, line, code and guidance. Add `--json` for CI. Exit 0 means no recognized blockers, 1 means review the diagnostics, 2 means invalid configuration. Use the same SDK and policy on every run. LT101 flags possible suspended tasks, LT102 opaque state, LT201 live-room operations, LT202 voice models, LT203 unknown policy IDs and LT001 syntax errors. The scan follows local Python imports without loading the worker. It is conservative about dormant paths and cannot resolve arbitrary dynamic Python. Always pair it with cold-turn tests.
+`livetxt check path/to/agent.py` reports file, line, code and guidance. Add `--json` for CI. Exit 0 means no recognized blockers, 1 means review the diagnostics, 2 means invalid configuration. Use the same SDK and policy on every run. LT101 flags possible suspended tasks, LT102 opaque state, LT103 private mutable agent containers, LT201 live-room operations, LT202 voice models, LT203 unknown policy IDs and LT001 syntax errors. The scan follows local Python imports without loading the worker. It is conservative about dormant paths and cannot resolve arbitrary dynamic Python. Always pair it with cold-turn tests.
 
-For a decorated voice tool, put `{"omit":["transfer_to_human"],"guidance":"Offer a callback. Never promise a live transfer."}` in policy.json and pass `--text-policy policy.json` to check, dev and deploy. Omission removes the tool from model selection. Guidance alone cannot guarantee what a model will say. See [limits](limits.md).
+For a decorated voice tool, put `{"omit":["transfer_to_human"],"guidance":"Offer a callback. Never promise a live transfer."}` in policy.json and pass `--text-policy policy.json` to check, dev and deploy. Omission removes the tool from model selection. To emit an explicit follow-up request, add `"escalate":{"transfer_to_human":"support"}` and have the caller consume the committed escalation event. Guidance alone cannot guarantee what a model will say. See [limits](limits.md).
 
-`livetxt fix path/to/agent.py` prints a migration prompt only when there are diagnostics. Use an installed coding CLI with `--agent codex` or `--agent claude` only when authorized to share the staged Python source with that provider. Both modes need the trusted test flags below. This demo uses locally reviewed candidates and never contacts a coding service.
+`livetxt fix path/to/agent.py` prints a migration prompt only when there are diagnostics. Use an installed coding CLI with `--agent codex` or `--agent claude` only when authorized to share the staged Python source with that provider. Without test flags, LiveTxt rechecks the candidate and runs two fresh text processes with an offline inference fixture. This verifies startup and state recovery only. A custom provider or required backend may need a trusted `--text-test`. Supply both test flags below to require voice and text parity. This demo uses locally reviewed candidates and never contacts a coding service.
 
 Using the extracted [pinned archive](sdk-gate.md) with EXAMPLES pointing to its examples directory, run in the prepared voice environment with FFmpeg available. Use a fresh work directory.
 
@@ -68,26 +95,31 @@ for app in data_capture_sim frontdesk; do
     --candidate "$work/candidates/$app" --out "$work/review/$app" \
     --voice-test tests/migration/voice.py --text-test tests/migration/text.py --json || exit 1
 done
+python tests/migration/details.py "$work/review/data_capture_sim/agent.py"
 ```
 
-Each trusted test receives the absolute worker filename. Its last stdout line must be JSON with nonempty messages and outcome. Voice must report a positive audio_frames count and text at least two cold_turns. The runner compares the original and proposed voice messages, outcome and tool sequence, then compares text messages and outcome. The supplied tests also assert actual tool success, state after handoff and the calendar or confirmed name. A failed check leaves the original untouched. Review migration.diff and the staged sources before adopting them. The tool limits edits to diagnosed files and new Python helpers. It cannot determine semantic scope within a file. Run only trusted code in a disposable environment with no production credentials. The temporary directory is not a security sandbox.
+The extra text check exercises email, phone, address, date of birth and a synthetic payment reference over three cold turns each.
+
+Each trusted test receives the absolute worker filename. Its last stdout line must be JSON with nonempty messages and outcome. Voice must report a positive audio_frames count and text at least two cold_turns. The runner compares the original and proposed voice messages, outcome and tool counts, then compares the migrated channels on messages, outcome and any supplied tool and active-agent sequences. The supplied tests also assert actual tool success, state after handoff and the calendar or confirmed name. A failed check leaves the original untouched. Review migration.diff and the staged sources before adopting them. The tool limits edits to diagnosed files and new Python helpers. It cannot determine semantic scope within a file. Run only trusted code in a disposable environment with no production credentials. The temporary directory is not a security sandbox.
 
 ## Optional startup experiment
 
-For the meeting, use the default image above. To explore lower latency with pauses, add `-e LIVETXT_WARM_WORKERS=2` to docker run. The reserve pre-imports the SDK, waits before reporting ready, consumes a fresh process for every turn and starts a replacement. The application is loaded after dispatch. Processes share no user session and no worker ever serves a second request. Importing the SDK created two OS threads on both test images, so this experiment avoids forking an initialized SDK. Zero is the default, one or two enables preloading. Restart the container after changing its environment.
+For the meeting, use the default image above. To explore lower latency with pauses, add `-e LIVETXT_WARM_WORKERS=2` to docker run. The reserve pre-imports the SDK, waits before reporting ready, consumes a fresh process for every turn and replenishes in the background after a short idle period. Only a process that has signaled readiness can be checked out. When the reserve is empty, requests start a regular on-demand child immediately. The application is loaded after dispatch. Processes share no user session and no worker ever serves a second request. Importing the SDK created two OS threads on both test images, so this experiment avoids forking an initialized SDK. Zero is the default, one or two enables preloading. Restart the container after changing its environment.
 
 Measured locally with Docker, Python 3.12 and the deterministic shop worker. Each row is one 20-turn run with a real increment tool. Times are milliseconds. Health includes Docker startup. Percentiles exclude the first turn and the optional three-second pause. With 19 observations the nearest-rank p95 is the maximum. RSS sums server and child processes and can double-count shared pages.
 
 | SDK | Reserve | Pause | Health | First | p50 | p95 | Peak MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1.8.11 | 0 | 0 | 1,017 | 2,185 | 2,313 | 2,374 | 152.6 |
-| 1.8.11 | 2 | 0 | 5,620 | 85 | 1,171 | 4,605 | 269.7 |
-| 1.9.2 | 0 | 0 | 1,262 | 2,482 | 2,379 | 2,540 | 155.5 |
-| 1.9.2 | 2 | 0 | 5,955 | 79 | 599 | 4,622 | 275.2 |
-| 1.9.2 | 0 | 3 s | 1,113 | 2,392 | 2,395 | 2,477 | 155.5 |
-| 1.9.2 | 2 | 3 s | 6,106 | 80 | 91 | 226 | 275.9 |
+| 1.8.11 | 0 | 0 | 1,194 | 2,382 | 2,455 | 2,721 | 152.2 |
+| 1.8.11 | 2 | 0 | 5,518 | 82 | 2,490 | 3,163 | 268.2 |
+| 1.8.11 | 0 | 3 | 1,181 | 2,946 | 2,546 | 2,838 | 152.2 |
+| 1.8.11 | 2 | 3 | 5,442 | 77 | 93 | 112 | 268.5 |
+| 1.9.2 | 0 | 0 | 1,092 | 2,492 | 2,401 | 2,767 | 154.3 |
+| 1.9.2 | 2 | 0 | 5,403 | 80 | 2,426 | 2,676 | 272.4 |
+| 1.9.2 | 0 | 3 | 1,065 | 2,322 | 2,355 | 2,707 | 154.3 |
+| 1.9.2 | 2 | 3 | 4,339 | 75 | 86 | 99 | 272.7 |
 
-Preloading moves import work into startup and idle time. Under sustained traffic users can wait for replacements. The higher memory, slower readiness and worse back-to-back p95 make this an opt-in prototype. These measurements exclude hosted model latency. [Raw samples](worker-pool.json) include each turn's duration and signed state size. State grew from about 3.4 KB to 25 KB across the conversation.
+With three-second pauses the reserve cut p95 below 115 ms on both SDKs. For uninterrupted requests the first two turns used the initial reserve. Later turns ran on demand without waiting for replacement imports. The back-to-back p95 improved by 91 ms on 1.9.2 and was 442 ms slower on 1.8.11. A single maximum on a shared two-core host cannot establish a latency guarantee. Keep the reserve off by default given the higher startup cost and memory usage. [Raw results](worker-pool.json) include per-turn times and signed state sizes.
 
 To reproduce on each SDK, build that version using the command above with a new output path, then run the following. The benchmark driver disables container networking.
 
