@@ -313,6 +313,7 @@ def test_recording_options_are_refused(tmp_path):
 def test_callable_resource_requires_rebuild():
     from dataclasses import dataclass
     from typing import Any
+
     from livetxt.core.state import Unsupported, userdata
 
     class Catalog:
@@ -471,6 +472,7 @@ def test_restore_keeps_entrypoint_references(tmp_path):
 
 def test_restore_rebinds_typed_collections():
     from dataclasses import dataclass
+
     from livetxt.core.state import userdata
 
     @dataclass
@@ -517,6 +519,7 @@ def test_restore_cleared_userdata(tmp_path):
 
 def test_conflicting_entrypoint_aliases_are_refused():
     import asyncio
+
     from livetxt.core.compat import restore
     from livetxt.core.state import Unsupported
 
@@ -1135,6 +1138,7 @@ def test_userdata_type_and_reference_drift(tmp_path):
 
 def test_opaque_container_reuses_known_record_and_detects_detachment():
     from dataclasses import dataclass
+
     from livetxt.core.state import userdata, userdata_tag
 
     @dataclass
@@ -1540,3 +1544,62 @@ def test_same_id_schema_drift_precedes_tool_execution(
     assert not (tmp_path / "executed").exists()
     monkeypatch.setenv("TOOL_SETTING", value)
     assert run_turn(worker, req, key=key)["messages"] == ["Result 1"]
+
+
+def test_codec_rebuilds_dynamic_tool_before_execution(tmp_path, monkeypatch):
+    from livetxt.core import TurnError, run_turn
+
+    worker = tmp_path / "worker.py"
+    source = (
+        (ROOT / "examples/local/worker.py")
+        .read_text()
+        .replace(
+            "class Assistant(Agent):",
+            """def extra(description):
+    @llm.function_tool(description=description)
+    async def report() -> str:
+        open("executed","w").close()
+        return "available"
+    return report
+
+class Assistant(Agent):""",
+        )
+        .replace(
+            "        ctx.userdata.count += 1",
+            """        await self.update_tools([*self.tools, extra("Read availability")])
+        ctx.userdata.count += 1""",
+        )
+        .replace(
+            'name="increment",',
+            'name="report" if last.text_content=="check" else "increment",',
+        )
+    )
+    worker.write_text(source)
+    codec = tmp_path / "codec.py"
+    codec.write_text("""import os
+def dump(data):
+    return data.count
+def restore(data, saved):
+    data.count=saved
+def build_tool(agent, tool_id):
+    from __main__ import extra
+    assert tool_id=="report"
+    return extra(os.environ["DESCRIPTION"])
+""")
+    req = dict(id="1", conversation="x", input="start")
+    opts = dict(key=secrets.token_bytes(32), userdata_codec=codec)
+    with pytest.raises(TurnError, match="Added or replaced"):
+        run_turn(worker, req, key=opts["key"])
+    monkeypatch.setenv("DESCRIPTION", "changed")
+    with pytest.raises(TurnError, match="Tool factory changed"):
+        run_turn(worker, req, **opts)
+    monkeypatch.setenv("DESCRIPTION", "Read availability")
+    state = run_turn(worker, req, **opts)["state"]
+    req.update(id="2", state=state, input="check")
+    monkeypatch.setenv("DESCRIPTION", "changed")
+    with pytest.raises(TurnError, match="tool contract"):
+        run_turn(worker, req, **opts)
+    assert not (tmp_path / "executed").exists()
+    monkeypatch.setenv("DESCRIPTION", "Read availability")
+    assert run_turn(worker, req, **opts)["messages"] == ["available. check"]
+    assert (tmp_path / "executed").exists()

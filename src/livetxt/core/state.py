@@ -56,6 +56,9 @@ class Codec:
             exec(compile(source, "<userdata>", "exec"), module)
             self.dump, self.restore = module["dump"], module["restore"]
             functions = [self.dump, self.restore]
+            self.build_tool = module.get("build_tool")
+            if self.build_tool is not None:
+                functions.append(self.build_tool)
             self.has_agent = "dump_agent" in module or "restore_agent" in module
             if self.has_agent:
                 self.dump_agent = module["dump_agent"]
@@ -352,13 +355,30 @@ def agent_tag(agent, key, data, convert):
     return hmac.digest(key, payload, "sha256").hex()
 
 
+def rebuild_tool(codec, agent, tool_id):
+    from livekit.agents import llm
+
+    if isinstance(codec, Codec) and codec.build_tool:
+        try:
+            tool = codec.build_tool(agent, tool_id)
+            if isinstance(tool, llm.FunctionTool) and tool.id == tool_id:
+                return tool
+        except Exception as exc:
+            raise Unsupported("Tool factory failed") from exc
+    raise Unsupported("Cannot rebuild the active agent's tools")
+
+
 def tool_contract(agent, key):
+    return tools_tag(agent.tools, key)
+
+
+def tools_tag(tools, key):
     from livekit.agents import llm
     from livekit.agents.llm.utils import build_legacy_openai_schema
 
     definitions = []
     try:
-        for tool in agent.tools:
+        for tool in tools:
             if isinstance(tool, llm.RawFunctionTool):
                 schema = tool.info.raw_schema
             elif isinstance(tool, llm.FunctionTool):
@@ -394,7 +414,18 @@ def agent_state(session):
     tools = [t.id for t in agent.tools]
     if len(set(tools)) != len(tools):
         raise Unsupported("Duplicate agent tool IDs")
-    if any(original.get(t.id) is not t for t in agent.tools):
+    codec = session.text_userdata
+    if isinstance(codec, Codec) and codec.build_tool:
+        for tool in agent.tools:
+            if tool.id not in original:
+                rebuilt = rebuild_tool(codec, agent, tool.id)
+                if tools_tag([tool], session.text_key) != tools_tag(
+                    [rebuilt], session.text_key
+                ):
+                    raise Unsupported("Tool factory changed the tool contract")
+            elif original[tool.id] is not tool:
+                raise Unsupported("Replaced tools cannot be rebuilt")
+    elif any(original.get(t.id) is not t for t in agent.tools):
         raise Unsupported(
             "Added or replaced tools cannot be rebuilt. Declare tools in the constructor."
         )
@@ -405,7 +436,6 @@ def agent_state(session):
     )
     current = {"id": agent.id, "tools": tools, "bindings": bindings, "config": tag}
     current["tool_contract"] = tool_contract(agent, session.text_key)
-    codec = session.text_userdata
     if isinstance(codec, Codec) and codec.has_agent:
         current["data"] = codec(data_of(session), agent=agent)
     return current

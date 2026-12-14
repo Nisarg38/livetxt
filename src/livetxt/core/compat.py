@@ -32,7 +32,6 @@ from .state import (
     userdata,
 )
 
-
 _startup_failure = contextvars.ContextVar("startup_failure")
 
 
@@ -109,8 +108,11 @@ async def restore(initial, data, state, ctx, config_key, convert=userdata):
     if len(available) != len(agent.tools):
         raise Unsupported("Duplicate agent tool IDs")
     if list(available) != current["tools"]:
-        if not set(current["tools"]) <= available.keys():
-            raise Unsupported("Cannot rebuild the active agent's tools")
+        from .state import rebuild_tool
+
+        for tool_id in current["tools"]:
+            if tool_id not in available:
+                available[tool_id] = rebuild_tool(convert, agent, tool_id)
         await agent.update_tools([available[key] for key in current["tools"]])
     if (
         "tool_contract" in current

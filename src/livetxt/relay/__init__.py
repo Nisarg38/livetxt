@@ -226,6 +226,14 @@ def main(argv):
     simulate.add_argument("--cases", required=True, type=Path)
     simulate.add_argument("--fixture", type=Path)
     simulate.add_argument(
+        "--checkpoint",
+        action="store_true",
+        help="Save completed SDK turns and replay only the pending segment",
+    )
+    simulate.add_argument(
+        "--codec", type=Path, help="Trusted userdata module for checkpoints"
+    )
+    simulate.add_argument(
         "--replay-safe",
         required=True,
         action="store_true",
@@ -252,7 +260,13 @@ def main(argv):
         if args.action == "simulate":
             from .tasks import transcript
 
-            return transcript(args.worker, cases(args.cases), args.fixture)
+            return transcript(
+                args.worker,
+                cases(args.cases),
+                args.fixture,
+                checkpoint=args.checkpoint,
+                codec=args.codec,
+            )
         execute(args)
     except (
         ValueError,

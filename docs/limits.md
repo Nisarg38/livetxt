@@ -30,7 +30,7 @@ The active agent's chat context and the cumulative `session.history` survive a r
 
 An unchanged entrypoint rebuilds the initial agent. A handoff to another instance, even one of the same class, requires an importable top-level class. LiveTxt records how to reconstruct its named arguments without storing arbitrary instance values. Each named parameter must have a corresponding public field in the instance dictionary. An optional `chat_ctx=None` can be omitted because the SDK chat context is restored separately. Use a value matching its default, the current job context, the complete `userdata` object under that name, or a matching dataclass or dictionary field in userdata. Scalars must have the same type and value. Mutable values must be shared by identity. For example, `Specialist(store=session.userdata.store)` can resume when the constructor sets `self.store = store`. A conflicting store value returns 422. Constructors must reproduce the same behavior across requests.
 
-The signed state carries the agent ID and ordered top-level tool IDs. Duplicate tool IDs are unsupported. A worker can remove or reorder constructor tools with `update_tools`. Rebuilding a different agent ID or missing a selected tool returns 422. Adding or replacing a tool while the agent is active also returns 422, as do detected changes to public scalar fields. Keep counters in userdata.
+The signed state carries the agent ID and ordered top-level tool IDs. Duplicate tool IDs are unsupported. A worker can remove or reorder constructor tools with `update_tools`. Rebuilding a different agent ID or missing a selected tool returns 422. Adding a tool without a declared factory, replacing a constructor tool or changing public scalar fields also returns 422. Keep counters in userdata.
 
 For direct SDK function tools, the signed state includes a conversation-specific HMAC of the ordered tool schemas, flags and duplicate policies. A changed description or argument schema under an unchanged ID returns 422 before the next input reaches the model or tool. The fingerprint adds no raw schema to state. Older v1 states without this field acquire it on the next successful turn. The check excludes provider tools and members discovered inside toolsets.
 
@@ -128,6 +128,12 @@ def restore_agent(agent, data, saved):
 Define both functions or omit both. The host first restores userdata, rebuilds the current agent and verifies its identity. It then calls `restore_agent` before SDK activation. Restore in place, return None and reproduce the signed JSON on the next dump. Mutations to the serialized userdata or public scalar settings during this step fail with 422. The existing constructor, tool and scalar checks still apply. Handle each possible active class explicitly. Suspended tasks, inactive agent instances and room handles remain outside this contract. See the [test-only front-desk codec](../tests/core/frontdesk_codec.py) for an example that rejects remote calendars.
 
 The state is readable by its holder. Keep it in the authenticated backend. Never include credentials or sensitive records in a codec. Prefer opaque backend references for shared data. A codec runs as trusted worker code and cannot resume a coroutine, recreate a room or make a write idempotent.
+
+### Rebuilding an added function tool
+
+A trusted userdata codec can also provide a synchronous `build_tool(agent, tool_id)` function. Use an explicit list of supported IDs. Return a fresh SDK function tool built by the worker's own factory. The hook runs when saving a newly added tool and again on restore if that ID is absent. It must have no side effects. The runtime checks the tool ID, schema and duplicate policy before accepting the state and before the next input. Unknown IDs, schema drift and replacements of existing constructor tools are refused.
+
+These checks cannot verify a closure's behavior or recover hidden values. Keep any required inputs in explicitly saved state. This hook does not resume a suspended task or intercept a tool call.
 
 ## Dormant transfer tools
 

@@ -53,7 +53,9 @@ On 14 December 2026, all four scripted workflows matched a continuous SDK sessio
 | Data capture | 4 | Confirmed a name and returned to the waiting parent agent. |
 | Survey | 8 | Completed the task group, evaluated the summary and checked one disposable CSV row. Required a test workaround. |
 
-The checkout-only harness uses the pinned archive above and scripted model responses. Each cold process reruns earlier tools in isolation. The booking fixtures restore the original generated inputs in place before processing user messages. Front desk cannot push UI updates without a room and healthcare transfer was never selected. On both SDKs the original survey fails at evaluation because the last context item is an AgentConfigUpdate. The test reproduces that exception first and then adjusts the example's summary view in both processes. See the checkout's `docs/relay.md` for the comparison procedure.
+The checkout-only harness uses the pinned archive above and scripted model responses. The booking runs now checkpoint completed work, replaying only the unfinished part in isolation. Other simulations rerun the scripted prefix. The booking fixtures restore the original generated inputs in place before processing user messages. Front desk cannot push UI updates without a room and healthcare transfer was never selected. On both SDKs the original survey fails at evaluation because the last context item is an AgentConfigUpdate. The test reproduces that exception first and then adjusts the example's summary view in both processes. See the checkout's `docs/relay.md` for the comparison procedure.
+
+On both SDKs the checkpointed booking runs stored exactly one appointment each in a caller-owned SQLite table. The harness reopened the database and resubmitted each original request without state, requiring the exact saved response with no worker or commit call. Changed retries returned 409. The final follow-up restored both the appointment and updated availability from a completed checkpoint with an empty replay list. Separate tests injected a transaction failure and simultaneous duplicate submissions. These checks cover local SQLite effects only.
 
 ### CLI and container inference
 
@@ -360,4 +362,4 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,129 lines, SDK compatibility 593, ASGI 118, CLI and Cloudflare packaging 354. Total 2,194 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The library and state logic occupy 1,159 lines, SDK compatibility 595, ASGI 118, CLI and Cloudflare packaging 354. Total 2,226 lines, including embedded edge JavaScript. Tests, examples and legacy implementations are excluded.

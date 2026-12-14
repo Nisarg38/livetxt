@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 from datetime import date, timedelta
@@ -18,6 +20,7 @@ import relay_fixture
 from gate import tool
 
 from livetxt.core import TurnError
+from livetxt.core.api import digest as gate_scope_digest
 from livetxt.relay.tasks import simulate_turn
 
 
@@ -235,21 +238,95 @@ def verify(file):
     key = secrets.token_bytes(32)
     state = None
 
+    checkpoint = name in ("frontdesk", "healthcare")
+
+    calls = []
+
+    def respond(prompt):
+        assert prompt["history"]
+        assert prompt["request_id"] == str(i)
+        calls.append((prompt["request_id"], prompt["index"]))
+        frame = frames[prompt["index"]]
+        if isinstance(frame, dict):
+            assert frame["name"] in prompt["tools"]
+        return frame
+
     def run(req):
-        return simulate_turn(file, req, key=key, fixture=Path(relay_fixture.__file__))
+        return simulate_turn(
+            file,
+            req,
+            key=key,
+            fixture=Path(relay_fixture.__file__),
+            checkpoint=checkpoint,
+            respond=respond if checkpoint else None,
+            codec=Path(__file__).with_name("booking_codec.py") if checkpoint else None,
+        )
+
+    submit = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "examples/relay_caller.py")
+    )["submit"]
+    path = file.parent / "caller.sqlite"
+
+    def bookings(data):
+        if not data:
+            return []
+        if name == "frontdesk":
+            return data["booked"]
+        return data["patients"][0].get("appointments", [])
+
+    def commit(db, scope, rid, previous, current):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS appointments(scope TEXT, request_id TEXT, body TEXT)"
+        )
+        old, new = bookings(previous), bookings(current)
+        assert new[: len(old)] == old
+        for appointment in new[len(old) :]:
+            db.execute(
+                "INSERT INTO appointments VALUES(?,?,?)",
+                (scope, rid, json.dumps(appointment, sort_keys=True)),
+            )
 
     rows = []
     for i, (text, frames) in enumerate(seq):
         req = dict(
             id=str(i), conversation="test", input=text, model_frames=frames, state=state
         )
-        result = run(req)
+        if checkpoint:
+            req.pop("model_frames")
+            prompt = {k: v for k, v in req.items() if k != "state"}
+            result = submit(path, "owner", prompt, run=run, apply=commit)
+            req["conversation"] = gate_scope_digest(["owner", prompt["conversation"]])
+
+            def unexpected(*args):
+                raise AssertionError("Duplicate reached the worker or commit")
+
+            # Deliver again after closing the database and discarding the input state.
+            assert (
+                submit(path, "owner", prompt, run=unexpected, apply=unexpected)
+                == result
+            )
+            try:
+                submit(
+                    path,
+                    "owner",
+                    dict(prompt, input="changed"),
+                    run=unexpected,
+                    apply=unexpected,
+                )
+            except TurnError as exc:
+                assert exc.status == 409
+            else:
+                raise AssertionError("Changed retry accepted")
+        else:
+            result = run(req)
         state = result["state"]
+        if checkpoint and not result["pending"]:
+            assert state["memory"] and not state["steps"] and not state["checks"]
         assert run(dict(req, state=state)) == result
         for bad in (
             dict(req, state=state, input="different"),
             dict(req, state=state, conversation="other"),
-            dict(req, state=dict(state, checks=[])),
+            dict(req, state=dict(state, checks=["bad"])),
         ):
             try:
                 run(bad)
@@ -284,6 +361,17 @@ def verify(file):
     for row, reference in zip(rows, expected, strict=True):
         compare(row, reference)
     assert all(f.read_bytes() == source for f, source in before.items())
+    if checkpoint:
+        assert calls == [
+            (str(j), n) for j, (_, script) in enumerate(seq) for n in range(len(script))
+        ]
+        print("New model calls", name, len(calls), flush=True)
+        with sqlite3.connect(path) as db:
+            (stored,) = db.execute(
+                "SELECT request_id,body FROM appointments"
+            ).fetchall()
+            assert stored[0] == str(len(rows) - 2)
+            assert [json.loads(stored[1])] == bookings(rows[-1]["application"])
     if name == "frontdesk":
         assert rows[1]["pending"] and not rows[2]["pending"]
         available = rows[0]["application"]["available"]

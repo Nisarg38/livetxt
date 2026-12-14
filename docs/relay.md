@@ -21,6 +21,40 @@ A fresh Python process executes the earlier turns again with the recorded frames
 
 **Earlier tools execute again.** This mode is suitable only when those executions are harmless. A Python audit hook rejects common file writes, subprocess launches, network connections and file-backed SQLite connections even if a tool catches the exception. It cannot isolate native extensions or make external writes safe. Never point it at a real booking service. The SDK server continues to reject suspended tasks with 422.
 
+### Choose each response as the conversation unfolds
+
+A Python caller can omit `model_frames` and supply `respond` instead. For example, with the approval worker from the CLI example, the following decision function asks the worker to start an order when its tool is available.
+
+```python
+import secrets
+from livetxt.relay.tasks import simulate_turn
+
+def respond(prompt):
+    if "order" in prompt["tools"]:
+        return {"name": "order", "args": {}}
+    return "What would you like?"
+
+key = secrets.token_bytes(32)
+result = simulate_turn(
+    "examples/approval/worker.py",
+    {"conversation": "cart", "id": "1", "input": "Order"},
+    key=key, checkpoint=True, respond=respond,
+)
+assert result["messages"] == ["How many?"]
+```
+
+The synchronous callback runs in a caller thread on POSIX and receives the SDK history, tool names, schemas, tool choice, request ID and zero-based model call index. It returns text, one tool call or a `calls` list in a dictionary. Use only trusted model code and set a timeout for any provider. The child has 90 seconds for the whole turn and uses a local socket pair with up to 32 exchanges of 500,000 bytes per direction each. Your callback sees private conversation content. Keep provider credentials out of prompts, application state and responses.
+
+Only the new turn calls the function. Earlier pending decisions are retained in the signed prefix and replayed locally. Inference can still repeat if a caller loses an uncommitted result or concurrently submits the same stale request. Keep callback behavior limited to inference. The booking comparisons use deterministic callbacks in network-disabled containers and make no hosted provider calls.
+
+### Checkpoint completed work
+
+Add `--checkpoint` to the approval command or pass `checkpoint=True` to `simulate_turn`. Use `--codec path.py` or `codec=path` for the same trusted [userdata codec](limits.md#custom-userdata) interface as the SDK runtime. The mode and codec source are bound to the signed conversation. A failed snapshot ends the turn. Relay never silently restarts from scratch.
+
+After the SDK returns from the waiting parent tool, Relay saves the active agent, both histories and application state and clears the pending script. The next process restores the checkpoint before consuming new input. A still-suspended task instead keeps its steps since the last checkpoint. A task lasting N messages can still require quadratic work. A completed turn followed by ordinary text costs one new SDK turn. The fixture's initial dump remains available for the independent comparison.
+
+The [SQLite caller](../examples/relay_caller.py) shows how a trusted backend can own the only durable effect. It runs the disposable simulation outside the write lock. It checks for a competing commit, compares the completed application projection with the previous completed projection and writes the change and response in one transaction. Pending turns save only the response. An identical retry returns that saved response, even after reopening SQLite. The caller must authenticate each request, isolate storage by deployment, validate shared inventory constraints, keep this plaintext database private and never publish an old response as the latest state. Only writes through the same SQLite transaction are atomic. External service calls inside a worker or commit callback remain unsafe.
+
 ### Application fixtures
 
 The optional `--fixture` module runs inside the child. Its paired `dump(session)` and `restore(session, saved)` hooks capture JSON after startup and before the first user input. Restore updates fresh objects in place, returns None and must reproduce the original dump. This lets a random calendar start with the same slots on every run while preserving references held by the agent. The initial dump cannot fix effects or model decisions made earlier during startup.
@@ -37,6 +71,8 @@ python -m pytest -q tests/test_relay_tasks.py
 ```
 
 The [harness](../tests/relay_tasks.py) verifies the archive hash, extracts the original examples and checks their Python files after each scenario. It compares cold Relay turns against an independent process running a single continuous SDK session. Each side uses the same scripted decisions and initial application data. The comparison covers ordered messages, tool arguments and outputs, handoffs, active agent and tools, instructions, both histories, model inputs and the [fixture's application state](../tests/relay_fixture.py). It excludes volatile SDK IDs and timestamps and renames generated XML tool IDs consistently within summary prompts. A duplicate with the returned state must match exactly. Changed input, a different conversation or a modified signed prefix must fail.
+
+Both SDK 1.8.11 and 1.9.2 matched the continuous reference in all 23 turns on 14 December 2026. The four-turn front desk conversation called the model callback nine times, and the seven-turn healthcare conversation called it sixteen times. The test asserts the exact request ID and index of every callback. Each retry was served from saved state or the caller database. Name capture took four turns and the configured survey took eight.
 
 Both booking examples use their own synthetic storage. The front desk uses a test tagger and cannot display its room UI. Healthcare has no live transfer. The survey test first checks for the original SDK exception, then applies the same summary view to the example in both processes. This hides trailing configuration updates only when they follow a marked summary. It redirects the CSV to a disposable file and checks the contents before cleanup.
 

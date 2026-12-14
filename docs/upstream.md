@@ -59,3 +59,7 @@ The cold probe restores the first session's full, unnormalized contexts in a new
 The checkout-only Relay simulator passes a scripted model factory and asks the compatibility module to report an active suspension before awaiting the parent's speech. The server and library always refuse this boundary. A public suspended-run result would remove the private suspension check. A restorable task with a registered parent completion handler would remove the need to rerun earlier tools.
 
 The supplemental survey test adapts the example's public `chat_ctx` property only when configuration updates follow a marked summary. It leaves session history intact. The upstream survey could select the last message marked `extra["is_summary"]` instead of treating the last item as a message. The test first reproduces the original exception in a separate continuous session.
+
+### Dynamic SDK tools
+
+For an opted-in codec, the host rebuilds missing function tools by ID with a trusted factory and restores the ordered set with the SDK's public `update_tools` method before activation. The codec must supply the construction logic. An SDK registry of serializable tool factories and captured inputs would remove this host hook. The checkout-only booking fixture accesses private fields of the two example applications to preserve calendar references and a pending patient name. It does not serialize SDK task frames.
