@@ -41,3 +41,9 @@ The [offline comparison](../tests/core/voice_loop.py) substitutes the worker’s
 In the upstream data capture worker, the parent tool awaits `GetNameTask`. The first SDK run finishes while the tool is pending. The next run updates the name. A third run confirms it and returns a result to the original tool. Copying chat items cannot reconstruct the suspended Python coroutine, its pending tool call or the parent activity. Repeating the parent tool could repeat an external write.
 
 For a cold process, an SDK continuation would need a stable parent call ID, serializable task progress and a registered way to consume the completed result without rerunning the tool prefix. A task group also needs its current step and prior results. Arbitrary Python await points have no such contract. Until the SDK or the worker provides one, LiveTxt refuses at suspension and saves no partial state.
+
+### Reproduce the missing parent tool
+
+Run `python -m pytest -q tests/core/test_continuation.py`. The [reservation probe](../tests/core/test_continuation.py) passed on SDK 1.8.11 and 1.9.2. It uses a synthetic worker outside the upstream score. Two continuous sessions create different local reservation IDs before awaiting confirmation. Their saved contexts, history, agent class and userdata match after excluding SDK item IDs, timestamps and speech metrics. Neither saved state contains its reservation ID. Each continuous session returns its own ID on confirmation.
+
+The cold probe restores the first session's full, unnormalized contexts in a new process and checks both for exact equality before sending the confirmation. The child task completes. The parent tool never returns a result, and the active agent remains the confirmation task. No further reservation was written. A separate LiveTxt attempt returns 422 after the first write. A backend must still deduplicate retries.
