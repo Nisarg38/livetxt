@@ -1,151 +1,110 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LiveTxt — Give your voice agent a text inbox</title>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roomless turns in LiveKit Agents</title>
 <style>
 *{box-sizing:border-box}
-:root{--ink:#132e29;--paper:#fffbef;--mint:#82e0bb;--yellow:#ffcf56;--red:#ff795f}
-body{margin:0;background:#0c211e;font-family:Arial,Helvetica,sans-serif;color:var(--ink)}
-main{width:min(100%,1440px);margin:auto;container-type:inline-size}
-section{background:var(--bg);padding:3.6cqw 5.5cqw 3cqw;display:flex;flex-direction:column;align-items:center;text-align:center;min-height:62.5cqw;overflow:hidden}
+body{margin:0;background:#eef1f6;font-family:Arial,Helvetica,sans-serif}
+main{margin:auto;width:min(100%,1480px);container-type:inline-size}
+section{background:white;color:#172333;padding:4cqw 5cqw;min-height:56.25cqw;display:flex;flex-direction:column;justify-content:space-between}
 section[hidden]{display:none}
-header{display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:3.6cqw}
-.brand{display:flex;align-items:center;gap:.32em;font-size:2.55cqw;letter-spacing:-.055em;font-weight:900}
-.brand svg{width:1.32em}
-.chapter{font-size:1.27cqw;font-weight:700;letter-spacing:.13em;text-transform:uppercase}
-h1,h2{font-size:5.25cqw;line-height:1.03;margin:0;letter-spacing:-.062em;text-wrap:balance}
-h1{font-size:6.5cqw}p{font-size:2.18cqw;line-height:1.28;letter-spacing:-.02em;margin:1.4cqw 0 0;max-width:80cqw;text-wrap:balance}
-.scene{width:100%;margin:auto 0;display:block;overflow:visible;font-weight:700;letter-spacing:-.035em}
-.scene text{fill:var(--ink)}.scene .light{fill:var(--paper)}
-nav{display:flex;align-items:center;justify-content:center;gap:18px;padding:16px 0;color:white}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
-.arr{border:1px solid #78928a;border-radius:50%;width:40px;height:40px;font-size:22px}
-.arr:disabled{opacity:.25;cursor:default}
-.arr:enabled:hover{background:var(--mint);color:var(--ink)}
-#dots{display:flex}#dots button{padding:12px 5px}#dots button:after{content:"";display:block;width:8px;height:8px;border-radius:20px;background:#78928a}
-#dots button[aria-current=true]:after{width:25px;background:var(--mint)}
-button:focus-visible{outline:3px solid var(--yellow);outline-offset:3px}
-#count{font-size:14px;font-variant-numeric:tabular-nums}
-#pdf{font-size:13px;padding:8px;border:1px solid #78928a;border-radius:6px}
-@media(max-width:640px){
- section{min-height:0;padding:6cqw 5cqw 8cqw}header{margin-bottom:9cqw}.brand{font-size:5cqw}.chapter{font-size:2.5cqw}h1,h2{font-size:8.4cqw}p{font-size:4.4cqw;margin-top:4cqw;max-width:88cqw}.scene{margin:5cqw 0 0;width:106%}nav{gap:9px}#dots button{padding-inline:4px}
+header,nav{display:flex;justify-content:space-between;align-items:center}
+header{font:600 1.5cqw monospace;letter-spacing:.06em;text-transform:uppercase;color:#556273}
+h1{font-size:4cqw;letter-spacing:-.045em;margin:1.4cqw 0;line-height:1.1}
+p{margin:0;font-size:2cqw;line-height:1.32;letter-spacing:-.015em}
+svg{width:100%;display:block;font:500 24px Arial;fill:currentColor}
+.box{fill:#f4f6f9;stroke:#a8b5c4;stroke-width:1.5}
+.lt{fill:#e8efff;stroke:#658ee3}.lk{fill:#e1f6ef;stroke:#51a98a}
+.sub{font:20px monospace;fill:#384962}
+.tag{font:600 18px monospace;letter-spacing:1px;fill:#526279}
+.edge{fill:none;stroke:#4b5e76;stroke-width:2.5;marker-end:var(--end)}
+nav{justify-content:center;gap:15px;padding:10px;color:#172333}
+button{background:transparent;color:inherit;border:1px solid #9daabb;border-radius:6px;font:inherit;padding:9px 15px}
+button:enabled{cursor:pointer}button:enabled:hover{background:#658ee324}button:disabled{opacity:.4}
+#count{font-variant-numeric:tabular-nums}
+ol{display:none}
+@media screen and (max-width:580px){
+ section{padding:5cqw}header{font-size:3cqw}h1{font-size:7cqw;margin:5cqw 0}p{font-size:4.4cqw}
+ svg{display:none}ol{display:grid;list-style:none;gap:14px;margin:0 0 5cqw;padding:0}
+ li{background:#f4f6f9;padding:10px 14px;font-size:16px}li{position:relative}li+li:before{content:'↓';position:absolute;right:12px;top:-15px;background:white;color:#172333;line-height:16px;font-size:16px}
+ section:first-child ol,section:last-child ol{grid-template-columns:1fr 1fr;gap:14px 6px}
+ section:first-child li:nth-child(3),section:last-child li:nth-child(4){grid-area:1/2}
+ section:first-child li:nth-child(4),section:last-child li:nth-child(5){grid-area:2/2}
+ section:first-child li:nth-child(5){grid-column:span 2;text-align:center}
+ section:first-child li:nth-child(3):before,section:last-child li:nth-child(4):before{display:none}
+ section:first-child li,section:last-child li{padding:10px 6px;font-size:14px}li small{overflow-wrap:anywhere}
+ li.lt{background:#e8efff}li.lk{background:#e1f6ef}small{display:block;font:14px monospace;margin-top:3px}
+ nav{font-size:14px;gap:10px}button{padding:12px}
 }
-@page{size:13.333in 8.55in;margin:0}
-@media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{width:100%;max-width:none}nav{display:none}section,section[hidden]{display:flex;break-after:page;height:64cqw;min-height:0}section:last-child{break-after:auto}}
-</style></head>
-<body>
-<main id="slides" aria-live="polite"></main>
-<nav aria-label="Presentation controls">
-<button class="arr" id="prev" aria-label="Previous slide">←</button>
-<div id="dots"></div><span id="count"></span>
-<button class="arr" id="next" aria-label="Next slide">→</button>
-<button id="pdf" title="Print all slides or save as PDF">PDF</button>
-</nav>
+@page{size:13.33333in 7.5in;margin:0}
+@media print{main{max-width:none!important;width:100%}section,section[hidden]{display:flex;height:56.23cqw;min-height:0;break-after:page;print-color-adjust:exact;-webkit-print-color-adjust:exact}section:last-child{break-after:auto}nav{display:none}}
+</style></head><body>
+<main id="slides"></main>
+<nav><button id="prev">← Back</button><span aria-live="polite" id="count"></span><button id="next">Next →</button><button id="pdf">PDF</button></nav>
 <script>
-const ink='#132e29', white='#fffbef', mint='#82e0bb', red='#ff795f', gold='#ffcf56', peach='#ffd3bc'
 const $=id=>document.getElementById(id)
-const g=(x,y,s,body,angle=0)=>'<g transform="translate('+x+' '+y+') rotate('+angle+') scale('+s+')">'+body+'</g>'
-const path=(d,fill='none',width=5,color=ink)=>'<path d="'+d+'" fill="'+fill+'" stroke="'+color+'" stroke-width="'+width+'" stroke-linecap="round" stroke-linejoin="round"/>'
-const circle=(x,y,r,c,w=0)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'" stroke="'+ink+'" stroke-width="'+w+'"/>'
-const box=(x,y,w,h,r,c,l=4)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'" stroke="'+ink+'" stroke-width="'+l+'"/>'
-const words=(x,y,t,size=26,light=false)=>'<text x="'+x+'" y="'+y+'" font-size="'+size+'" text-anchor="middle" class="'+(light?'light':'')+'">'+t+'</text>'
-const badge=(x,y,t,w,c=ink)=>box(x-w/2,y-23,w,46,23,c,0)+words(x,y+8,t,23,c===ink)
-const star=(x,y,s,c=gold)=>g(x,y,s,path('M0 -26 Q3 -3 23 0 Q3 3 0 26 Q-3 3 -23 0 Q-3 -3 0 -26Z',c,3))
-const arrow=(x,y,w)=>g(x,y,1,path('M0 0H'+w+'m-14 -13 14 13 -14 13','none',5))
-const wave=(x,y,s,c=ink)=>g(x,y,s,[10,26,49,22,65,42,20,36,12].map((h,i)=>box(i*13-56,-h/2,8,h,4,c,0)).join(''))
-const bot=(x,y,s,c=mint,angle=0,chef=true)=>g(x,y,s,
- path('M-84 4V-22C-84 -120 84 -120 84 -22V4','none',14)+
- box(-84,-63,168,137,55,c,5)+box(-67,-42,134,85,36,ink,0)+
- box(-35,-20,15,31,8,white,0)+box(20,-20,15,31,8,white,0)+
- path('M-10 16Q0 27 10 16','none',5,white)+
- box(-104,-23,24,61,11,gold,5)+box(80,-23,24,61,11,gold,5)+
- path('M93 37 Q94 65 42 65')+box(21,56,31,17,9,ink,0)+
- (chef?path('M-62 -63Q-99 -110 -43 -101Q-42 -147 -3 -123Q25 -144 41 -107Q105 -116 67 -64Z',white,5)+
- path('M-32 -62L-39 -79M28 -63L33 -83'):''),angle)
-const slice=(x,y,s,a=0)=>g(x,y,s,path('M-62 -45 Q-26 -70 61 -43 L8 80 Z',gold,5)+path('M-64 -49Q-12 -81 62 -48 Q77 -36 61 -25Q-10 -51 -55 -28Q-76 -29 -64 -49Z','#d88747',5)+circle(-20,-15,12,red,3)+circle(26,-10,11,red,3)+circle(5,27,10,red,3)+path('M-4 1q2 -22 15 -14Q13 0 -4 1Z','#268557',2),a)
-const pizza=(x,y,s,angle=0)=>g(x,y,s,circle(4,8,75,ink)+circle(0,0,75,'#e89a50',5)+circle(0,0,62,gold,4)+[0,1,2,3,4,5].map(i=>g(0,0,1,circle(0,-41,11,red,2.5)+path('M11 -21q3 -18 14 -13Q23 -21 11 -21Z','#268557',2)+path('M0 0L31 -54','none',2),60*i)).join('')+circle(0,0,8,red,3),angle)
-const bubble=(x,y,w,lines,c=white,right=false)=>g(x,y,1,box(-w/2,-49,w,98,28,c)+path(right?'M62 47l18 21 2 -21':'M-62 47l-18 21 -2 -21',c,4)+lines.map((t,i)=>words(0,(i-(lines.length-1)/2)*29+9,t,25,c===ink)).join(''))
-const phone=(x,y,s,angle=0)=>g(x,y,s,box(-86,-136,181,286,30,ink,0)+box(-90,-141,180,284,31,white,5)+box(-28,-127,56,9,5,ink,0)+box(-28,121,56,6,3,ink,0)+
- box(-73,-93,112,46,18,mint,0)+[-40,-17,6].map(i=>circle(i,-70,6,ink)).join('')+
- box(-42,-28,114,59,17,ink,0)+path('M-23 -9H48M-23 10H17','none',6,white)+box(-72,49,107,43,16,mint,0)+path('M-51 70H12','none',6),angle)
-const ticket=(x,y,s,title,line,price,a=0)=>g(x,y,s,
- box(-123,-123,258,260,16,ink,0)+box(-130,-130,260,260,16,white)+
- path('M-104 -71H104M-104 58H104','none',3)+words(0,-89,title,21)+slice(0,-20,.49,-13)+words(0,43,line,25)+words(0,105,price,37),a)
-const handset=(x,y,s)=>g(x,y,s,path('M-63 -31Q-80 -53 -53 -68L-34 -77Q-24 -80 -14 -63L-4 -40Q1 -32 -17 -18Q-1 9 22 17Q34 0 45 6L68 20Q77 25 72 38L63 57Q52 79 22 65Q-38 40 -63 -31Z',mint,5)+path('M18 -48Q45 -47 49 -18M24 -69Q66 -66 70 -22','none',6))
-const courier=(x,y,s)=>g(x,y,s,bot(0,0,1,red,0,false)+path('M-68 -56Q-74 -143 1 -139Q80 -138 75 -59Z',red)+box(-93,-72,157,23,10,gold)+path('M2 -139Q-24 -116 -21 -74'))
-const logo='<svg viewBox="0 0 40 34" aria-hidden="true">'+box(1,1,38,27,9,ink,0)+path('M7 21V33L22 22Z',ink,0)+wave(20,14,.24,white)+'</svg>'
-const scenes=[
- ['Voice + text','Your voice agent can text.', 'LiveTxt lets customers message the same LiveKit agent that already answers your calls.',mint,
- [handset(0,-12,1.15)+wave(0,102,.89)+words(0,163,'Phone calls'),
- circle(0,-5,148,gold)+bot(0,30,1.13,white,-5)+star(-126,-118,.8,red)+star(130,45,.6)+badge(0,146,'One agent',182),
- phone(0,-12,.81,7)+words(0,163,'Text chats')]],
- ['A pizza shop','A customer sends a message.', 'The shop’s chat app sends it to LiveTxt. Olive, the voice agent, answers by text.',white,
- [phone(-25,27,.70,-8)+bubble(10,-91,285,['How much is a','Margherita?'],mint,true)+words(0,167,'Shop chat'),
- box(-115,-61,230,126,27,ink,0)+wave(-1,-21,.66,mint)+words(0,36,'LiveTxt',36,true)+star(109,-73,.8),
- bot(0,16,.99)+words(0,167,'Olive')]],
- ['Tools','Olive checks the same menu.', 'The price lookup Olive uses on calls also works in chat.', '#ffe6ac',
- [bot(0,33,1,mint,-8)+star(90,-104,.64,red),
- ticket(0,2,1,'SHOP MENU','Margherita','$14',-4),
- bubble(0,-43,267,['A Margherita','is $14.'],ink)+slice(0,83,.77,18)]],
- ['Memory','The customer puts the phone down.', 'LiveTxt sends the reply and chat history back to your app. The app saves them. No call stays open.',white,
- [phone(0,0,.82,-8)+badge(0,158,'Chat paused',182),
- ticket(0,0,.95,'SAVED CHAT','Margherita','$14',4),
- box(-126,-73,133,105,19,gold)+box(-126,-48,252,153,18,gold)+box(-91,-81,181,110,11,white)+path('M-63 -52H64M-63 -27H18')+path('M-126 -2H126V86Q126 105 107 105H-107Q-126 105 -126 86Z',mint)+words(0,61,'Your app',29)+star(94,-93,.75)]],
- ['Later that day','“Make it two.”', 'Your app sends those three words with the saved chat. Olive knows which pizza the customer means.',mint,
- [ticket(0,0,.92,'SAVED CHAT','Margherita','$14',-6),
- bubble(0,-57,256,['Make it two.'],white,true)+bot(0,87,.62,white),
- pizza(-57,58,.85)+pizza(51,78,.85,13)+bubble(0,-89,280,['Two Margheritas.','$28 total.'],ink)]],
- ['Handoffs','A delivery question comes up.', 'Olive passes the order to the shop’s delivery specialist. The customer stays in the same chat.',peach,
- [bubble(0,-96,276,['How soon can','you deliver?'],white,true)+bot(0,78,.72)+words(0,168,'Olive'),
- box(-109,-96,218,198,17,white)+pizza(-32,-15,.59)+pizza(32,-5,.59,12)+words(0,74,'2 × Margherita',23),
- bubble(0,-96,280,['About 30 minutes','for both pizzas.'],ink)+courier(0,78,.72)+words(0,168,'Delivery agent')]],
- ['Why it matters','Change the menu once.', 'Olive gets the new price from one menu, whether a customer calls or texts.',gold,
- [handset(0,59,.91)+bubble(0,-81,263,['It’s $15 now.'],white)+words(0,174,'Voice'),
- ticket(0,0,1,'UPDATED MENU','Margherita','$15',-4)+star(129,-96,.8,red),
- phone(0,58,.6,7)+bubble(0,-90,263,['It’s $15 now.'],ink,true)+words(0,174,'Text')]]
-]
-const captions=[
- 'The same agent handles phone calls and text chats.',
- 'A customer asks in chat, “How much is a Margherita?” LiveTxt passes the question to Olive.',
- 'Olive looks up the Margherita on the shop menu and replies, “A Margherita is $14.”',
- 'The app saves the conversation about a $14 Margherita.',
- 'The saved chat plus “Make it two” lets Olive reply, “Two Margheritas. $28 total.”',
- 'The customer asks how soon the shop can deliver. The delivery agent sees the order and quotes 30 minutes for both pizzas.',
- 'The menu price changes to $15. Both the voice answer and the text reply quote $15.'
-]
-const mobile=matchMedia('(max-width:640px)')
-let index=0
-function scene(i,parts,small){
- const [left,middle,right]=parts
- const symbol=i===4?words(0,15,'+',56):arrow(-26,0,52)
- const reverse=i===0||i===6
- if(!small)return '<svg class="scene" viewBox="0 0 1000 405" role="img" aria-label="'+captions[i]+'">'+g(162,203,1,left)+g(500,203,1,middle)+g(838,203,1,right)+g(331,202,.87,symbol,reverse?180:0)+g(670,202,.87,arrow(-26,0,52))+'</svg>'
- return '<svg class="scene" viewBox="0 0 600 672" role="img" aria-label="'+captions[i]+'">'+g(143,155,.85,reverse?middle:left)+g(457,155,.85,reverse?left:middle)+g(300,157,.73,symbol)+g(300,343,.72,arrow(-26,0,52),90)+g(300,518,.9,right)+'</svg>'
+let index=0,items=[],titles=[]
+function box(x,y,title,detail,kind='',w=280,h=106){
+ items.push('<li class="'+kind+'">'+title+'<small>'+detail+(title==='Signed snapshot'?' · instructions · chat · history · typed userdata':'')+'</small></li>')
+ return `<g transform="translate(${x} ${y})"><rect class="box ${kind}" width="${w}" height="${h}" rx="10"/><text x="${w/2}" y="${h/2-6}">${title}</text><text class="sub" x="${w/2}" y="${h/2+27}">${detail}</text></g>`
 }
-function fit(){
- $('slides').style.maxWidth=printing||mobile.matches?'':Math.min(1440,Math.max(648,(innerHeight-76)*1.55))+'px'
+const arrow=d=>'<path class="edge" d="'+d+'"/>'
+const tag=(x,y,t)=>'<text class="tag" x="'+x+'" y="'+y+'">'+t+'</text>'
+function slide(chapter,title,diagram,caption){
+ titles.push(title)
+ const id=titles.length
+ $('slides').insertAdjacentHTML('beforeend',`<section hidden><div><header><span>${chapter}</span><span>0${id} / 06</span></header><h1>${title}</h1></div>
+ <svg viewBox="0 0 1000 344" text-anchor="middle" role="img" aria-label="${title}"><defs><marker id="tip${id}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#4b5e76"/></marker></defs><g style="--end:url(#tip${id})">${diagram}</g></svg><ol>${items.join('')}</ol><p>${caption}</p></section>`)
+ items=[]
 }
-window.addEventListener('resize',fit)
-function draw(){
- fit()
- $('slides').innerHTML=scenes.map(([label,title,description,bg,parts],i)=>'<section style="--bg:'+bg+'" '+(index===i?'':'hidden')+'><header><div class="brand">'+logo+'LiveTxt</div><div class="chapter">'+label+'</div></header><h'+(i?2:1)+'>'+title+'</h'+(i?2:1)+'><p>'+description+'</p>'+scene(i,parts,mobile.matches&&!printing)+'</section>').join('')
-}
+const across=()=>arrow('M282 172H358')+arrow('M642 172H718')
+const row=(y,a,b,c)=>box(0,y,...a)+box(360,y,...b)+box(720,y,...c)+arrow('M282 '+(y+53)+'H358')+arrow('M642 '+(y+53)+'H718')
+slide('Execution paths','Where LiveTxt fits in LiveKit Agents',
+ box(0,31,'Voice input','RTC room')+box(345,31,'LiveKit worker','audio pipeline','lk')+
+ box(0,207,'Text input','POST /v1/run')+box(345,207,'LiveTxt','roomless turn','lt')+
+ box(720,64,'AgentSession','agent.py','lk',280,216)+
+ tag(860,101,'SAME AGENT CODE')+tag(860,247,'TOOLS + HANDOFFS')+
+ arrow('M282 84H343')+arrow('M282 260H343')+arrow('M627 84H674V135H718')+arrow('M627 260H674V209H718'),
+ 'Voice runs in a room. For text, LiveTxt starts a fresh SDK session for each message.')
+slide('Process boundary','One HTTP request, one isolated process',
+ box(0,28,'Your backend','id · input · state')+box(360,28,'LiveTxt server','verify signature','lt')+box(720,28,'Python child','load agent.py','lt')+
+ box(720,210,'LiveKit SDK','run one turn','lk')+box(360,210,'LiveTxt server','sign next state','lt')+box(0,210,'Your backend','save state + reply')+
+ arrow('M282 81H358')+arrow('M642 81H718')+arrow('M860 136V208')+arrow('M718 263H642')+arrow('M358 263H282')+tag(500,177,'CHILD RETURNS A SNAPSHOT AND EXITS'),
+ 'The backend stores the signed state per conversation. The signing key stays in the server.')
+slide('Worker startup','How the entrypoint runs without a room',
+ tag(140,62,'WORKER SOURCE')+tag(500,62,'LIVETXT ADAPTER')+tag(860,62,'LIVEKIT AGENTS')+
+ box(0,119,'agent.py','cli.run_app(…)')+box(360,119,'Call entrypoint','virtual JobContext','lt')+box(720,119,'AgentSession','start(agent=…)','lk')+across()+
+ tag(500,278,'ctx.connect()  →  NO RTC CONNECTION')+tag(500,311,'sender  →  VIRTUAL PARTICIPANT'),
+ 'LiveTxt captures the worker entrypoint and supplies a text context. The SDK starts with audio and recording off.')
+slide('Turn execution','The SDK runs the model and tools',
+ box(0,30,'New message','user_input')+box(360,30,'session.run(…)','active agent','lk')+box(720,30,'Text LLM','tool call','lk')+
+ box(720,210,'Function tool','result or handoff')+box(360,210,'Session history','new items','lk')+box(0,210,'LiveTxt response','messages + events','lt')+
+ arrow('M282 83H358')+arrow('M642 83H718')+arrow('M860 138V208')+arrow('M718 263H675V119H642')+arrow('M500 138V208')+arrow('M358 263H282'),
+ 'A tool can return another Agent. LiveTxt reads the items added to session.history during this turn.')
+slide('Cold restart','A handoff survives the process exit',
+ tag(140,35,'TURN 1 · CHILD A')+tag(500,35,'CALLER STORES STATE')+tag(860,35,'TURN 2 · CHILD B')+
+ box(0,64,'Triage agent','route_to_billing()','lk')+box(0,214,'Billing agent','invoice = 42','lk')+
+ box(360,64,'Signed snapshot','BillingAgent','lt',280,256)+tag(500,108,'ACTIVE AGENT')+tag(500,136,'+ INSTRUCTIONS')+
+ tag(500,260,'CHAT + HISTORY')+tag(500,290,'TYPED USERDATA')+
+ box(720,64,'Restore session','BillingAgent','lt')+box(720,214,'“When is it due?”','invoice = 42','lk')+
+ arrow('M140 172V212')+arrow('M282 267H358')+arrow('M642 117H718')+arrow('M860 172V212'),
+ 'On resume, LiveTxt restores BillingAgent and skips on_enter. It never reruns the routing tool.')
+slide('Retry semantics','Who handles a repeated request?',
+ tag(140,26,'REQUEST')+tag(500,26,'LIVETXT')+tag(860,26,'OUTCOME')+
+ row(48,['Known ID','matching state'],['Verify prior result','same input','lt'],['Return saved reply','no SDK run'])+
+ row(207,['Lost response','stale state'],['Cache miss','run may repeat','lt'],['Tool backend','dedupe by ID']),
+ 'For durable writes, pass livetxt.request_id() to the tool backend. A write may succeed even if its response is lost.')
 function show(n){
- index=Math.max(0,Math.min(n,scenes.length-1))
+ index=Math.max(0,Math.min(n,titles.length-1))
  Array.from($('slides').children).forEach((s,i)=>s.hidden=i!==index)
- Array.from($('dots').children).forEach((b,i)=>b.setAttribute('aria-current',String(i===index)))
- $('count').textContent=(index+1)+' / '+scenes.length
- $('prev').disabled=index===0;$('next').disabled=index===scenes.length-1
+ $('count').textContent=(index+1)+' / '+titles.length
+ $('prev').disabled=index===0;$('next').disabled=index===titles.length-1
  scrollTo(0,0)
 }
-let printing=false
-scenes.forEach((s,i)=>{const b=document.createElement('button');b.setAttribute('aria-label',s[1]);b.onclick=()=>show(i);$('dots').append(b)})
+function fit(){ $('slides').style.maxWidth=Math.max(600,(innerHeight-68)*16/9)+'px' }
+window.addEventListener('resize',fit)
 $('prev').onclick=()=>show(index-1);$('next').onclick=()=>show(index+1);$('pdf').onclick=()=>window.print()
-document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' ') {if(e.key===' '&&e.target.tagName==='BUTTON')return;e.preventDefault();show(index+1)}if(e.key==='ArrowLeft')show(index-1)})
-mobile.addEventListener('change',draw)
-window.onbeforeprint=()=>{printing=true;draw()};window.onafterprint=()=>{printing=false;draw()}
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();show(index+1)}if(e.key==='ArrowLeft')show(index-1)})
 let touch
 $('slides').addEventListener('touchstart',e=>{touch=e.touches[0]},{passive:true})
 $('slides').addEventListener('touchend',e=>{
@@ -155,7 +114,5 @@ $('slides').addEventListener('touchend',e=>{
  if(Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy))show(index-Math.sign(dx))
  touch=null
 },{passive:true})
-draw();show(0)
-</script>
-</body>
-</html>
+fit();show(0)
+</script></body></html>
