@@ -21,7 +21,9 @@ livetxt deploy worker.py   # build a Docker image for it
 
 **Trying a real project?** Install LiveTxt alongside the worker in one environment so the resolver sees both sets of SDK constraints. Run `livetxt doctor path/to/worker.py` first. On a trusted development copy with test data, add `--probe` to run two cold turns. This executes application code.
 
-**Does startup depend on a phone call or a live room?** Use `livetxt scaffold text_worker.py --from-worker voice.py` beside the Agent definition to wire the same Agent into a roomless entrypoint. [Test a real tool locally](docs/cli.md#trying-an-existing-project) with `scripted_model`, `tool_call` and `tool_result` without implementing an LLM stream.
+**Does your entrypoint require a phone call?** [Start the shared Agent directly](docs/cli.md#run-the-agent-directly) with `livetxt dev agent.py --factory Assistant`. For application-specific dependencies, select a builder or [generate an editable entrypoint](docs/cli.md#start-from-a-voice-worker).
+
+**Will your model call tools?** Configure the text endpoint and run [`livetxt doctor --probe-tools`](docs/cli.md#verify-native-tool-calling) to verify a real call and its answer. This sends synthetic data to the configured model.
 
 **Do tools depend on temporary IDs?** [Revalidate a selected offer after restart](docs/cli.md#revalidate-choices-across-cold-turns) using signed userdata. [Check the published schema](docs/cli.md#check-the-schema-the-model-actually-sees) with `livetxt check tools.py --tool-schema published.json` before testing [live text inference](docs/cli.md#start-from-a-voice-worker).
 

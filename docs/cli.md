@@ -64,6 +64,38 @@ livetxt doctor text_worker.py --probe
 
 Omit both `--factory` and `--from-worker` to generate an editable stub that explicitly fails until connected. No existing file is overwritten. Configure the text model, typed userdata and allowed tools. Resolve account identity through a trusted backend. Keep voice transfers and recording on the voice path. Rebuild clients per turn and keep durable mutations in your backend. For a thin entrypoint outside the application package, run the static scan on that package's worker too.
 
+### Run the Agent directly
+
+If your voice worker requires a room before constructing an Agent, select the shared Agent class or factory **in the module where it is defined**. No generated file is needed.
+
+```sh
+livetxt doctor agent.py --factory Assistant --probe
+livetxt dev agent.py --factory Assistant
+livetxt deploy agent.py --factory Assistant --dry-run
+```
+
+The server imports the module without running its main block. Top-level imports and side effects still run. LiveTxt skips voice dispatch and prewarm. The normal worker path stays unchanged when you omit the flag. Static checks still cover the file and its imports, so review any voice-only findings. In Python use `run_turn(path, request, key=key, agent_factory="Assistant")`. The factory name is server configuration bound to the signed state. A caller cannot select it in request JSON.
+
+LiveTxt can supply a text JobContext to parameters named `ctx` or `job_context`. If the constructor also needs e.g. an account or tool client, point the command at an existing builder or a small application-owned module instead. It may return an Agent, `(agent, typed_userdata)` or `(agent, session)`. A returned async context manager stays open through the turn. For example, run `livetxt dev bindings.py --factory build` with a module like this.
+
+```python
+from contextlib import asynccontextmanager
+from service import Assistant, authorized_client, Cart
+
+@asynccontextmanager
+async def build(ctx):
+    async with authorized_client(ctx) as client:
+        yield Assistant(client=client), Cart()
+```
+
+The application owns authentication and shared resources. Do not equate a text sender with a verified phone caller. A factory that constructs its own session also selects its own model.
+
+### Verify native tool calling
+
+After configuring the model as described below, run `livetxt doctor --probe-tools`. This makes real inference requests using a synthetic Agent and a harmless lookup. It never imports your worker. It requires exactly one structured call with the expected argument and a reply containing the random tool result. Use `--json` in CI. A passing probe establishes one round trip, not reliable choices across a complex workflow.
+
+Use a tool-capable server with the model's own chat template and streamed function calls. For llama.cpp try `llama-server -m model.gguf --jinja --host 127.0.0.1 --port 8000`. LiveTxt requests automatic tool choice on the configured OpenAI-compatible endpoint. It never parses assistant prose into actions. Keep consent, authorization and idempotency in the application.
+
 ### Start from a voice worker
 
 Run this beside the file that defines your Agent.
@@ -73,7 +105,7 @@ livetxt scaffold text_worker.py --from-worker voice.py
 livetxt doctor text_worker.py --probe
 ```
 
-The generator reads source without running it. It imports one top-level Agent subclass and supplies required `ctx` or `job_context` arguments. For other required arguments, implement the generated `resolve_dependencies(ctx)` to return a dictionary keyed by constructor argument. Resolve the authenticated account and approved capabilities there. Use `await livetxt.enter_context(manager)` for clients that must stay open during tool calls. The generator never invents a phone participant or a voice session ID. For multiple agents or custom construction, use `--factory` instead. The factory can return either the Agent or `(agent, typed_userdata)`.
+If you prefer an editable file, the generator reads source without running it. It imports one top-level Agent subclass and supplies required `ctx` or `job_context` arguments. For other required arguments, implement the generated `resolve_dependencies(ctx)` to return a dictionary keyed by constructor argument. Resolve the authenticated account and approved capabilities there. Use `await livetxt.enter_context(manager)` for clients that must stay open during tool calls. The generator never invents a phone participant or a voice session ID. For multiple agents or custom construction, use `--factory` instead. The factory can return either the Agent or `(agent, typed_userdata)`.
 
 The default model uses LiveKit text inference. For a live OpenAI-compatible text provider install the SDK extra, then configure the generated worker in the server environment. Run the offline probe before enabling a provider. Its model override only covers LiveKit inference.
 

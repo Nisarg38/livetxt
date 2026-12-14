@@ -323,6 +323,7 @@ def run_turn(
     cache=None,
     model_factory=None,
     userdata_codec=None,
+    agent_factory=None,
     defer_transfers=False,
     text_policy=None,
     on_event=None,
@@ -346,6 +347,14 @@ def run_turn(
         transfers = preflight(
             path, check_models=False, defer_transfers=defer_transfers, policy=policy
         )
+        if agent_factory is not None:
+            if (
+                not isinstance(agent_factory, str)
+                or not agent_factory.isidentifier()
+                or agent_factory.startswith("_")
+            ):
+                raise ValueError("Choose a public factory name in the worker module")
+            policy = {**(policy or {}), "factory": agent_factory}
         if policy:
             transfers = {"policy": policy, "deferred": transfers}
     except OSError as exc:

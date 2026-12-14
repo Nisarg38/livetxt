@@ -58,7 +58,15 @@ def dependencies(folder, needs_openai, sdk="1.9.2", *, metadata_only=False):
     return "".join(lines)
 
 
-def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2"):
+def package(
+    worker,
+    root,
+    userdata_codec=None,
+    *,
+    text_policy=None,
+    sdk="1.9.2",
+    agent_factory=None,
+):
     # Use a fresh allowlisted context so project secrets and old builds stay out.
     package = Path(__file__).parent
     app = root / "app"
@@ -84,7 +92,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
         ):
             project = source_root.parent
     copied = set()
-    needs_openai = False
+    needs_openai = bool(agent_factory)
     needs_testing = False
     while pending:
         file = pending.pop()
@@ -117,6 +125,8 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
                     or n.startswith("livekit.plugins.openai.")
                     for n in names
                 ):
+                    needs_openai = True
+                if "livetxt.core.factory" in names:
                     needs_openai = True
                 if "livetxt.core.testing" in names:
                     needs_testing = True
@@ -151,6 +161,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
         package.parent / "selection.py",
         package / "__init__.py",
         package / "runner.py",
+        package / "factory.py",
         *([package / "testing.py"] if needs_testing else []),
         package / "state.py",
         package / "compat.py",
@@ -198,6 +209,7 @@ EXPOSE 8080
                     if userdata_codec is not None
                     else ""
                 )
+                + (f",agent_factory={agent_factory!r}" if agent_factory else "")
                 + (",text_policy='app/.livetxt-policy.json'" if text_policy else "")
                 + ")",
             ]
@@ -230,7 +242,12 @@ def main():
         "command",
         choices=["dev", "deploy", "package", "check", "doctor", "scaffold", "fix"],
     )
-    parser.add_argument("worker", type=Path)
+    parser.add_argument("worker", type=Path, nargs="?")
+    parser.add_argument(
+        "--probe-tools",
+        action="store_true",
+        help="doctor only, without a worker: send a synthetic tool test to your configured text model",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--probe",
@@ -239,7 +256,7 @@ def main():
     )
     parser.add_argument(
         "--factory",
-        help="scaffold only: importable module:agent_factory taking a JobContext",
+        help="start a named Agent or factory in this module. For scaffold, use module:factory",
     )
     parser.add_argument(
         "--from-worker", type=Path, help="scaffold from a sibling Agent definition"
@@ -276,14 +293,29 @@ def main():
         help="Verify a separately prepared migration directory",
     )
     args = parser.parse_args()
+    if args.probe_tools:
+        if args.command != "doctor" or args.worker or args.probe or args.factory:
+            parser.error("Run livetxt doctor --probe-tools without a worker")
+        from .doctor import probe_tools
+
+        return probe_tools(args.json)
+    if not args.worker:
+        parser.error("Specify the worker path")
     if args.probe and args.command != "doctor":
         parser.error("--probe requires doctor")
     if args.tool_schema and args.command != "check":
         parser.error("--tool-schema requires check")
     if args.from_worker and (args.command != "scaffold" or args.factory):
         parser.error("--from-worker requires scaffold without --factory")
-    if args.factory and args.command != "scaffold":
-        parser.error("--factory requires scaffold")
+    if args.factory is not None and args.command != "scaffold":
+        if (
+            args.command not in {"dev", "doctor", "package", "deploy"}
+            or not args.factory.isidentifier()
+            or args.factory.startswith("_")
+        ):
+            parser.error(
+                "--factory expects a public name with dev, doctor, package or deploy"
+            )
     if args.command == "scaffold":
         from .doctor import scaffold
 
@@ -330,7 +362,9 @@ def main():
     except (ValueError, OSError, SyntaxError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))
     if args.command == "dev":
-        return serve(worker, args.port, True, args.userdata_codec, args.text_policy)
+        return serve(
+            worker, args.port, True, args.userdata_codec, args.text_policy, args.factory
+        )
 
     def generate(root):
         try:
@@ -340,6 +374,7 @@ def main():
                 args.userdata_codec,
                 text_policy=args.text_policy,
                 sdk=args.sdk,
+                agent_factory=args.factory,
             )
         except ValueError as exc:
             parser.error(str(exc))

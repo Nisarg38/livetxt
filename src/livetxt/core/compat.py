@@ -587,24 +587,29 @@ async def open_worker(
         sys.path.insert(0, str(file.parents[len(parts)]))
     sys.path.insert(0, str(file.parent))
     # Retain the worker module for restoring top-level agent classes.
-    app = sys.modules["__main__"] = ModuleType("__main__")
+    selected = policy.get("factory")
+    module_name = "_livetxt_worker" if selected else "__main__"
+    app = sys.modules[module_name] = ModuleType(module_name)
     app.__file__ = str(file)
     app.__package__ = ".".join(parts) or None
     sys.argv[:] = [str(file)]
     code = compile(file.read_bytes(), str(file), "exec")
     exec(code, vars(app))
-    if len(captured) != 1:
-        raise Unsupported("Expected one cli.run_app registration")
-    server = captured[0]
-    entry = getattr(server, "_entrypoint_fnc", None) or getattr(
-        server, "entrypoint_fnc", None
-    )
-    if entry is None:
-        raise Unsupported("Missing LiveKit entrypoint")
     proc = NS(userdata={})
-    prewarm = getattr(server, "setup_fnc", None) or getattr(server, "prewarm_fnc", None)
-    if prewarm:
-        prewarm(proc)
+    if not selected:
+        if len(captured) != 1:
+            raise Unsupported("Expected one cli.run_app registration")
+        server = captured[0]
+        entry = getattr(server, "_entrypoint_fnc", None) or getattr(
+            server, "entrypoint_fnc", None
+        )
+        if entry is None:
+            raise Unsupported("Missing LiveKit entrypoint")
+        prewarm = getattr(server, "setup_fnc", None) or getattr(
+            server, "prewarm_fnc", None
+        )
+        if prewarm:
+            prewarm(proc)
     metadata = json.dumps(request.get("metadata", {}))
     sender = NS(
         identity=request.get("from") or request["conversation"],
@@ -665,7 +670,12 @@ async def open_worker(
         simulation_context=lambda: None,
         add_shutdown_callback=lambda fn: None,
     )
-    await entry(ctx)
+    if selected:
+        from .factory import start_agent
+
+        await start_agent(vars(app).get(selected), ctx, probe=bool(model_factory))
+    else:
+        await entry(ctx)
     if errors:
         raise Unsupported(errors[0])
     if not sessions:

@@ -29,6 +29,7 @@ def application(
     max_workers=2,
     model_factory=None,
     userdata_codec=None,
+    agent_factory=None,
     text_policy=None,
     workers=None,
     on_failure=None,
@@ -65,6 +66,7 @@ def application(
             workers=workers,
             userdata_codec=userdata_codec,
             text_policy=text_policy,
+            agent_factory=agent_factory,
         )
 
     async def app(scope, receive, send):
@@ -176,7 +178,9 @@ def local_diagnostic(kind, location):
     )
 
 
-def serve(worker, port, local, userdata_codec=None, text_policy=None):
+def serve(
+    worker, port, local, userdata_codec=None, text_policy=None, agent_factory=None
+):
     import uvicorn
 
     key = os.getenv("LIVETXT_KEY") or (secrets.token_hex(32) if local else "")
@@ -200,6 +204,7 @@ def serve(worker, port, local, userdata_codec=None, text_policy=None):
                     model_factory=os.getenv("LIVETXT_MODEL_FACTORY"),
                     userdata_codec=userdata_codec,
                     text_policy=text_policy,
+                    agent_factory=agent_factory,
                 ),
                 lifespan="off",
                 ws="none",

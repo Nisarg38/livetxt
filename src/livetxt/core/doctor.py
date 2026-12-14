@@ -4,6 +4,7 @@ import ast
 import json
 import keyword
 import secrets
+import tempfile
 import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -73,6 +74,7 @@ def probe(worker, args):
                 userdata_codec=args.userdata_codec,
                 text_policy=args.text_policy,
                 on_failure=locate,
+                agent_factory=getattr(args, "factory", None),
             )
         except TurnError as exc:
             advice = {
@@ -83,6 +85,12 @@ def probe(worker, args):
                 exc.status,
                 "Inspect the worker location and its required configuration.",
             )
+            if (
+                exc.status == 422
+                and getattr(args, "factory", None)
+                and str(exc).startswith(("Factory ", "Select a top-level"))
+            ):
+                advice = str(exc)
             if failure.get("exception") == "ModuleNotFoundError":
                 advice = "Install the worker package and LiveTxt together in the same environment."
             return dict(ok=False, turn=i, status=exc.status, fix=advice, **failure)
@@ -109,7 +117,7 @@ def doctor(worker, args, policy):
         )
     if sip:
         hints.append(
-            "Text senders have STANDARD kind and no SIP attributes. If the entrypoint "
+            "Text senders have STANDARD kind and no SIP attributes. Try --factory NAME to start a shared Agent directly. If the entrypoint "
             "requires a phone call, use 'livetxt scaffold text_worker.py --from-worker agent.py' with your "
             "existing agent and trusted account routing."
         )
@@ -242,10 +250,8 @@ def scaffold(path, factory, source=None):
     raise NotImplementedError("Connect your shared Agent in build_agent(ctx)")"""
     code = (
         '''"""Roomless entrypoint. Keep the original worker for voice."""
-import inspect
-import os
-
 from livekit import agents
+from livetxt.core.factory import start_agent
 
 
 '''
@@ -254,19 +260,7 @@ from livekit import agents
 
 
 async def entrypoint(ctx: agents.JobContext):
-    agent = build_agent(ctx)
-    if inspect.isawaitable(agent):
-        agent = await agent
-    # A factory may also return (agent, typed_userdata).
-    agent, data = agent if isinstance(agent, tuple) else (agent, None)
-    model = os.getenv("LIVETXT_MODEL", "openai/gpt-4.1-mini")
-    if os.getenv("LIVETXT_OPENAI_BASE_URL"):
-        from livekit.plugins import openai
-        model = openai.LLM(model=os.environ["LIVETXT_MODEL"],
-                           base_url=os.environ["LIVETXT_OPENAI_BASE_URL"],
-                           api_key=os.environ["LIVETXT_MODEL_KEY"])
-    session = agents.AgentSession(llm=model, userdata=data)
-    await session.start(agent=agent)
+    await start_agent(lambda ctx: build_agent(ctx), ctx)
 
 
 if __name__ == "__main__":
@@ -278,3 +272,50 @@ if __name__ == "__main__":
     print(
         f"Created {path}. Configure build_agent and the model, then run livetxt doctor {path} --probe."
     )
+
+
+def probe_tools(as_json):
+    """Prove native tool selection and result consumption without loading an app."""
+    reason = (
+        "No valid tool call. Check automatic tool choice and the model's chat template."
+    )
+    try:
+        # Isolate imports from the package's http.py and the user's working tree.
+        with tempfile.TemporaryDirectory() as root:
+            worker = Path(root) / "probe.py"
+            worker.write_bytes(Path(__file__).with_name("tool_probe.py").read_bytes())
+            result = run_turn(
+                worker,
+                {
+                    "id": "1",
+                    "conversation": "probe",
+                    "input": "Use lookup for product tea. What code did it return?",
+                },
+                key=secrets.token_bytes(32),
+                agent_factory="Probe",
+            )
+    except TurnError as exc:
+        reason = f"Text endpoint probe failed ({exc.status}). Check provider settings, model, plugin and timeout."
+    else:
+        calls = [e for e in result["events"] if e["type"] == "tool_call"]
+        outputs = [e for e in result["events"] if e["type"] == "tool_output"]
+        try:
+            args = json.loads(calls[0]["arguments"]) if len(calls) == 1 else None
+        except (ValueError, TypeError):
+            args = None
+        if args == {"product": "tea"} and calls[0]["name"] == "lookup":
+            reason = "The tool was called but its code was not returned in the answer."
+            if (
+                len(outputs) == 1
+                and not outputs[0]["error"]
+                and outputs[0]["call_id"] == calls[0]["call_id"]
+                and outputs[0]["output"]
+                and outputs[0]["output"] in " ".join(result["messages"])
+            ):
+                reason = ""
+    if as_json:
+        print(json.dumps({"ok": not reason, "error": reason or None}))
+    else:
+        print(reason or "Native tool call and answer verified.")
+    if reason:
+        raise SystemExit(1)
