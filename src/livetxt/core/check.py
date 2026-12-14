@@ -48,6 +48,14 @@ def load_policy(path):
 
 def sources(worker, *, include_voice=False):
     root = worker.parent
+    # An installed entrypoint often lives in src/pkg/worker.py and imports
+    # pkg.agent. Resolve that prefix without importing the app or scanning
+    # outside the directory that fix can safely stage.
+    package = []
+    for folder in (root, *root.parents):
+        if not (folder / "__init__.py").is_file():
+            break
+        package.insert(0, folder.name)
     queue = [worker]
     seen = set()
     while queue:
@@ -87,7 +95,15 @@ def sources(worker, *, include_voice=False):
                 continue
             for name in names:
                 parent = base
-                for part in name.split("."):
+                parts = name.split(".")
+                if (
+                    package
+                    and not getattr(node, "level", 0)
+                    and parts[: len(package)] == package
+                ):
+                    queue.append(root / "__init__.py")
+                    parts = parts[len(package) :]
+                for part in parts:
                     folder = parent / part
                     queue.extend([folder.with_suffix(".py"), folder / "__init__.py"])
                     parent = folder

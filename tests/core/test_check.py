@@ -309,3 +309,17 @@ else:
 """)
     with pytest.raises(ValueError, match="shared Agent"):
         shared_flow(file)
+
+
+def test_package_entrypoint_follows_absolute_imports(tmp_path):
+    package = tmp_path / "src" / "service" / "voice"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").touch()
+    (package / "__init__.py").write_text("raise AssertionError('never import')\n")
+    worker = package / "worker.py"
+    worker.write_text("from service.voice.agent import server\n")
+    (package / "agent.py").write_text("import service.voice.tools\n")
+    (package / "tools.py").write_text("async def call():\n    await GetNameTask()\n")
+    assert [(r["file"], r["line"], r["code"]) for r in diagnose(worker)] == [
+        ("tools.py", 2, "LT101")
+    ]

@@ -14,7 +14,7 @@ from types import ModuleType
 from types import SimpleNamespace as NS
 from typing import TypeVar
 
-from livekit import agents
+from livekit import agents, rtc
 from livekit.agents import llm
 
 from .policy import voice_model
@@ -600,7 +600,11 @@ async def open_worker(
     if prewarm:
         prewarm(proc)
     metadata = json.dumps(request.get("metadata", {}))
-    sender = NS(identity=request.get("from") or request["conversation"], attributes={})
+    sender = NS(
+        identity=request.get("from") or request["conversation"],
+        kind=rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD,
+        attributes={},
+    )
 
     async def set_attributes(attrs):
         warnings.warn(
@@ -616,6 +620,7 @@ async def open_worker(
         raise Unsupported("Participant RPC requires a live room")
 
     local = NS(
+        kind=rtc.ParticipantKind.PARTICIPANT_KIND_AGENT,
         perform_rpc=perform_rpc,
         attributes={},
         set_attributes=set_attributes,

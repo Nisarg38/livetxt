@@ -102,7 +102,13 @@ def test_request_id_and_process_boundary(tmp_path, monkeypatch):
         assert not job.room.isconnected()
         header=job.inference_headers["X-LiveKit-Job-ID"]
         assert len(header)==64 and header.isascii() and job.job.id not in header
+        from livekit import rtc
+        sender=await job.wait_for_participant()
+        assert sender is job.room.remote_participants[sender.identity]
+        assert sender.kind==rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
+        assert not sender.attributes
         local=job.room.local_participant
+        assert local.kind==rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
         await local.set_attributes({"role":"tester"})
         assert local.attributes["role"]=="tester"
         assert "LIVETXT_KEY" not in os.environ

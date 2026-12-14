@@ -46,6 +46,8 @@ livetxt check worker.py --json        # for CI
 
 This command follows local imports from the worker file and reports each finding with its file, line, code and suggested fix. It never imports or runs your agent.
 
+For a packaged entrypoint such as `src/service/worker.py`, pass that file directly. The checker follows `from service.agent import server` into `agent.py` when `service/__init__.py` exists. Paths in the report are relative to the worker directory. The scan stays inside that directory, so check sibling packages separately. A clean scan does not verify that dependencies, credentials or room setup work on a text turn.
+
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | No recognized blockers |

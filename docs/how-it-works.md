@@ -59,15 +59,16 @@ Real workers call LiveKit room APIs during setup. LiveTxt supplies lightweight t
 | --- | --- |
 | `await ctx.connect()` | Returns immediately. No RTC connection is made. |
 | `await ctx.wait_for_participant()` | A virtual participant for the sender |
-| `participant.attributes["sip.phoneNumber"]` | The request's `from` value |
-| `participant.attributes["sip.trunkPhoneNumber"]` | The request's `to` value |
+| `participant.identity` | The request's `from` value or the conversation ID |
+| `participant.kind` | `PARTICIPANT_KIND_STANDARD` for the text sender |
+| `ctx.room.local_participant.kind` | `PARTICIPANT_KIND_AGENT` |
 | `ctx.room.metadata` | The request's `metadata`, as a JSON string |
 | `ctx.proc.userdata` | Whatever `prewarm_fnc` stored |
 | `ctx.job.id` | The request `id`. Also available as `livetxt.request_id()` and `LIVETXT_REQUEST_ID`. |
 | `session.say("...")` | An outgoing text message |
 | `session.generate_reply()` | Runs inference. The reply becomes an outgoing message. |
 
-LiveTxt never invents data it doesn't have. The room SID stays empty, no call SID is made up and participant RPC raises a live-room error.
+A phone-only entrypoint that requires a SIP caller needs a text path. Branch on `LIVETXT_CHANNEL == "text"` before SIP validation, resolve the tenant through your authenticated backend and reuse the same agent and tools. The virtual sender has no SIP attributes. Never treat a supplied phone number as proof of identity. The room SID stays empty, no call SID is made up and participant RPC raises a live-room error.
 
 ## What goes into state
 
