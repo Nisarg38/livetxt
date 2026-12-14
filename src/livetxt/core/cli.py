@@ -132,6 +132,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.8.11"
         package / "compat.py",
         package / "api.py",
         package / "policy.py",
+        package / "pool.py",
         package / "check.py",
         package / "http.py",
     ]:

@@ -143,6 +143,7 @@ def test_build_boundary(tmp_path):
         "compat.py",
         "http.py",
         "policy.py",
+        "pool.py",
         "runner.py",
         "state.py",
     ]

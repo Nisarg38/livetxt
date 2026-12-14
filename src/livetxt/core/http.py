@@ -8,6 +8,7 @@ import secrets
 import socket
 
 from .api import RESULT_LIMIT, Responses, TurnError, encode, run_turn
+from .pool import reserve
 
 REQUEST_LIMIT = 2_000_000
 
@@ -20,7 +21,14 @@ def unique_object(pairs):
 
 
 def application(
-    worker, key, token=None, *, max_workers=2, userdata_codec=None, text_policy=None
+    worker,
+    key,
+    token=None,
+    *,
+    max_workers=2,
+    userdata_codec=None,
+    text_policy=None,
+    workers=None,
 ):
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
@@ -49,6 +57,7 @@ def application(
             key=key,
             cache=cache,
             on_event=on_event,
+            workers=workers,
             userdata_codec=userdata_codec,
             text_policy=text_policy,
         )
@@ -160,7 +169,8 @@ def serve(worker, port, local, userdata_codec=None, text_policy=None):
     if len(key) < 32 or key == token or (not token and not local):
         raise SystemExit("Set separate LIVETXT_KEY (32+ characters) and LIVETXT_TOKEN")
     host = "127.0.0.1" if local else "0.0.0.0"
-    with socket.socket() as sock:
+    count = int(os.getenv("LIVETXT_WARM_WORKERS", "0"))
+    with reserve(worker, count) as workers, socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host, port))
         sock.listen()
@@ -170,6 +180,7 @@ def serve(worker, port, local, userdata_codec=None, text_policy=None):
                     worker,
                     key.encode(),
                     token,
+                    workers=workers,
                     userdata_codec=userdata_codec,
                     text_policy=text_policy,
                 ),

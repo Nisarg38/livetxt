@@ -77,6 +77,8 @@ def inside(start):
         sizes = []
         times = []
         for i in range(20):
+            if i:
+                time.sleep(float(os.getenv("BENCH_PAUSE", "0")))
             before = time.monotonic()
             status, out = send(
                 dict(id=str(i), input="add 1", conversation="bench", state=state)
@@ -129,6 +131,10 @@ if __name__ == "__main__":
                 "--network",
                 "none",
                 "--read-only",
+                "-e",
+                "LIVETXT_WARM_WORKERS",
+                "-e",
+                "BENCH_PAUSE",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--tmpfs",

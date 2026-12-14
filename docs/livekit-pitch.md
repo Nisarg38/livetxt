@@ -71,3 +71,29 @@ done
 ```
 
 Each trusted test receives the absolute worker filename. Its last stdout line must be JSON with nonempty messages and outcome. Voice must report a positive audio_frames count and text at least two cold_turns. The runner compares the original and proposed voice messages, outcome and tool sequence, then compares text messages and outcome. The supplied tests also assert actual tool success, state after handoff and the calendar or confirmed name. A failed check leaves the original untouched. Review migration.diff and the staged sources before adopting them. The tool limits edits to diagnosed files and new Python helpers. It cannot determine semantic scope within a file. Run only trusted code in a disposable environment with no production credentials. The temporary directory is not a security sandbox.
+
+## Optional startup experiment
+
+For the meeting, use the default image above. To explore lower latency with pauses, add `-e LIVETXT_WARM_WORKERS=2` to docker run. The reserve pre-imports the SDK, waits before reporting ready, consumes a fresh process for every turn and starts a replacement. The application is loaded after dispatch. Processes share no user session and no worker ever serves a second request. Importing the SDK created two OS threads on both test images, so this experiment avoids forking an initialized SDK. Zero is the default, one or two enables preloading. Restart the container after changing its environment.
+
+Measured locally with Docker, Python 3.12 and the deterministic shop worker. Each row is one 20-turn run with a real increment tool. Times are milliseconds. Health includes Docker startup. Percentiles exclude the first turn and the optional three-second pause. With 19 observations the nearest-rank p95 is the maximum. RSS sums server and child processes and can double-count shared pages.
+
+| SDK | Reserve | Pause | Health | First | p50 | p95 | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.8.11 | 0 | 0 | 1,017 | 2,185 | 2,313 | 2,374 | 152.6 |
+| 1.8.11 | 2 | 0 | 5,620 | 85 | 1,171 | 4,605 | 269.7 |
+| 1.9.2 | 0 | 0 | 1,262 | 2,482 | 2,379 | 2,540 | 155.5 |
+| 1.9.2 | 2 | 0 | 5,955 | 79 | 599 | 4,622 | 275.2 |
+| 1.9.2 | 0 | 3 s | 1,113 | 2,392 | 2,395 | 2,477 | 155.5 |
+| 1.9.2 | 2 | 3 s | 6,106 | 80 | 91 | 226 | 275.9 |
+
+Preloading moves import work into startup and idle time. Under sustained traffic users can wait for replacements. The higher memory, slower readiness and worse back-to-back p95 make this an opt-in prototype. These measurements exclude hosted model latency. [Raw samples](worker-pool.json) include each turn's duration and signed state size. State grew from about 3.4 KB to 25 KB across the conversation.
+
+To reproduce on each SDK, build that version using the command above with a new output path, then run the following. The benchmark driver disables container networking.
+
+```sh
+for n in 0 2; do
+  LIVETXT_WARM_WORKERS=$n BENCH_PAUSE=0 python tests/core/bench.py livetxt:local
+  LIVETXT_WARM_WORKERS=$n BENCH_PAUSE=3 python tests/core/bench.py livetxt:local
+done
+```

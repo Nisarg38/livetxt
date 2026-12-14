@@ -62,3 +62,4 @@ include = [
 "docs/sdk-matrix.json" = "docs/sdk-matrix.json"
 
 "docs/livekit-pitch.md" = "docs/livekit-pitch.md"
+"docs/worker-pool.json" = "docs/worker-pool.json"

@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
+from .pool import environment
+
 RESULT_LIMIT = 1_500_000
 
 
@@ -32,23 +34,25 @@ def digest(data):
 
 
 @contextmanager
-def preview_pipe(callback):
-    if callback is None:
+def preview_pipe(callback, source=None):
+    if callback is None and source is None:
         yield ()
         return
-    read, write = os.pipe()
+    read, write = os.pipe() if source is None else (os.dup(source), None)
 
     def drain():
         with os.fdopen(read, "rb") as stream:
             for line in stream:
-                callback(json.loads(line))
+                if callback is not None:
+                    callback(json.loads(line))
 
     thread = threading.Thread(target=drain, daemon=True)
     thread.start()
     try:
-        yield (write,)
+        yield (write,) if write is not None else ()
     finally:
-        os.close(write)
+        if write is not None:
+            os.close(write)
         thread.join(timeout=1)
 
 
@@ -62,36 +66,37 @@ def child(
     codec=None,
     transfers=(),
     on_event=None,
+    workers=None,
 ):
-    env = {
-        k: v for k, v in os.environ.items() if k not in ("LIVETXT_KEY", "LIVETXT_TOKEN")
-    }
-    env.pop("LIVETXT_EVENTS_FD", None)
-    with preview_pipe(on_event) as fds:
-        if fds:
-            env["LIVETXT_EVENTS_FD"] = str(fds[0])
-        result = subprocess.run(
-            [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
-            env=env,
-            pass_fds=fds,
-            cwd=worker.parent,
-            input=encode(
-                [
-                    str(worker),
-                    request,
-                    memory,
-                    model_factory,
-                    config_key,
-                    codec,
-                    transfers,
-                ]
-            ),
-            stdout=subprocess.PIPE,
-            timeout=90,
-        )
-    if result.returncode or b"\nLIVETXT " not in result.stdout:
+    payload = encode(
+        [str(worker), request, memory, model_factory, config_key, codec, transfers]
+    )
+    if workers:
+        with workers(worker) as (result, source):
+            with preview_pipe(on_event, source):
+                try:
+                    output, _ = result.communicate(payload, timeout=90)
+                except subprocess.TimeoutExpired:
+                    result.kill()
+                    raise
+    else:
+        env = environment()
+        with preview_pipe(on_event) as fds:
+            if fds:
+                env["LIVETXT_EVENTS_FD"] = str(fds[0])
+            result = subprocess.run(
+                [sys.executable, "-c", "from livetxt.core.runner import main; main()"],
+                env=env,
+                pass_fds=fds,
+                cwd=worker.parent,
+                input=payload,
+                stdout=subprocess.PIPE,
+                timeout=90,
+            )
+            output = result.stdout
+    if result.returncode or b"\nLIVETXT " not in output:
         raise RuntimeError("Worker process exited without a result")
-    return json.loads(result.stdout.rsplit(b"\nLIVETXT ", 1)[1])
+    return json.loads(output.rsplit(b"\nLIVETXT ", 1)[1])
 
 
 class Responses:
@@ -302,6 +307,7 @@ def run_turn(
     defer_transfers=False,
     text_policy=None,
     on_event=None,
+    workers=None,
 ):
     """Run one turn using the /v1/run JSON contract, raising TurnError on refusal."""
     if not isinstance(key, bytes) or len(key) < 32:
@@ -345,6 +351,7 @@ def run_turn(
                 codec=codec,
                 transfers=transfers,
                 on_event=on_event,
+                workers=workers,
             ),
             codec=codec,
             cache=cache,
