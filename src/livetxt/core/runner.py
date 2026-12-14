@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from .compat import open_worker, run_once
@@ -100,7 +101,15 @@ def main():
         )
         raw = json.dumps(result, allow_nan=False)
     except Exception as exc:
-        raw = json.dumps({"failure": type(exc).__name__, "detail": str(exc)[:360]})
+        # Local diagnostics get a source location, never the traceback or locals.
+        location = None
+        for frame, line in traceback.walk_tb(exc.__traceback__):
+            source = Path(frame.f_code.co_filename)
+            if source.is_absolute() and source.is_relative_to(Path(file).parent):
+                location = [str(source.relative_to(Path(file).parent)), line]
+        raw = json.dumps(
+            dict(failure=type(exc).__name__, detail=str(exc)[:360], location=location)
+        )
     sys.__stdout__.write("\nLIVETXT " + raw + "\n")
     sys.__stdout__.flush()
     os._exit(0)

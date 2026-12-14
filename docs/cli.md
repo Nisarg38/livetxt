@@ -17,6 +17,8 @@ Examples use `worker.py`, the demo agent included in this repo. For your own age
 | Command | What it does |
 | --- | --- |
 | `livetxt check worker.py` | Static compatibility check. It never runs your code. |
+| `livetxt doctor worker.py` | Inspect project requirements and phone assumptions. Add `--probe` for a trusted two-turn test. |
+| `livetxt scaffold text_worker.py` | Create a new text entrypoint for a shared Agent. |
 | `livetxt dev worker.py` | Serves the agent locally at `http://127.0.0.1:8080/v1/run` |
 | `livetxt deploy worker.py` | Builds a Docker image, tagged `livetxt:local` by default |
 | `livetxt deploy worker.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and runs a Wrangler **dry run** |
@@ -36,6 +38,55 @@ Examples use `worker.py`, the demo agent included in this repo. For your own age
 | `--userdata-codec FILE` | none | check, dev, deploy, package | Trusted Python file with `dump(data)` and `restore(data, saved)` for custom userdata objects. See [Limits](limits.md#custom-userdata). |
 | `--dry-run` | off | deploy | Docker: generate the context but don't build. Cloudflare: always a dry run. |
 | `--json` | off | check, fix | Machine-readable output |
+
+## Trying an existing project
+
+From a new virtual environment, install the application package and LiveTxt together. Point the CLI at the Python file registering the worker, including for a package under `src/`.
+
+```sh
+python -m pip install -e /path/to/agent-project /path/to/livetxt
+livetxt doctor src/service/worker.py --json
+livetxt doctor src/service/worker.py --probe
+```
+
+Without `--probe`, doctor reads source and compares the nearest project's declared dependencies to the installed distributions. It does not resolve lockfiles or verify extras. SIP references prompt a review. Static blockers, incompatible dependencies or a failed probe give exit code 1. Invalid configuration gives 2.
+
+**Only probe trusted development workers with test data.** The probe executes startup and two new processes with signed state, using “Hello” and “Continue”. It substitutes a local response for LiveKit inference LLMs and blocks common Python socket operations. Custom providers, native code, subprocesses and tools may still run. Use isolated infrastructure for untrusted I/O. A successful probe establishes that these two turns produced replies. Check real tool behavior separately. Local diagnostics include worker file, line and exception type when available. The public HTTP error stays generic for unexpected failures.
+
+### When voice setup needs a live room
+
+Keep the production voice entrypoint. If the worker already selects a text path, run it directly. Otherwise scaffold a separate **entrypoint** for the same application Agent. Use a new filename and an importable sync or async function accepting a JobContext and returning your Agent.
+
+```sh
+livetxt scaffold text_worker.py --factory service.factory:build_agent
+livetxt doctor text_worker.py --probe
+```
+
+Omit `--factory` to generate an editable stub that explicitly fails until connected. No existing file is overwritten. Configure the text model, typed userdata and allowed tools. Resolve account identity through a trusted backend. Keep voice transfers and recording on the voice path. Rebuild clients per turn and keep durable mutations in your backend. For a thin entrypoint outside the application package, run the static scan on that package's worker too.
+
+### Exercise the real tool locally
+
+In a test entrypoint use the following decision function with your own agent. Replace `lookup`, the arguments and the result field with your tool's contract. This fixture requests an actual SDK call and reads its output. It doesn't provide an answer for a failed lookup.
+
+```python
+from livetxt.core.testing import scripted_model, tool_call, tool_result
+
+def decide(chat_ctx):
+    last = chat_ctx.items[-1]
+    if last.type == "function_call_output":
+        if last.is_error:
+            return "Lookup failed."
+        return str(tool_result(last)["title"])
+    if last.type == "message" and last.text_content == "repeat":
+        return next(m.text_content for m in reversed(chat_ctx.items)
+                    if m.type == "message" and m.role == "assistant")
+    return tool_call("lookup", query="example")
+
+# In entrypoint, replace the generated session constructor with
+# session = agents.AgentSession(llm=scripted_model(decide))
+```
+
+Use `livetxt dev text_worker.py` and send a request, then send `repeat` with a new ID and the returned state. Assert that the first turn has matching tool call and output IDs, and the second has no new call. Use only trusted, small fixtures. `tool_result` recognizes JSON and Python literal mappings/lists in SDK text output. `scripted_model` replaces model decisions only. It does not secure network access or replace tools. An explicit agent-level LLM can override a session-level model.
 
 ## `livetxt check`
 

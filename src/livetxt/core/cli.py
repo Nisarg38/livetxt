@@ -128,6 +128,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
         package.parent / "__init__.py",
         package / "__init__.py",
         package / "runner.py",
+        package / "testing.py",
         package / "state.py",
         package / "compat.py",
         package / "api.py",
@@ -200,9 +201,21 @@ def main():
     parser = argparse.ArgumentParser(
         description="Run an unchanged LiveKit worker as a roomless text API"
     )
-    parser.add_argument("command", choices=["dev", "deploy", "package", "check", "fix"])
+    parser.add_argument(
+        "command",
+        choices=["dev", "deploy", "package", "check", "doctor", "scaffold", "fix"],
+    )
     parser.add_argument("worker", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="doctor only: execute two cold turns in a trusted worker with local inference",
+    )
+    parser.add_argument(
+        "--factory",
+        help="scaffold only: importable module:agent_factory taking a JobContext",
+    )
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument(
         "--dry-run",
@@ -230,6 +243,17 @@ def main():
         help="Verify a separately prepared migration directory",
     )
     args = parser.parse_args()
+    if args.probe and args.command != "doctor":
+        parser.error("--probe requires doctor")
+    if args.factory and args.command != "scaffold":
+        parser.error("--factory requires scaffold")
+    if args.command == "scaffold":
+        from .doctor import scaffold
+
+        try:
+            return scaffold(args.worker, args.factory)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     if args.out is None:
         args.out = Path(".livetxt/review" if args.command == "fix" else ".livetxt/sdk")
     if not args.tag or args.tag.startswith("-"):
@@ -245,6 +269,10 @@ def main():
         from .check import diagnose, load_policy, report
 
         policy = load_policy(args.text_policy)
+        if args.command == "doctor":
+            from .doctor import doctor
+
+            return doctor(worker, args, policy)
         if args.command in {"check", "fix"}:
             results = diagnose(worker, policy, args.userdata_codec is not None)
             if args.command == "fix" and results:

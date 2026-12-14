@@ -11,12 +11,17 @@ POST /v1/run   { message + previous state }  →  { replies + tool events + next
 No LiveKit room, no running voice worker, no long-lived process per user. Your backend stores the state between turns, the same way it already stores chat history.
 
 ```sh
-livetxt check  worker.py   # will this agent work over text?
+livetxt check  worker.py   # static compatibility checks
+livetxt doctor worker.py   # inspect dependencies and channel assumptions
 livetxt dev    worker.py   # serve it locally at http://127.0.0.1:8080/v1/run
 livetxt deploy worker.py   # build a Docker image for it
 ```
 
 `worker.py` is the demo agent included in this repo, so these commands work as-is from a checkout. For your own agent, pass its entrypoint instead, which is the file that calls `agents.cli.run_app(...)`.
+
+**Trying a real project?** Install LiveTxt alongside the worker in one environment so the resolver sees both sets of SDK constraints. Run `livetxt doctor path/to/worker.py` first. On a trusted development copy with test data, add `--probe` to run two cold turns. This executes application code.
+
+**Does startup depend on a phone call or a live room?** Use `livetxt scaffold text_worker.py` to wire the same Agent into a roomless entrypoint. [Test a real tool locally](docs/cli.md#trying-an-existing-project) with `scripted_model`, `tool_call` and `tool_result` without implementing an LLM stream.
 
 > **Status: working proof of concept.** Tested against the real `livekit-agents` SDK 1.8.11 and 1.9.2. It runs 10 of 18 unmodified official LiveKit examples, and it has passed real OpenAI and local-model tests. It is not production-hardened yet. See [what works today](#what-works-today).
 

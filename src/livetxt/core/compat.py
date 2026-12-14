@@ -685,6 +685,12 @@ async def open_worker(
 def smoke_model(*args, **kwargs):
     """Emit one deterministic text chunk for the standalone migration check."""
 
+    return local_model(lambda ctx: "Ready.")
+
+
+def local_model(decide):
+    from uuid import uuid4
+
     class Local(llm.LLM):
         def chat(self, *, chat_ctx, tools=None, **options):
             return Stream(
@@ -696,8 +702,13 @@ def smoke_model(*args, **kwargs):
 
     class Stream(llm.LLMStream):
         async def _run(self):
-            self._event_ch.send_nowait(
-                llm.ChatChunk(id="check", delta=llm.ChoiceDelta(content="Ready."))
-            )
+            choice = decide(self.chat_ctx)
+            if isinstance(choice, str):
+                delta = llm.ChoiceDelta(role="assistant", content=choice)
+            elif isinstance(choice, llm.FunctionToolCall):
+                delta = llm.ChoiceDelta(role="assistant", tool_calls=[choice])
+            else:
+                raise TypeError("Return text or a tool_call from the scripted model")
+            self._event_ch.send_nowait(llm.ChatChunk(id=uuid4().hex, delta=delta))
 
     return Local()

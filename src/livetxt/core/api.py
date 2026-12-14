@@ -67,6 +67,7 @@ def child(
     transfers=(),
     on_event=None,
     workers=None,
+    on_failure=None,
 ):
     payload = encode(
         [str(worker), request, memory, model_factory, config_key, codec, transfers]
@@ -83,6 +84,7 @@ def child(
                     codec=codec,
                     transfers=transfers,
                     on_event=on_event,
+                    on_failure=on_failure,
                 )
             result, source = pair
             with preview_pipe(on_event, source):
@@ -108,7 +110,10 @@ def child(
             output = result.stdout
     if result.returncode or b"\nLIVETXT " not in output:
         raise RuntimeError("Worker process exited without a result")
-    return json.loads(output.rsplit(b"\nLIVETXT ", 1)[1])
+    result = json.loads(output.rsplit(b"\nLIVETXT ", 1)[1])
+    if on_failure and "failure" in result:
+        on_failure(result["failure"], result.get("location"))
+    return result
 
 
 class Responses:
@@ -322,6 +327,7 @@ def run_turn(
     text_policy=None,
     on_event=None,
     workers=None,
+    on_failure=None,
 ):
     """Run one turn using the /v1/run JSON contract, raising TurnError on refusal."""
     if not isinstance(key, bytes) or len(key) < 32:
@@ -366,6 +372,7 @@ def run_turn(
                 transfers=transfers,
                 on_event=on_event,
                 workers=workers,
+                on_failure=on_failure,
             ),
             codec=codec,
             cache=cache,
