@@ -580,10 +580,16 @@ async def open_worker(
             setattr(
                 plugins, plugin, NS(STT=Media, VAD=Media, TTS=Media, BVCTelephony=Media)
             )
+    from .check import package_parts
+
+    parts = package_parts(file.parent)
+    if parts:
+        sys.path.insert(0, str(file.parents[len(parts)]))
     sys.path.insert(0, str(file.parent))
     # Retain the worker module for restoring top-level agent classes.
     app = sys.modules["__main__"] = ModuleType("__main__")
     app.__file__ = str(file)
+    app.__package__ = ".".join(parts) or None
     sys.argv[:] = [str(file)]
     code = compile(file.read_bytes(), str(file), "exec")
     exec(code, vars(app))

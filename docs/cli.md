@@ -51,7 +51,7 @@ livetxt doctor src/service/worker.py --probe
 
 Without `--probe`, doctor reads source and compares the nearest project's declared dependencies to the installed distributions. It does not resolve lockfiles or verify extras. SIP references prompt a review. Static blockers, incompatible dependencies or a failed probe give exit code 1. Invalid configuration gives 2.
 
-**Only probe trusted development workers with test data.** The probe executes startup and two new processes with signed state, using “Hello” and “Continue”. It substitutes a local response for LiveKit inference LLMs and blocks common Python socket operations. Custom providers, native code, subprocesses and tools may still run. Use isolated infrastructure for untrusted I/O. A successful probe establishes that these two turns produced replies. Check real tool behavior separately. Local diagnostics include worker file, line and exception type when available. The public HTTP error stays generic for unexpected failures.
+**Only probe trusted development workers with test data.** The probe executes startup and two new processes with signed state, using “Hello” and “Continue”. It substitutes a local response for LiveKit inference LLMs and blocks common Python socket operations. Custom providers, native code, subprocesses and tools may still run. Use isolated infrastructure for untrusted I/O. A successful probe establishes that these two turns produced replies. Check real tool behavior separately. Local diagnostics include worker file, line and exception type when available. The local `dev` server also logs this location on worker exceptions. The public HTTP error stays generic for unexpected failures.
 
 ### When voice setup needs a live room
 
@@ -63,6 +63,22 @@ livetxt doctor text_worker.py --probe
 ```
 
 Omit `--factory` to generate an editable stub that explicitly fails until connected. No existing file is overwritten. Configure the text model, typed userdata and allowed tools. Resolve account identity through a trusted backend. Keep voice transfers and recording on the voice path. Rebuild clients per turn and keep durable mutations in your backend. For a thin entrypoint outside the application package, run the static scan on that package's worker too.
+
+### Keep an async client open through tool calls
+
+LiveTxt runs `session.run()` after the entrypoint returns. An ordinary `async with` inside that entrypoint closes too early for tools. In the text entrypoint, register the context manager with the turn instead.
+
+```python
+from livetxt import enter_context
+
+async def entrypoint(ctx):
+    client = await enter_context(open_client())
+    agent = MyAgent(client=client)
+    session = agents.AgentSession(llm="openai/gpt-4.1-mini")
+    await session.start(agent=agent)
+```
+
+Supply your application's async context manager and shared Agent. Call `enter_context` in the entrypoint task. It enters the context immediately and runs cleanup in reverse order after the snapshot or on ordinary Python errors. A hard timeout or process exit can interrupt cleanup. Keep the handle out of userdata. Each request opens a new client. Persist any cross-turn business state in typed userdata or your backend. LiveTxt does not replay, inspect or retry client operations.
 
 ### Exercise the real tool locally
 
@@ -136,7 +152,7 @@ livetxt deploy worker.py --target cloudflare               # needs `npm ci` for 
 **What goes into the image:** your worker file, the local Python modules it imports, Markdown files it references by literal name or `*.md` glob, and dependencies:
 
 1. An adjacent `requirements.txt`, if present
-2. Otherwise, static `[project].dependencies` from an adjacent `pyproject.toml`
+2. Otherwise, static `[project].dependencies` from an adjacent `pyproject.toml`. For `src/service/worker.py` with `service/__init__.py`, packaging also looks for the project file above `src/` and retains the package directory. Keep required Python sources under the worker directory.
 3. `livekit-plugins-openai` at the matching version, if the worker imports it and nothing declares it
 
 The base is `python:3.12-slim`. The image runs as UID 65534 and listens on port 8080. Run it read-only with `--tmpfs /tmp`. Dotfiles, virtual environments, `node_modules` and anything not imported stay out of the build context.

@@ -12,7 +12,7 @@ def scripted_model(decide):
     return local_model(decide)
 
 
-def tool_call(name, **arguments):
+def tool_call(name, /, **arguments):
     """Request a real SDK tool invocation with JSON arguments."""
     from livekit.agents import llm
 

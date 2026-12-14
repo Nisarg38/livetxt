@@ -15,9 +15,9 @@ from .http import serve
 from .policy import preflight
 
 
-def dependencies(folder, needs_openai, sdk="1.9.2"):
+def dependencies(folder, needs_openai, sdk="1.9.2", *, metadata_only=False):
     requirements = folder / "requirements.txt"
-    if requirements.is_file():
+    if not metadata_only and requirements.is_file():
         return requirements.read_text()
     project = folder / "pyproject.toml"
     lines = []
@@ -63,15 +63,35 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
     package = Path(__file__).parent
     app = root / "app"
     app.mkdir()
+    from .check import package_parts, sources
+
+    parts = package_parts(worker.parent)
+    prefix = Path(*parts)
+    project = worker.parent
     pending = [worker]
+    if parts:
+        # Keep the package layout for absolute and relative imports. Follow only
+        # the worker's source graph, never recursively copy the project root.
+        pending.extend(path for path, _ in sources(worker, include_voice=True))
+        pending.append(worker.parent / "__init__.py")
+        source_root = worker.parents[len(parts)]
+        if (
+            source_root.name == "src"
+            and not any(
+                (project / n).is_file() for n in ("pyproject.toml", "requirements.txt")
+            )
+            and (source_root.parent / "pyproject.toml").is_file()
+        ):
+            project = source_root.parent
     copied = set()
     needs_openai = False
+    needs_testing = False
     while pending:
         file = pending.pop()
         if file in copied:
             continue
         copied.add(file)
-        rel = file.relative_to(worker.parent)
+        rel = prefix / file.relative_to(worker.parent)
         if any(
             p.startswith(".") or p in ("node_modules", "venv", "__pycache__")
             for p in rel.parts
@@ -90,7 +110,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
                     isinstance(node, ast.ImportFrom) and node.module and not node.level
                 ):
                     names = [node.module]
-                    if node.module == "livekit.plugins":
+                    if node.module in {"livekit.plugins", "livetxt.core"}:
                         names.extend(f"{node.module}.{a.name}" for a in node.names)
                 if any(
                     n == "livekit.plugins.openai"
@@ -98,6 +118,8 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
                     for n in names
                 ):
                     needs_openai = True
+                if "livetxt.core.testing" in names:
+                    needs_testing = True
                 for name in names:
                     base = worker.parent / name.split(".")[0]
                     if base.is_dir() and base not in copied:
@@ -128,7 +150,7 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
         package.parent / "__init__.py",
         package / "__init__.py",
         package / "runner.py",
-        package / "testing.py",
+        *([package / "testing.py"] if needs_testing else []),
         package / "state.py",
         package / "compat.py",
         package / "api.py",
@@ -144,7 +166,9 @@ def package(worker, root, userdata_codec=None, *, text_policy=None, sdk="1.9.2")
         shutil.copyfile(text_policy, root / "app" / ".livetxt-policy.json")
     (root / "requirements.txt").write_text(
         f"livekit-agents=={sdk}\npython-dotenv\nuvicorn>=0.30\n"
-        + dependencies(worker.parent, needs_openai, sdk)
+        + dependencies(
+            project, needs_openai, sdk, metadata_only=project != worker.parent
+        )
     )
     (root / "Dockerfile").write_text(
         f"""FROM python:3.12-slim-trixie
@@ -166,7 +190,7 @@ EXPOSE 8080
                 "python",
                 "-c",
                 "from livetxt.core.http import serve; serve("
-                + repr("app/" + worker.name)
+                + repr((Path("app") / prefix / worker.name).as_posix())
                 + ",8080,False"
                 + (
                     ",userdata_codec='app/.livetxt-userdata.py'"

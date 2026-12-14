@@ -70,6 +70,8 @@ Real workers call LiveKit room APIs during setup. LiveTxt supplies lightweight t
 
 A phone-only entrypoint that requires a SIP caller needs a text path. Branch on `LIVETXT_CHANNEL == "text"` before SIP validation, resolve the tenant through your authenticated backend and reuse the same agent and tools. The virtual sender has no SIP attributes. Never treat a supplied phone number as proof of identity. The room SID stays empty, no call SID is made up and participant RPC raises a live-room error.
 
+For clients needed during inference, [open an async context for the turn](cli.md#keep-an-async-client-open-through-tool-calls). The entrypoint can return while the SDK still has tools to execute.
+
 ## What goes into state
 
 The state object is **signed JSON**. Treat it as opaque, but it contains:

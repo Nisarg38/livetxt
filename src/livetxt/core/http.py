@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import secrets
 import socket
@@ -30,6 +31,7 @@ def application(
     userdata_codec=None,
     text_policy=None,
     workers=None,
+    on_failure=None,
 ):
     if not isinstance(key, bytes) or len(key) < 32:
         raise ValueError("Use a signing key with at least 32 bytes")
@@ -59,6 +61,7 @@ def application(
             cache=cache,
             model_factory=model_factory,
             on_event=on_event,
+            on_failure=on_failure,
             workers=workers,
             userdata_codec=userdata_codec,
             text_policy=text_policy,
@@ -163,6 +166,16 @@ def application(
     return app
 
 
+def local_diagnostic(kind, location):
+    # No tracebacks, worker exception messages, request data or client output.
+    where = f"{location[0]}:{location[1]}" if location else "worker"
+    logging.getLogger("livetxt").warning(
+        "%r at %r. Run livetxt doctor on the worker to inspect startup requirements.",
+        kind,
+        where,
+    )
+
+
 def serve(worker, port, local, userdata_codec=None, text_policy=None):
     import uvicorn
 
@@ -183,6 +196,7 @@ def serve(worker, port, local, userdata_codec=None, text_policy=None):
                     key.encode(),
                     token,
                     workers=workers,
+                    on_failure=local_diagnostic if local else None,
                     model_factory=os.getenv("LIVETXT_MODEL_FACTORY"),
                     userdata_codec=userdata_codec,
                     text_policy=text_policy,

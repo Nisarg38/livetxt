@@ -38,7 +38,9 @@ def test_doctor_is_static_by_default(tmp_path):
     assert "scaffold" in str(report["hints"])
 
 
-def test_probe_redacts_and_locates(tmp_path):
+def test_probe_redacts_and_locates(tmp_path, caplog):
+    from livetxt.core.http import local_diagnostic
+
     worker = tmp_path / "worker.py"
     worker.write_text("import flow\n")
     (tmp_path / "flow.py").write_text("raise ValueError('do-not-leak')\n")
@@ -56,7 +58,9 @@ def test_probe_redacts_and_locates(tmp_path):
             worker,
             {"id": "1", "conversation": "a", "input": "hello"},
             key=secrets.token_bytes(32),
+            on_failure=local_diagnostic,
         )
+    assert "flow.py:1" in caplog.text and "do-not-leak" not in caplog.text
 
 
 def test_scaffold_existing_agent(tmp_path):
@@ -78,11 +82,26 @@ def test_scripted_sdk_tool(tmp_path):
     worker = tmp_path / "worker.py"
     worker.write_text('''from livekit import agents
 from livetxt.core.testing import scripted_model, tool_call, tool_result
+from contextlib import asynccontextmanager
+from pathlib import Path
+import livetxt
+
+@asynccontextmanager
+async def client():
+    global opened
+    opened = True
+    try:
+        yield
+    finally:
+        opened = False
+        with Path("close.log").open("a") as f:
+            f.write(livetxt.request_id())
 
 class Desk(agents.Agent):
     @agents.function_tool
     async def double(self, x:int):
         """Double a number."""
+        assert opened
         return {"answer": x * 2}
 
 def decide(ctx):
@@ -94,6 +113,7 @@ def decide(ctx):
     return tool_call("double", x=3)
 
 async def entry(ctx):
+    await livetxt.enter_context(client())
     session = agents.AgentSession(llm=scripted_model(decide))
     await session.start(agent=Desk(instructions="Compute"))
 
@@ -113,6 +133,7 @@ agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entry))
         key=key,
     )
     assert second["messages"] == ["6"]
+    assert (tmp_path / "close.log").read_text() == "12"
     assert not any(e["type"] == "tool_call" for e in second["events"])
 
 
@@ -125,3 +146,59 @@ def test_tool_result_decode():
         tool_result(
             SimpleNamespace(type="function_call_output", output="failed", is_error=True)
         )
+
+
+def test_package_entrypoint_uses_source_layout(tmp_path):
+    from livetxt.core.cli import package
+
+    folder = tmp_path / "src" / "service"
+    folder.mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies=["httpx>=0.27"]')
+    (folder / "__init__.py").touch()
+    (folder / "agent.py").write_text("from . import tools\n")
+    (folder / "tools.py").write_text("from livetxt.core.testing import tool_call\n")
+    (folder / "unrelated.py").write_text("raise AssertionError\n")
+    worker = folder / "worker.py"
+    worker.write_text("from service import agent\n")
+    out = tmp_path / "bundle"
+    out.mkdir()
+    package(worker, out)
+    assert sorted(p.name for p in (out / "app/service").iterdir()) == [
+        "__init__.py",
+        "agent.py",
+        "tools.py",
+        "worker.py",
+    ]
+    assert (out / "livetxt/core/testing.py").exists()
+    assert "httpx>=0.27" in (out / "requirements.txt").read_text()
+    assert "app/service/worker.py" in (out / "Dockerfile").read_text()
+
+
+def test_turn_resource_unwind():
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from livetxt import enter_context, turn_resources
+
+    order = []
+
+    @asynccontextmanager
+    async def client(n):
+        try:
+            yield n
+        finally:
+            order.append(n)
+
+    async def exercise():
+        with pytest.raises(RuntimeError, match="entrypoint"):
+            await enter_context(client(0))
+        with pytest.raises(ValueError, match="abort"):
+            async with turn_resources():
+                assert await enter_context(client(1)) == 1
+                with pytest.raises(RuntimeError, match="entrypoint"):
+                    await asyncio.create_task(enter_context(client(3)))
+                await enter_context(client(2))
+                raise ValueError("abort")
+        assert order == [2, 1]
+
+    asyncio.run(exercise())

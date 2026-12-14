@@ -46,16 +46,20 @@ def load_policy(path):
     }
 
 
-def sources(worker, *, include_voice=False):
-    root = worker.parent
-    # An installed entrypoint often lives in src/pkg/worker.py and imports
-    # pkg.agent. Resolve that prefix without importing the app or scanning
-    # outside the directory that fix can safely stage.
+def package_parts(root):
+    """Return the ordinary Python package prefix without importing it."""
     package = []
     for folder in (root, *root.parents):
         if not (folder / "__init__.py").is_file():
             break
         package.insert(0, folder.name)
+    return package
+
+
+def sources(worker, *, include_voice=False):
+    root = worker.parent
+    # Resolve package-qualified imports without expanding the fix staging root.
+    package = package_parts(root)
     queue = [worker]
     seen = set()
     while queue:

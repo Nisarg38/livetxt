@@ -4,6 +4,8 @@ import sys
 import traceback
 from pathlib import Path
 
+from livetxt import turn_resources
+
 from .compat import open_worker, run_once
 from .state import reply, snapshot
 
@@ -61,6 +63,17 @@ def unpack_memory(memory):
 
 async def execute(
     file, request, prior, model_factory, config_key, codec=None, transfers=()
+):
+    async with turn_resources():
+        return await run_session(
+            file, request, prior, model_factory, config_key, codec, transfers
+        )
+    # A resource manager may suppress an exception. Never report a partial turn.
+    raise RuntimeError("Worker failed before returning a complete result")
+
+
+async def run_session(
+    file, request, prior, model_factory, config_key, codec, transfers
 ):
     if prior is not None:
         unpack_memory(prior)
