@@ -7,7 +7,7 @@ This page explains what happens on every text turn, where state lives, how retri
 A LiveKit voice agent assumes one long-lived Python process per conversation. LiveTxt replaces that assumption with a pure function:
 
 ```
-turn(agent.py, previous_state, message)  →  (replies, events, next_state)
+turn(worker.py, previous_state, message)  →  (replies, events, next_state)
 ```
 
 Each turn runs **the real `livekit-agents` SDK** in a **brand-new Python process**, which exits when the turn ends. Everything needed for the next turn goes into `next_state`. Your backend keeps it next to the conversation, the same way it would keep chat history.
@@ -33,7 +33,7 @@ Three properties follow:
 │              │                                       ┌────────────────────────────────────────┐
 │              │                                       │ child: fresh Python + real SDK         │
 │              │                                       │  a. LIVETXT_CHANNEL=text               │
-│              │                                       │  b. run agent.py as __main__           │
+│              │                                       │  b. run worker.py as __main__          │
 │              │                                       │     (capture cli.run_app → entrypoint) │
 │              │                                       │  c. prewarm + entrypoint run again     │
 │              │                                       │     with a virtual JobContext          │
@@ -98,7 +98,7 @@ LiveTxt **does not** undo side effects. If a tool writes to your database and th
 
 ## Voice and text in one codebase
 
-The same file keeps working with `python agent.py console` or `lk agent console` for voice. On text:
+The same file keeps working with `python worker.py console` or `lk agent console` for voice. On text:
 
 - **STT, TTS, VAD and turn detection are not started.** Plugins can be constructed, but they never receive audio.
 - **Turn boundaries replace voice activity detection.** One HTTP request is one user turn.
@@ -145,7 +145,7 @@ The container is read-only with `/tmp` as tmpfs, runs as non-root and contains o
 
 The project started with a different goal. That history explains the current design.
 
-**Attempt 1: reimplement LiveKit inside a Cloudflare Worker.** The original aim was `livetxt deploy agent.py` straight onto Cloudflare's Python Workers (Pyodide). The real SDK can't run there. It depends on native RTC and audio libraries, needs about 350 MB on disk and measured a first-turn peak RSS of about 280 MB. A Worker isolate has 128 MB shared across concurrent requests and a one-second startup limit. So we built a **portable engine**, a lightweight reimplementation of the LiveKit Agents API, with snapshot and replay to resume suspended tasks.
+**Attempt 1: reimplement LiveKit inside a Cloudflare Worker.** The original aim was `livetxt deploy worker.py` straight onto Cloudflare's Python Workers (Pyodide). The real SDK can't run there. It depends on native RTC and audio libraries, needs about 350 MB on disk and measured a first-turn peak RSS of about 280 MB. A Worker isolate has 128 MB shared across concurrent requests and a one-second startup limit. So we built a **portable engine**, a lightweight reimplementation of the LiveKit Agents API, with snapshot and replay to resume suspended tasks.
 
 That engine worked for many agents. But every SDK feature had to be reimplemented and re-verified, and behavior drifted from the real SDK in subtle ways. Replay meant that tools could run more than once, which needed a receipts layer to stay safe. The complexity kept growing, and real application scenarios stalled.
 

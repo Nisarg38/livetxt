@@ -11,10 +11,12 @@ POST /v1/run   { message + previous state }  →  { replies + tool events + next
 No LiveKit room, no running voice worker, no long-lived process per user. Your backend stores the state between turns, the same way it already stores chat history.
 
 ```sh
-livetxt check  agent.py    # will this agent work over text?
-livetxt dev    agent.py    # serve it locally at http://127.0.0.1:8080/v1/run
-livetxt deploy agent.py    # build a Docker image for it
+livetxt check  worker.py   # will this agent work over text?
+livetxt dev    worker.py   # serve it locally at http://127.0.0.1:8080/v1/run
+livetxt deploy worker.py   # build a Docker image for it
 ```
+
+`worker.py` is the demo agent included in this repo, so these commands work as-is from a checkout. For your own agent, pass its entrypoint instead, which is the file that calls `agents.cli.run_app(...)`.
 
 > **Status: working proof of concept.** Tested against the real `livekit-agents` SDK 1.8.11 and 1.9.2. It runs 10 of 18 unmodified official LiveKit examples, and it has passed real OpenAI and local-model tests. It is not production-hardened yet. See [what works today](#what-works-today).
 
@@ -40,7 +42,7 @@ Every text message is one short-lived turn:
  your backend                        LiveTxt server                    fresh Python process
  ────────────                        ──────────────                    ────────────────────
  POST /v1/run ───────────────────▶   check bearer token
- {conversation, id,                  verify state signature  ───────▶  import agent.py (unchanged)
+ {conversation, id,                  verify state signature  ───────▶  import worker.py (unchanged)
   input, state}                                                        run entrypoint + prewarm
                                                                        restore agent, history, userdata
                                                                        AgentSession.start()   (no room)
@@ -162,7 +164,7 @@ See the full [CLI and HTTP reference](docs/cli.md).
 
 ## Using your own agent
 
-1. **Check it:** `livetxt check my_agent.py` lists any blockers with file and line numbers.
+1. **Check it:** `livetxt check path/to/your_agent.py` lists any blockers with file and line numbers.
 2. **Give it a text LLM.** Your agent's existing `llm=` works if it is a text model. Pass provider keys such as `OPENAI_API_KEY` as container environment variables.
 3. **Hide voice-only tools from text.** A `--text-policy policy.json` file can remove a tool such as `transfer_to_human` and give the model guidance instead. It can also emit an `escalation` event for your backend.
 4. **Branch only where you must.** The worker sees `LIVETXT_CHANNEL=text`. Use it for small edges, such as skipping a UI RPC. Never use it to fork the whole agent.
@@ -172,8 +174,8 @@ See the full [CLI and HTTP reference](docs/cli.md).
 
 | Target | Command | Status |
 | --- | --- | --- |
-| **Docker** (default) | `livetxt deploy agent.py` | Builds locally. Run it anywhere that runs containers. |
-| **Cloudflare** | `livetxt deploy agent.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and checks it with a Wrangler dry run. It never publishes. |
+| **Docker** (default) | `livetxt deploy worker.py` | Builds locally. Run it anywhere that runs containers. |
+| **Cloudflare** | `livetxt deploy worker.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and checks it with a Wrangler dry run. It never publishes. |
 
 Run every deployment with two separate secrets: `LIVETXT_KEY` signs state and `LIVETXT_TOKEN` authenticates callers.
 

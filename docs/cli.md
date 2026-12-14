@@ -10,16 +10,18 @@ pip install '.[voice]'     # adds Silero, to run the same worker in the voice co
 pip install '.[sdk]'       # adds the OpenAI plugin, for the provider demos
 ```
 
+Examples use `worker.py`, the demo agent included in this repo. For your own agent, substitute its entrypoint, which is the file that calls `agents.cli.run_app(...)`. The `fix` examples use `path/to/your_agent.py` because the demo has nothing to fix.
+
 ## Commands at a glance
 
 | Command | What it does |
 | --- | --- |
-| `livetxt check agent.py` | Static compatibility check. It never runs your code. |
-| `livetxt dev agent.py` | Serves the agent locally at `http://127.0.0.1:8080/v1/run` |
-| `livetxt deploy agent.py` | Builds a Docker image, tagged `livetxt:local` by default |
-| `livetxt deploy agent.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and runs a Wrangler **dry run** |
-| `livetxt package agent.py --out DIR` | Writes the Docker build context only |
-| `livetxt fix agent.py` | Helps migrate blockers. Optionally drives a coding agent and verifies the result. |
+| `livetxt check worker.py` | Static compatibility check. It never runs your code. |
+| `livetxt dev worker.py` | Serves the agent locally at `http://127.0.0.1:8080/v1/run` |
+| `livetxt deploy worker.py` | Builds a Docker image, tagged `livetxt:local` by default |
+| `livetxt deploy worker.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and runs a Wrangler **dry run** |
+| `livetxt package worker.py --out DIR` | Writes the Docker build context only |
+| `livetxt fix path/to/your_agent.py` | Helps migrate blockers. Optionally drives a coding agent and verifies the result. |
 | `livetxt chat` | Terminal client for a running server |
 
 ## Shared flags
@@ -38,8 +40,8 @@ pip install '.[sdk]'       # adds the OpenAI plugin, for the provider demos
 ## `livetxt check`
 
 ```sh
-livetxt check agent.py
-livetxt check agent.py --json        # for CI
+livetxt check worker.py
+livetxt check worker.py --json        # for CI
 ```
 
 This command follows local imports from the worker file and reports each finding with its file, line, code and suggested fix. It never imports or runs your agent.
@@ -65,7 +67,7 @@ The scan is conservative. It can't resolve dynamic imports or arbitrary Python, 
 ## `livetxt dev`
 
 ```sh
-livetxt dev agent.py [--port 8080] [--text-policy policy.json]
+livetxt dev worker.py [--port 8080] [--text-policy policy.json]
 ```
 
 This command starts the HTTP server on `127.0.0.1`. If `LIVETXT_KEY` is unset, it generates a temporary signing key, so state won't survive a restart. If `LIVETXT_TOKEN` is unset, it doesn't check bearer tokens. Both are required outside `dev`.
@@ -73,9 +75,9 @@ This command starts the HTTP server on `127.0.0.1`. If `LIVETXT_KEY` is unset, i
 ## `livetxt deploy`
 
 ```sh
-livetxt deploy agent.py --out .livetxt/build             # docker build -t livetxt:local
-livetxt deploy agent.py --sdk 1.8.11 --tag my-agent:v1 --out .livetxt/b2
-livetxt deploy agent.py --target cloudflare               # needs `npm ci` for Wrangler
+livetxt deploy worker.py --out .livetxt/build             # docker build -t livetxt:local
+livetxt deploy worker.py --sdk 1.8.11 --tag my-agent:v1 --out .livetxt/b2
+livetxt deploy worker.py --target cloudflare               # needs `npm ci` for Wrangler
 ```
 
 **What goes into the image:** your worker file, the local Python modules it imports, Markdown files it references by literal name or `*.md` glob, and dependencies:
@@ -96,9 +98,9 @@ docker run -d --read-only --tmpfs /tmp --cap-drop ALL -p 127.0.0.1:8080:8080 \
 ## `livetxt fix`
 
 ```sh
-livetxt fix agent.py                         # print a migration prompt for the diagnostics
-livetxt fix agent.py --agent claude          # let the Claude Code CLI propose the edit
-livetxt fix agent.py --agent codex           # or the Codex CLI
+livetxt fix path/to/your_worker.py                  # print a migration prompt for the diagnostics
+livetxt fix path/to/your_worker.py --agent claude   # let the Claude Code CLI propose the edit
+livetxt fix path/to/your_worker.py --agent codex    # or the Codex CLI
 ```
 
 `fix` does something only when `check` finds a problem. It copies the affected files to a staging directory, asks the chosen coding agent to migrate them and then verifies the candidate:
@@ -223,7 +225,7 @@ data: {"messages":[...],"events":[...],"state":{...}}
 from livetxt.core import run_turn
 
 result = run_turn(
-    "agent.py",
+    "worker.py",
     {"conversation": "c1", "id": "m1", "input": "hello", "state": previous_state},
     key=signing_key_bytes,
     text_policy=None,          # optional path
