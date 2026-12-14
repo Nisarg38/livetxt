@@ -1,4 +1,4 @@
-# LiveTxt 2.0.0rc1 · LiveKit engineering demo
+# LiveTxt · LiveKit engineering demo
 
 A backend sends one message and its previous signed state. A disposable Python process runs the real SDK and returns the next state. The SDK executes the tools. The caller owns storage, request IDs and write deduplication. No room, replay or tool proxy on the text path.
 

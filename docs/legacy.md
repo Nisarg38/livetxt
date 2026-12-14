@@ -1,11 +1,11 @@
 # Optional legacy engines
-> These engines require an editable repository checkout. The SDK wheel and source archive omit them. Prefix all legacy CLI commands with `livetxt legacy` in place of `livetxt`. See [the SDK release](../README.md) for the current default.
+> These engines require an editable repository checkout. The SDK wheel and source archive omit them. Prefix all legacy CLI commands with `livetxt legacy` in place of `livetxt`. See the [main README](../README.md) for the current default and the [docs index](README.md) for context.
 
 **Run a LiveKit Python agent over text, one HTTP request at a time.**
 
 LiveTxt packages your existing agent entrypoint for text conversations. Keep running the same source with LiveKit for voice. For text, your server sends a message and the previous state. LiveTxt returns replies, tool events and the next signed state. No active room or per-user process needs to survive between requests.
 
-**2.0 alpha** · [Compatibility](verification.md) · [Optional Relay checks](relay.md) · [HTTP API](reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](../LICENSE)
+**Legacy** · [Compatibility](verification.md) · [Optional Relay checks](relay.md) · [HTTP API](reference.md#http-contract) · [PolyForm Noncommercial 1.0.0](../LICENSE)
 
 > Free for noncommercial use. Commercial use outside the license’s permitted purposes requires [prior written permission from Nisarg Patel](../COMMERCIAL-LICENSE.md). LiveTxt is source-available and independent of LiveKit.
 
@@ -13,7 +13,7 @@ Agents that keep private conversation memory in SQLite can use the [SDK database
 
 ## Run it locally
 
-Use Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22 and npm. Install from this checkout for the 2.0 CLI. The included [offline agent](worker.py) needs no provider key, Cloudflare account or LiveKit server. Initial dependency and runtime downloads require internet access.
+Use Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22 and npm. Install from this checkout for the legacy CLI. The included [offline agent](worker.py) needs no provider key, Cloudflare account or LiveKit server. Initial dependency and runtime downloads require internet access.
 
 ```sh
 git clone https://github.com/Nisarg38/livetxt.git

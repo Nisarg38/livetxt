@@ -362,8 +362,8 @@ Run `python tests/core/bench.py livetxt-sdk:local` after the README Docker build
 
 ## Size
 
-Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The 2.0 POC before the optional startup experiment contains 3,111 lines including compatibility, static checks, migration, streaming, terminal client and embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
+Physical lines including comments and blank lines, measured with `wc -l src/livetxt/core/*.py src/livetxt/{cli,__init__}.py`. The POC before the optional startup experiment contains 3,111 lines including compatibility, static checks, migration, streaming, terminal client and embedded edge JavaScript. Tests, examples and legacy implementations are excluded.
 
-## LiveTxt 2.0 POC check
+## Proof-of-concept check
 
 The local Docker release checkpoint at `b537150` passed 117 core tests on each SDK and reproduced the checked-in matrix byte for byte. The follow-up prototype passed 119 tests per SDK, including process identity, concurrent conversations, a deliberate process crash and a replacement worker. Both versions passed the local Docker restart demo with and without preloading. The [pitch guide](livekit-pitch.md) reports independent migration and benchmark results. The complete core now has 3,241 physical lines including the opt-in reserve.

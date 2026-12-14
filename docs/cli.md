@@ -1,0 +1,247 @@
+# CLI and HTTP reference
+
+This page covers the shipped `livetxt` command, the `/v1/run` endpoint and the Python API. For the design behind them, see [How it works](how-it-works.md). For edge-case behavior, see [Limits](limits.md).
+
+Install from a checkout with Python 3.11 or newer. The project is tested on 3.12.
+
+```sh
+pip install .              # CLI + server + the livekit-agents SDK (1.8.11 – 1.9.2)
+pip install '.[voice]'     # adds Silero, to run the same worker in the voice console
+pip install '.[sdk]'       # adds the OpenAI plugin, for the provider demos
+```
+
+## Commands at a glance
+
+| Command | What it does |
+| --- | --- |
+| `livetxt check agent.py` | Static compatibility check. It never runs your code. |
+| `livetxt dev agent.py` | Serves the agent locally at `http://127.0.0.1:8080/v1/run` |
+| `livetxt deploy agent.py` | Builds a Docker image, tagged `livetxt:local` by default |
+| `livetxt deploy agent.py --target cloudflare` | Generates a Cloudflare Worker, Durable Object and Container setup and runs a Wrangler **dry run** |
+| `livetxt package agent.py --out DIR` | Writes the Docker build context only |
+| `livetxt fix agent.py` | Helps migrate blockers. Optionally drives a coding agent and verifies the result. |
+| `livetxt chat` | Terminal client for a running server |
+
+## Shared flags
+
+| Flag | Default | Used by | Meaning |
+| --- | --- | --- | --- |
+| `--sdk {1.8.11,1.9.2}` | `1.9.2` | deploy, package | LiveKit Agents version installed in the image |
+| `--tag NAME` | `livetxt:local` | deploy | Docker image tag |
+| `--out DIR` | `.livetxt/sdk` | deploy, package, fix | Output directory. It must not already exist, so use a new one for each build. |
+| `--port N` | `8080` | dev, chat | Local port |
+| `--text-policy FILE` | none | check, dev, deploy, package | [Text policy](#text-policy) JSON |
+| `--userdata-codec FILE` | none | check, dev, deploy, package | Trusted Python file with `dump(data)` and `restore(data, saved)` for custom userdata objects. See [Limits](limits.md#custom-userdata). |
+| `--dry-run` | off | deploy | Docker: generate the context but don't build. Cloudflare: always a dry run. |
+| `--json` | off | check, fix | Machine-readable output |
+
+## `livetxt check`
+
+```sh
+livetxt check agent.py
+livetxt check agent.py --json        # for CI
+```
+
+This command follows local imports from the worker file and reports each finding with its file, line, code and suggested fix. It never imports or runs your agent.
+
+| Exit code | Meaning |
+| ---: | --- |
+| 0 | No recognized blockers |
+| 1 | Review the diagnostics |
+| 2 | Invalid configuration, such as a missing file or bad policy |
+
+| Code | Finding |
+| --- | --- |
+| `LT001` | Python syntax error |
+| `LT101` | Possible `AgentTask` that suspends across messages |
+| `LT102` | Opaque, non-serializable state in userdata. Classes with `serialize()` and `from_bytes()` are accepted. |
+| `LT103` | Private mutable container on an `Agent` subclass, such as `self._items = []`. It won't survive a turn, so move it to typed userdata. |
+| `LT201` | Live-room operation, such as SIP transfer, RPC or background audio |
+| `LT202` | Realtime or voice-only model |
+| `LT203` | The text policy names a tool that doesn't exist |
+
+The scan is conservative. It can't resolve dynamic imports or arbitrary Python, so pair it with real test turns.
+
+## `livetxt dev`
+
+```sh
+livetxt dev agent.py [--port 8080] [--text-policy policy.json]
+```
+
+This command starts the HTTP server on `127.0.0.1`. If `LIVETXT_KEY` is unset, it generates a temporary signing key, so state won't survive a restart. If `LIVETXT_TOKEN` is unset, it doesn't check bearer tokens. Both are required outside `dev`.
+
+## `livetxt deploy`
+
+```sh
+livetxt deploy agent.py --out .livetxt/build             # docker build -t livetxt:local
+livetxt deploy agent.py --sdk 1.8.11 --tag my-agent:v1 --out .livetxt/b2
+livetxt deploy agent.py --target cloudflare               # needs `npm ci` for Wrangler
+```
+
+**What goes into the image:** your worker file, the local Python modules it imports, Markdown files it references by literal name or `*.md` glob, and dependencies:
+
+1. An adjacent `requirements.txt`, if present
+2. Otherwise, static `[project].dependencies` from an adjacent `pyproject.toml`
+3. `livekit-plugins-openai` at the matching version, if the worker imports it and nothing declares it
+
+The base is `python:3.12-slim`. The image runs as UID 65534 and listens on port 8080. Run it read-only with `--tmpfs /tmp`. Dotfiles, virtual environments, `node_modules` and anything not imported stay out of the build context.
+
+```sh
+docker run -d --read-only --tmpfs /tmp --cap-drop ALL -p 127.0.0.1:8080:8080 \
+  -e LIVETXT_KEY -e LIVETXT_TOKEN -e OPENAI_API_KEY livetxt:local
+```
+
+**Cloudflare target:** generates `wrangler.jsonc`, an edge Worker that checks the bearer token in constant time, a Durable Object that starts the container and probes its health, and the same container image. It runs `wrangler deploy --dry-run` and never publishes. The edge forwards only `LIVETXT_KEY`, `LIVETXT_TOKEN`, `OPENAI_API_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to the container.
+
+## `livetxt fix`
+
+```sh
+livetxt fix agent.py                         # print a migration prompt for the diagnostics
+livetxt fix agent.py --agent claude          # let the Claude Code CLI propose the edit
+livetxt fix agent.py --agent codex           # or the Codex CLI
+```
+
+`fix` does something only when `check` finds a problem. It copies the affected files to a staging directory, asks the chosen coding agent to migrate them and then verifies the candidate:
+
+- **Default verification:** `livetxt check` passes on the candidate. The worker then starts in two fresh text processes with an offline model and carries state from one to the next.
+- **Strict parity (optional):** `--voice-test T.py --text-test T.py` runs your own scripts against the original voice agent, the migrated voice agent and the migrated agent over cold text turns. Messages, outcomes, tool sequences and active agents must match.
+
+Your original file is never modified. Review `.livetxt/review/migration.diff` and apply it yourself. `--candidate DIR` verifies a migration you prepared by hand.
+
+> `--agent claude` and `--agent codex` send the staged source to that provider. Use them only where that's allowed. The default `prompt-only` contacts no service.
+
+The migration rule is **one shared set of `Agent` classes and typed `userdata` for voice and text**. A blocking `await SomeTask()` becomes a handoff to a task agent, which stores its progress in `userdata` and hands back. Use `LIVETXT_CHANNEL == "text"` only for narrow edges, never to fork the agent.
+
+## `livetxt chat`
+
+```sh
+export LIVETXT_TOKEN=...                     # same token the server uses
+livetxt chat [--port 8080]                   # interactive; /quit to exit
+livetxt chat --demo                          # scripted: hello, add 3, account, balance
+livetxt chat --demo --restart CONTAINER      # also restarts a Docker container mid-run and checks the retry
+```
+
+The client streams each completed message, tool call and handoff as it arrives.
+
+## Text policy
+
+A JSON file passed with `--text-policy`. Use the same policy for `check`, `dev` and `deploy`.
+
+```json
+{
+  "omit": ["transfer_to_human"],
+  "guidance": "Offer a callback. Never promise a live transfer.",
+  "escalate": {"transfer_to_human": "support"}
+}
+```
+
+| Key | Effect |
+| --- | --- |
+| `omit` | Removes these decorated function tools from what the model sees, including after handoffs and `update_tools` |
+| `guidance` | Appends text to the agent's instructions. Plain-string and structured `Instructions` both work. |
+| `escalate` | For each omitted tool, adds a zero-argument `request_<tool>` tool. Calling it emits `{"type":"escalation","tool":...,"destination":...,"call_id":...}` for your backend to act on. No call or transfer happens. |
+
+Guidance influences the model but can't guarantee what it says. Changing the policy invalidates existing state.
+
+## HTTP API
+
+### `GET /health`
+
+Returns `200` when the server is ready.
+
+### `POST /v1/run`
+
+Headers: `Authorization: Bearer $LIVETXT_TOKEN` and `Content-Type: application/json`.
+
+**Request**
+
+| Field | Required | Type | Notes |
+| --- | :---: | --- | --- |
+| `conversation` | ✓ | string | Stable thread ID |
+| `id` | ✓ | string | Unique per message. Reuse it only to retry. |
+| `input` | ✓ | string | User text |
+| `from` | | string | Becomes `sip.phoneNumber` on the virtual participant |
+| `to` | | string | Becomes `sip.trunkPhoneNumber` |
+| `metadata` | | object | Becomes `ctx.room.metadata` as JSON |
+| `state` | | object or null | The previous response's `state`, unchanged |
+
+**Response `200`**
+
+```jsonc
+{
+  "messages": ["..."],                 // outgoing texts, in order
+  "events":   [ /* see below */ ],
+  "state":    { /* opaque, signed */ }
+}
+```
+
+| Event `type` | Fields |
+| --- | --- |
+| `message` | `role` (`user` or `assistant`), `text` |
+| `tool_call` | `name`, `arguments` (JSON string), `call_id` |
+| `tool_output` | `name`, `output`, `error` (bool), `call_id` |
+| `handoff` | `agent` |
+| `escalation` | `tool`, `destination`, `call_id` |
+
+The complete JSON Schema is in [`v1-run.schema.json`](v1-run.schema.json).
+
+**Errors.** Each error has the body `{"error": "..."}`. An error never returns new state, so keep the previous one.
+
+| Status | Meaning |
+| ---: | --- |
+| 400 | Invalid request: missing fields, duplicate JSON keys or a bad value |
+| 401 | Missing or wrong bearer token |
+| 409 | State signature, identity or retry conflict, such as the same `id` with a different input |
+| 413 | Request or state too large. The request limit is 2 MB, and the state limit is 1.5 MB. |
+| 422 | The agent did something text can't do: a realtime model, transfer, background audio or suspended task |
+| 500 | Worker error |
+| 503 | Cloudflare edge: container unavailable or outcome unknown. Retry with the same `id`. |
+| 504 | The turn exceeded 90 seconds |
+
+A tool may already have written to an external system before a 4xx or 5xx response. See [Retries](how-it-works.md#retries-and-duplicates).
+
+### Streaming
+
+Send `Accept: text/event-stream` with the same POST.
+
+```
+event: preview
+data: {"type":"tool_call","name":"add",...}
+
+event: preview
+data: {"type":"message","role":"assistant","text":"Result 4"}
+
+event: result
+data: {"messages":[...],"events":[...],"state":{...}}
+```
+
+`preview` events are completed SDK items, such as messages, tool calls, tool outputs and handoffs. They are **tentative**, because a later failure can still discard the turn. Store only the final `result`. If an error happens after streaming starts, it arrives as `event: error` with `{"status":..., "error":...}`. LiveTxt streams per item, not per token.
+
+## Python API
+
+```python
+from livetxt.core import run_turn
+
+result = run_turn(
+    "agent.py",
+    {"conversation": "c1", "id": "m1", "input": "hello", "state": previous_state},
+    key=signing_key_bytes,
+    text_policy=None,          # optional path
+    userdata_codec=None,       # optional path
+    model_factory=None,        # optional trusted file exporting create_model(*a, **kw)
+)
+```
+
+`run_turn` raises `livetxt.core.api.TurnError` with an HTTP-style `status`. The ASGI app is `livetxt.core.http.application(worker, key, token, max_workers=2)`. By default, each server runs at most two turns at once, and further requests wait in a queue.
+
+## Environment variables
+
+| Variable | Where | Meaning |
+| --- | --- | --- |
+| `LIVETXT_KEY` | server | HMAC key for state, at least 32 characters. Keep it stable across restarts. |
+| `LIVETXT_TOKEN` | server, `chat` | Bearer token. It must differ from the key. |
+| `LIVETXT_WARM_WORKERS` | server | `0` (default), `1` or `2` pre-imported one-shot workers |
+| `LIVETXT_MODEL_FACTORY` | server | Path to a trusted Python file that supplies the LLM. See [`examples/text_model.py`](../examples/text_model.py). |
+| `LIVETXT_CHANNEL` | your worker | Set to `text` inside LiveTxt and absent on voice |
+| `LIVETXT_REQUEST_ID` | your worker | The current request `id`, for idempotent writes. Also available as `livetxt.request_id()` and `ctx.job.id`. |
+| `OPENAI_API_KEY`, `LIVEKIT_*` | server | Passed through to your worker's model plugins as usual |
