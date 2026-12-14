@@ -64,6 +64,16 @@ The probe asks for a rapport increase of 12, asks to start over, restarts the ap
 
 **Measured locally on SDK 1.9.2.** llama.cpp served Qwen3-1.7B on loopback in a network-disabled Docker namespace shared with the app. No hosted API or scripted responses were used. The initial cold provider request exceeded the SDK timeout. After increasing the provider timeout and warming the model, the three-turn run called `adjust_rapport(delta=12)` and `return_to_main()`. A fresh instance of the same NPC class took over. Rapport stayed at 12 after restart. All three signed retries matched. This verifies the workflow, with no guarantee of meeting a live latency target.
 
+## Hosted OpenAI test
+
+[Slides](livekit-deck.html) · [Per-turn measurements and exact guidance](openai-e2e.json)
+
+On 14 December 2026 we tested commit `2c65cb6` in Docker with SDK 1.9.2 and OpenAI Responses (`gpt-6-luna`). Both upstream files matched the SHA-256 pins in `demo.py`. We used its provider factory with `store=False` and the original workers’ tools. All four conversations ran locally except for the OpenAI calls. No room, microphone or SIP connection was involved.
+
+The transfer worker followed both requested switches. The NPC’s original final score assertion failed twice across the original and modified final prompts. The score changed on a successful tool call in each case. Adding text guidance kept the score at 12 but produced three same-class handoffs on one turn. Use the transfer worker for the live walkthrough. Show the NPC as a case for backend validation.
+
+To reproduce the setup, follow the Docker instructions above with either pinned worker and its matching filename. Mount a container-readable copy of `demo.py` as the factory in place of `examples/text_model.py`. Set `DEMO_PROVIDER=gpt-6-luna` and provide the OpenAI key through your secret manager. Use the prompts in `demo.py` and the variations in the measurements file. Time each authenticated JSON POST until the response body arrives, then resend the same request with the newly returned state and compare the complete JSON. Before retrying the second turn, remove and recreate the container with the same keys. Measurements exclude container provisioning. The 13 identical retries cover returned state only. The results do not measure lost-response recovery with stale state.
+
 ## Compatibility
 
 | Evidence | SDK 1.8.11 | SDK 1.9.2 |

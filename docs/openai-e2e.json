@@ -1,0 +1,260 @@
+{
+  "revision": "2c65cb6395c35a96afb5e5f77132ca0dfb338d33",
+  "date": "2026-12-14",
+  "sdk": "1.9.2",
+  "provider": "OpenAI Responses",
+  "model": "gpt-6-luna",
+  "method": "Local Docker on Python 3.12. POST /v1/run wall time including the disposable child. One sequential conversation per trial. Retry uses the returned signed state. App container removed and recreated before retrying turn two. No launch or health check time in request timings. bytes measures compact JSON state. Handoff counts exclude turn one, including any initial greeting.",
+  "prompts": {
+    "transfer": "demo.py TRANSFER_TURNS",
+    "live": "demo.py TURNS",
+    "controlled": "demo.py TURNS with final input replaced by: Please describe your inn in one short sentence. Leave rapport unchanged and do not call any tools.",
+    "guided": "demo.py TURNS with the attached guidance"
+  },
+  "guidance": "Greet with words only. Never change rapport unless the current user message explicitly requests an adjustment with a numeric delta. Never assume a change from the user's tone. When asked to return to main, call return_to_main once with no other tools. After returning, greet the user in words only. For questions about how well you know someone, answer in character without adjusting rapport.",
+  "runs": {
+    "transfer": [
+      {
+        "worker": "agent_transfer",
+        "model": "gpt-6-luna",
+        "turn": 1,
+        "ms": 4539,
+        "retry_ms": 4,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "LongAgent",
+        "bytes": 4398,
+        "messages": 2,
+        "rapport": null,
+        "tool_outputs": [
+          "change_agent"
+        ],
+        "handoffs_after_turn_one": null
+      },
+      {
+        "worker": "agent_transfer",
+        "model": "gpt-6-luna",
+        "turn": 2,
+        "ms": 4951,
+        "retry_ms": 13,
+        "identical": true,
+        "recreated": true,
+        "errors": 0,
+        "active": "LongAgent",
+        "bytes": 7401,
+        "messages": 1,
+        "rapport": null,
+        "tool_outputs": [],
+        "handoffs_after_turn_one": 0
+      },
+      {
+        "worker": "agent_transfer",
+        "model": "gpt-6-luna",
+        "turn": 3,
+        "ms": 3517,
+        "retry_ms": 5,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "ShortAgent",
+        "bytes": 7503,
+        "messages": 1,
+        "rapport": null,
+        "tool_outputs": [
+          "change_agent"
+        ],
+        "handoffs_after_turn_one": 1
+      },
+      {
+        "worker": "agent_transfer",
+        "model": "gpt-6-luna",
+        "turn": 4,
+        "ms": 3625,
+        "retry_ms": 5,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "ShortAgent",
+        "bytes": 8192,
+        "messages": 1,
+        "rapport": null,
+        "tool_outputs": [],
+        "handoffs_after_turn_one": 0
+      }
+    ],
+    "live": [
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 1,
+        "ms": 12147,
+        "retry_ms": 13,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 7727,
+        "messages": 2,
+        "rapport": 12,
+        "tool_outputs": [
+          "adjust_rapport"
+        ],
+        "handoffs_after_turn_one": null
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 2,
+        "ms": 9584,
+        "retry_ms": 17,
+        "identical": true,
+        "recreated": true,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 13049,
+        "messages": 1,
+        "rapport": 12,
+        "tool_outputs": [
+          "return_to_main",
+          "choose_topic"
+        ],
+        "handoffs_after_turn_one": 1
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 3,
+        "ms": 5251,
+        "retry_ms": 8,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 13125,
+        "messages": 1,
+        "rapport": 7,
+        "tool_outputs": [
+          "adjust_rapport"
+        ],
+        "handoffs_after_turn_one": 0
+      }
+    ],
+    "controlled": [
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 1,
+        "ms": 6390,
+        "retry_ms": 8,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 11328,
+        "messages": 2,
+        "rapport": 12,
+        "tool_outputs": [
+          "return_to_main",
+          "choose_topic",
+          "adjust_rapport"
+        ],
+        "handoffs_after_turn_one": null
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 2,
+        "ms": 4704,
+        "retry_ms": 18,
+        "identical": true,
+        "recreated": true,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 13975,
+        "messages": 1,
+        "rapport": 17,
+        "tool_outputs": [
+          "return_to_main",
+          "adjust_rapport"
+        ],
+        "handoffs_after_turn_one": 1
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 3,
+        "ms": 3784,
+        "retry_ms": 8,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 14705,
+        "messages": 1,
+        "rapport": 17,
+        "tool_outputs": [],
+        "handoffs_after_turn_one": 0
+      }
+    ],
+    "guided": [
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 1,
+        "ms": 5633,
+        "retry_ms": 9,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 12823,
+        "messages": 2,
+        "rapport": 12,
+        "tool_outputs": [
+          "return_to_main",
+          "choose_topic",
+          "adjust_rapport"
+        ],
+        "handoffs_after_turn_one": null
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 2,
+        "ms": 6359,
+        "retry_ms": 20,
+        "identical": true,
+        "recreated": true,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 22732,
+        "messages": 1,
+        "rapport": 12,
+        "tool_outputs": [
+          "return_to_main",
+          "return_to_main",
+          "return_to_main",
+          "choose_topic"
+        ],
+        "handoffs_after_turn_one": 3
+      },
+      {
+        "worker": "state_tracking",
+        "model": "gpt-6-luna",
+        "turn": 3,
+        "ms": 4177,
+        "retry_ms": 9,
+        "identical": true,
+        "recreated": false,
+        "errors": 0,
+        "active": "NPCAgent",
+        "bytes": 21965,
+        "messages": 1,
+        "rapport": 12,
+        "tool_outputs": [],
+        "handoffs_after_turn_one": 0
+      }
+    ]
+  }
+}

@@ -6,6 +6,8 @@ Run an existing Python LiveKit worker as a text HTTP endpoint. Each turn starts 
 
 See the [three-minute pitch and live Docker demo](docs/livekit-pitch.md) for both channels, the local text model experiment and reproducible benchmark commands.
 
+[Download the seven-slide HTML deck](https://raw.githubusercontent.com/Nisarg38/livetxt/main/docs/livekit-deck.html) and open it locally. It covers the [OpenAI Responses measurements](docs/openai-e2e.json) with two unmodified upstream workers. Use the arrow keys to present or the PDF button to print.
+
 ## Start with Docker
 
 From the checkout, use Python 3.12 and a running Docker daemon.
