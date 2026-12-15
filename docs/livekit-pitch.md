@@ -1,6 +1,8 @@
 # LiveTxt · LiveKit engineering demo
 
-A backend sends one message and its previous signed state. A disposable Python process runs the real SDK and returns the next state. The SDK executes the tools. The caller owns storage, request IDs and write deduplication. No room, replay or tool proxy on the text path.
+Open the [seven-slide deck](livekit-deck.html) locally. Use the arrow keys to advance, **Notes** for presenter cues and **PDF** to print all slides. Keep the terminal ready for slide 5.
+
+**Opening question** — “If I kill the worker right after a handoff, what does the next process need to answer as the specialist?”
 
 ## Prepare before the meeting
 
@@ -13,7 +15,7 @@ python -m pip install '.[voice]' 'livekit-agents==1.9.2' 'livekit-plugins-silero
 livetxt check worker.py
 livetxt deploy worker.py --sdk 1.9.2 --out .livetxt/pitch
 export LIVETXT_KEY="$(openssl rand -hex 32)" LIVETXT_TOKEN="$(openssl rand -hex 32)"
-docker run -d --name livetxt-pitch --read-only --tmpfs /tmp --cap-drop ALL \
+docker run -d --name livetxt-demo --read-only --tmpfs /tmp --cap-drop ALL \
   -p 127.0.0.1:8080:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN livetxt:local
 curl --retry 10 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/health
 ```
@@ -22,9 +24,11 @@ Use a new output directory on each build. Docker builds locally with SDK 1.9.2 a
 
 ## Three minutes
 
-**0:00–0:30 · Show worker.py.** Point to the typed counter, the add tool and the return of Specialist. Run `livetxt check worker.py --json` in A. Put the same command in CI to catch new incompatible paths.
+**0:00–0:35 · Slides 1–2.** Start with the opening question. Point to the shared Python agent. Trace a voice session across the call, then trace two HTTP turns separated by an hour. Ask where state lives during the gap.
 
-**0:30–1:30 · Compare channels.** In B, run `.pitch/bin/python tests/core/pitch_voice.py`. In A, run `livetxt chat --demo --restart livetxt-pitch`. The client shows completed messages, tool items and handoffs over SSE. It does not stream individual tokens. Both use the shop entrypoint and its deterministic model node. B runs a continuous SDK audio session with a local participant fixture, Silero, synthesized PCM and a fixed vocabulary. It prints captured audio lengths. It does not use a microphone, PSTN or hosted inference.
+**0:35–1:05 · Slides 3–4.** Follow `add(3)` through the SDK and back to the caller. Show [the tool and handoff](../worker.py) if someone wants the code. Point out that a handoff can change the active agent’s context while the full session history still contains the earlier conversation.
+
+**1:05–2:15 · Slide 5 and terminal.** In B, run `.pitch/bin/python tests/core/pitch_voice.py`. In A, run `livetxt chat --demo --restart livetxt-demo`. Both use the shop entrypoint and its deterministic model node. B runs a continuous SDK audio session with a local participant fixture, Silero, synthesized PCM and a fixed vocabulary. A prints completed SDK items over SSE. Watch the brief pause when Docker restarts after the second turn.
 
 | Input | What to show |
 | --- | --- |
@@ -33,11 +37,11 @@ Use a new output directory on each build. Docker builds locally with SDK 1.9.2 a
 | account | Transfer tool returns the specialist |
 | balance | Specialist still knows Ada |
 
-**1:30–2:10 · Explain the restart.** After turn two the client restarts Docker, resends the same ID and returned state and asserts the complete response matches. The next turn resumes from the signed snapshot. A lost response with only older state can re-execute. A durable caller must serialize each conversation and deduplicate effects with `LIVETXT_REQUEST_ID`. Try `livetxt chat` for an interactive session and `add -1` for a tool error.
+**2:15–2:40 · Slide 6.** The client retried with the returned state and compared the complete response. Ask what changes if the response is lost. With only older state, a cold server can execute the tool again. Show [backend deduplication](../examples/action_backend.py) if asked.
 
-**2:10–3:00 · Show the boundary.** Show the [matrix](sdk-gate.md), then the migration below. A suspended Python coroutine cannot be reconstructed from JSON. Both channels use the same handoff classes and typed session data. Ask for [SDK resume, task continuation and channel hooks](upstream.md).
+**2:40–3:00 · Slide 7.** A returned specialist is reconstructible. A parent tool waiting on a child task still has a live Python stack. Close by asking “What would the SDK need to export to resume that pending tool safely?” Keep the [comparison](sdk-gate.md), [migration](#diagnose-and-migrate) and [SDK integration notes](upstream.md) for questions.
 
-Clean up with `docker rm -f livetxt-pitch`. No remote deployment is required.
+Clean up with `docker rm -f livetxt-demo`. No remote deployment is required.
 
 ## Live text LLM in Docker
 
