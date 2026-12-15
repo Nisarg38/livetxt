@@ -2,23 +2,38 @@
 
 **Write your LiveKit agent once. Use it for voice and text.**
 
-You already have a Python voice agent that knows how to update a cart and hand off to an account specialist. Now your team wants the same behavior in web chat.
+Already have a LiveKit voice agent? LiveTxt gives compatible Python workers an HTTP endpoint for web chat, SMS or any inbox that delivers messages by webhook. Both channels run the same tools, validation and handoffs.
 
-LiveTxt gives that worker an HTTP endpoint. Your chat backend sends a message and gets replies, tool events and the next conversation state. **The same Python functions enforce your business rules on both channels.**
+[![Two paths to the same Python agent. Phone calls use a LiveKit room. Web chat uses the LiveTxt HTTP API. Open the seven-slide PDF.](docs/livekit-preview.png)](docs/livekit-deck.pdf)
 
-```mermaid
-flowchart LR
-    A["Phone call"] --> B["LiveKit room"]
-    C["Web chat or SMS"] --> D["Your backend"] --> E["LiveTxt · POST /v1/run"]
-    B --> F["Same worker.py<br/>Agent · tools · handoffs"]
-    E --> F
+**[Read the seven slides on GitHub](docs/livekit-deck.pdf)** · [Download PowerPoint](https://github.com/Nisarg38/livetxt/raw/refs/heads/main/docs/livekit-deck.pptx) · [Presenter guide](docs/livekit-pitch.md)
+
+## Try it in Docker
+
+Run these commands with Git and Docker installed. The first build downloads the dependencies. You don’t need a provider key, a LiveKit account or a local Python installation.
+
+```sh
+git clone https://github.com/Nisarg38/livetxt.git
+cd livetxt
+docker build -t livetxt-demo -f examples/docker/Dockerfile .
+docker run --rm -it livetxt-demo
 ```
 
-LiveKit already supports text in rooms. LiveTxt fits when messages arrive through your own API or webhook and you want to reuse your agent **without keeping a room or session open**. Your app handles delivery and stores signed state between messages. LiveTxt runs a fresh roomless `AgentSession` for each turn.
+At the **You>** prompt, type one message at a time.
 
-[Seven-slide walkthrough](docs/livekit-deck.html) · [Three-minute demo](docs/livekit-pitch.md) · [Try your worker](#try-your-worker) · [Compatibility](#where-the-boundary-is)
+| Type | Watch for |
+| --- | --- |
+| `hello` | The shop greets Ada. |
+| `add 3` | The SDK calls the `add` tool and returns `Result 3`. |
+| `account` | The agent hands off to Specialist. |
+| `balance` | Specialist answers `Account for Ada` in a fresh process. |
+| `/quit` | The demo exits and Docker removes the container. |
 
-## Change one rule. Test both channels.
+Prefer to watch? Run `docker run --rm livetxt-demo --demo` for the scripted conversation and retry check.
+
+The [demo worker](worker.py) uses a deterministic model node so you can see the real SDK tool loop without sending data to a provider. The terminal client calls the text API inside the container. [Expose the API locally](docs/livekit-pitch.md#prepare-before-the-meeting) or [try your own worker](#try-your-worker).
+
+## Why share the agent?
 
 Suppose the shop introduces a two-item limit. Add one check inside the existing [`add` tool](worker.py).
 
@@ -34,40 +49,9 @@ if context.userdata.count + amount > 2:
 
 The [reproducible comparison](tests/core/pitch_rule.py) makes this edit in a temporary copy, runs both channels before and after, then checks that the handoff still works. It uses synthesized audio and a deterministic model node. [Run it locally](docs/livekit-pitch.md#prepare-before-the-meeting).
 
-## Run the text channel in Docker
+## How it works
 
-The [shop worker](worker.py) uses a deterministic `llm_node` and the real SDK tool loop. No provider credentials or LiveKit room are needed. From a checkout, use Python 3.12, Docker and OpenSSL.
-
-```sh
-git clone https://github.com/Nisarg38/livetxt.git
-cd livetxt
-python3.12 -m venv .venv
-. .venv/bin/activate
-python -m pip install .
-
-livetxt check worker.py
-livetxt deploy worker.py --out .livetxt/demo
-export LIVETXT_KEY="$(openssl rand -hex 32)"
-export LIVETXT_TOKEN="$(openssl rand -hex 32)"
-docker run -d --name livetxt-demo --read-only --tmpfs /tmp \
-  -p 127.0.0.1:8080:8080 -e LIVETXT_KEY -e LIVETXT_TOKEN livetxt:local
-curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
-livetxt chat --demo --restart livetxt-demo
-```
-
-| Ada sends | What happens in the SDK | What to watch for |
-| --- | --- | --- |
-| `hello` | Assistant enters | “Welcome to the shop” |
-| `add 3` | `add(3)` updates typed userdata | “Result 3” |
-| **Container restarts** | The client retries the second request with the returned state | The full response matches. Count stays at 3. |
-| `account` | `transfer()` returns a Specialist | “Specialist joined” |
-| `balance` | A new process restores Specialist and Ada’s identity | “Account for Ada” without a second greeting |
-
-Run `livetxt chat` for a new conversation. Try `add -1` to see a tool error. Clean up with `docker rm -f livetxt-demo`.
-
-For a quick local run without Docker, start `livetxt dev worker.py` in a clean shell and run `livetxt chat --demo` in another activated terminal. [Other packaging options](docs/cli.md) include a Cloudflare Containers dry run.
-
-## What goes over HTTP?
+LiveKit supports text in rooms. LiveTxt is for messages that arrive outside a room, sometimes hours apart. Your app owns delivery and stores the signed conversation state. LiveTxt restores the active agent in a fresh roomless `AgentSession` for each message.
 
 Ada types `account`. Your backend sends this JSON to `POST /v1/run`.
 
@@ -108,7 +92,12 @@ const next = {
 
 The specialist replies `"Account for Ada"`. Your backend never has to choose which agent should answer.
 
+<details>
+<summary>Python example, state and retry guarantees</summary>
+
 ### The same two turns in Python
+
+Install the library with `python -m pip install .` and set `LIVETXT_KEY` to a private random signing key of at least 32 characters.
 
 ```python
 import os
@@ -137,15 +126,20 @@ With the latest returned state, an identical request can return the saved result
 
 [Persist responses by request ID](examples/durable_caller.py). Pass `livetxt.request_id()` to the [backend that commits a write](examples/action_backend.py) and distinguish separate operations within a turn. For a booking, show the status the backend actually recorded. A received request can still be pending.
 
+</details>
+
 ## Try your worker
 
-Install LiveTxt alongside your worker’s dependencies. Start with the file that calls `agents.cli.run_app(...)`.
+From this checkout, run `python -m pip install .` in the environment that has your worker’s dependencies. Start with the file that calls `agents.cli.run_app(...)`.
 
 ```sh
 livetxt check path/to/worker.py --json
 livetxt doctor path/to/worker.py
 livetxt dev path/to/worker.py
 ```
+
+<details>
+<summary>Check compatibility and handle voice-only features</summary>
 
 Use `check` in CI. Static checks can miss dynamic behavior. On a trusted development copy, `doctor --probe` executes two cold turns and may run real tools. [Verify native tool calling](docs/cli.md#verify-native-tool-calling) separately with `--probe-tools` and a configured text provider.
 
@@ -156,13 +150,17 @@ Use `check` in CI. Static checks can miss dynamic behavior. On a trusted develop
 | An offer ID held in process memory | [Persist the reviewed choice and revalidate it](docs/cli.md#revalidate-choices-across-cold-turns) when the user replies. |
 | A task waiting for a future message | [Review a migration](docs/cli.md#livetxt-fix) to explicit handoffs and typed userdata shared by voice and text. |
 
-## Where the boundary is
+</details>
+
+## For LiveKit engineers
+
+**What would it take to resume an AgentSession from a snapshot using only public SDK APIs?** The [SDK integration notes](docs/upstream.md) show where the prototype needs help today. Feedback on session restore and pending tool calls would be particularly useful.
 
 **Engineering proof of concept.** In the [upstream comparison](docs/sdk-gate.md), **10 of 18** unmodified text candidates matched a continuous SDK session on the tested scripts. Four required media features. Four depended on suspended tasks or application state that needed additional handling. The [test matrix](docs/sdk-matrix.json) separates those outcomes from configured examples.
 
 A handoff can finish a turn by returning an agent. A tool waiting inside `await GetNameTask()` can leave a Python coroutine suspended. Chat history alone cannot resume that stack. LiveTxt refuses this boundary with `422`. Realtime models, SIP, recording and audio operations also require a different execution path. See [limits](docs/limits.md).
 
-For SDK reviewers, start with the [turn runner](src/livetxt/core/runner.py), [snapshot code](src/livetxt/core/state.py) and [compatibility module](src/livetxt/core/compat.py). The [SDK integration notes](docs/upstream.md) map each workaround to a possible public API.
+For SDK reviewers, start with the [turn runner](src/livetxt/core/runner.py), [snapshot code](src/livetxt/core/state.py) and [compatibility module](src/livetxt/core/compat.py).
 
 <details>
 <summary>Reproduce the comparison with an upstream worker</summary>

@@ -1,0 +1,7 @@
+**
+!src/livetxt/__init__.py
+!src/livetxt/cli.py
+!src/livetxt/selection.py
+!src/livetxt/core/*.py
+!worker.py
+!examples/docker/start.py

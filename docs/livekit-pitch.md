@@ -1,6 +1,6 @@
 # LiveTxt · LiveKit engineering demo
 
-Open the [seven-slide deck](livekit-deck.html) locally. Use the arrow keys to advance, **Notes** for presenter cues and **PDF** to print all slides. Keep the terminal ready for slide 4.
+[View the PDF](livekit-deck.pdf), [download PowerPoint with notes](livekit-deck.pptx) or open the [interactive deck](livekit-deck.html) locally. Use the arrow keys to advance, **Notes** for presenter cues and **PDF** to print all slides. Keep the terminal ready for slide 4.
 
 **Opening question** — “You shipped a LiveKit voice agent last week. Today someone asks for it in web chat. How much of that agent should you have to write again?”
 

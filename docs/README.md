@@ -18,7 +18,7 @@ New to the project? Read the [main README](../README.md) first, then [How it wor
 | [SDK proposal (RFC)](upstream.md) | Every LiveTxt workaround that touches the LiveKit SDK, and the public SDK change that would remove it |
 | [SDK release evidence](sdk-gate.md) | Full upstream comparison method, per-example results and the history of fresh-install checks |
 | [LiveKit demo guide](livekit-pitch.md) | A three-minute walkthrough script: Docker demo, voice loop, live LLM and migration |
-| [Presentation deck](livekit-deck.html) | Seven-slide HTML deck. Download it and open it locally. Use the arrow keys to move through it, and the PDF button to print it. |
+| [Presentation deck](livekit-deck.pdf) | Read the seven slides on GitHub, download the [PowerPoint](livekit-deck.pptx) with presenter notes or open the [interactive HTML](livekit-deck.html) locally. |
 | [Managed hosting idea](hosting.md) | A possible hosted offering, with direct deployment always staying available |
 | [`v1-run.schema.json`](v1-run.schema.json) | JSON Schema for `/v1/run` requests, responses and errors |
 
