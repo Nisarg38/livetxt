@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LiveTxt — One LiveKit agent across disconnected turns</title>
+<title>LiveTxt — Write your LiveKit agent once for voice and text</title>
 <style>
 *{box-sizing:border-box}
 :root{--ink:#142030;--blue:#184ec4;--wash:#e4edff;--paper:#faf9f5;--line:#b8bfc8;--rust:#a43d12;--mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace}
@@ -17,6 +17,9 @@ header{color:var(--blue)}
 h1{font-size:4.35cqw;letter-spacing:-.048em;line-height:1.06;margin:1.8cqw 0 0}
 footer{border-top:1px solid var(--line);padding-top:1.5cqw;font-size:1.94cqw;line-height:1.28;letter-spacing:-.018em}
 code{font: .92em var(--mono);letter-spacing:-.04em}
+.lead{font-size:5.75cqw}
+em{font-style:normal;color:var(--blue)}
+pre{font:1.87cqw/1.36 var(--mono);letter-spacing:-.042em;margin:1cqw 0 0}
 .stage{flex:1;display:flex;flex-direction:column;justify-content:center;gap:2cqw}
 .flow{display:grid;grid-template-columns:1fr 6cqw 1fr 6cqw 1fr;align-items:center;text-align:center}
 .node,.panel{padding:2cqw 1.4cqw;border:.13cqw solid var(--ink);border-radius:.65cqw}
@@ -31,14 +34,7 @@ small{display:block;margin-bottom:1.2cqw}
 .lanes{display:grid;grid-template-columns:18fr 5fr 29fr 5fr 33fr;align-items:center;text-align:center;row-gap:1.8cqw}
 .shared{grid-area:1/5/3/6;align-self:stretch;display:flex;flex-direction:column;justify-content:center}
 .shared strong{font-size:max(2.9cqw,18px)}
-.wave{display:block;width:9cqw;height:2.9cqw;margin:0 auto 1cqw}
-.chat{border:.17cqw solid;border-radius:.7cqw;display:block;width:5cqw;margin:0 auto 1cqw;line-height:2.55cqw}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:4cqw}
-.time{display:grid;grid-template-columns:repeat(4,1fr);position:relative;gap:1.2cqw}
-.time>.node{padding:1.8cqw 1cqw;font-size:2.1cqw}
-.time .node span{font-size:1.54cqw}
-.time b{display:block;margin-top:2cqw;padding-top:1.6cqw;border-top:1px solid;font:1.7cqw var(--mono)}
-.time:after{content:"";position:absolute;left:50%;top:-1cqw;bottom:-1cqw;border-left:.16cqw dashed var(--rust)}
 .rail{font:1.58cqw var(--mono);display:flex;align-items:center;gap:1cqw;color:var(--rust);justify-content:center}
 .rail:before,.rail:after{content:"";height:1px;background:currentColor;flex:1}
 .panel{padding:2.1cqw 2.4cqw}
@@ -61,15 +57,17 @@ button:disabled{opacity:.4;cursor:default}
  .flow.reverse{flex-direction:column-reverse}
  article{aspect-ratio:auto;padding:6cqw 5cqw;gap:6cqw}
  header,small{font-size:3cqw}h1{font-size:7.7cqw;margin-top:4cqw}
- .stage{gap:4cqw}.split,.flow,.lanes,.time{display:flex;flex-direction:column;gap:0;align-items:stretch}
- .time,.split{gap:3cqw}.rail{display:none}.time>.node:nth-child(2):after{content:"docker restart livetxt-demo";display:block;color:var(--rust);font:3.8cqw var(--mono);margin-top:3cqw}.time:after{display:none}
- .node,.panel{padding:3.3cqw;font-size:4.6cqw}.node span,.panel span,.time .node span{font-size:3.7cqw}
- .time>.node,.time b,.line,.track,footer{font-size:4.3cqw}
+ .stage{gap:4cqw}.split,.flow,.lanes{display:flex;flex-direction:column;gap:0;align-items:stretch}
+ .split{gap:3cqw}
+ .lead{font-size:8.2cqw}
+ pre{font-size:3.26cqw;white-space:pre-wrap}
+  .node,.panel{padding:3.3cqw;font-size:4.6cqw}.node span,.panel span{font-size:3.7cqw}
+ .line,.track,footer{font-size:4.3cqw}
  .panel h2{font-size:5cqw}.focus,.rail,.line code{font-size:3.65cqw}
  .flow .arrow,.lanes .arrow{width:1px;height:4cqw;margin:auto;transform:none}
  .flow .arrow:after,.lanes .arrow:after{border:1cqw solid transparent;border-top:1.5cqw solid;top:2.6cqw;right:-1cqw}
  .lanes .shared{order:1;margin-top:3cqw}.lanes .arrow:nth-child(4),.lanes .arrow:last-child{display:none}
- .lanes .blue:nth-child(6){margin-top:3cqw}.wave,.chat{display:none}
+ .lanes .blue:nth-child(6){margin-top:3cqw}
  #pages{order:3;width:100%;justify-content:center}nav{gap:5px}button{padding:9px}
 }
 @page{size:13.33333in 7.5in;margin:0}
@@ -82,129 +80,114 @@ button:disabled{opacity:.4;cursor:default}
 <body>
 <main aria-label="LiveTxt engineering slides">
 <article>
-<header>LiveKit Agents / execution model <span>01 / 07</span></header>
-<h1>One Python agent, two ways to run it</h1>
+<header>LiveTxt for LiveKit Agents <span>01 / 07</span></header>
+<h1 class="lead">You built a voice agent.<br><em>Now let people text it.</em></h1>
 <div class="stage">
 <div class="lanes">
-<div class="node"><svg class="wave" viewBox="0 0 100 32" aria-hidden="true"><path d="M1 16h14l5-8 6 17 7-24 8 30 8-24 7 14 6-10 6 6h30" fill="none" stroke="currentColor" stroke-width="3"/></svg>Voice</div>
-<i class="arrow"></i><div class="node">LiveKit room<span>continuous session</span></div><i class="arrow"></i>
-<div class="node ink shared"><small>Same worker.py</small><strong>AgentSession</strong><span>Assistant<br>@function_tool<br>Specialist</span></div>
-<div class="node blue"><b class="chat">···</b>Text</div><i class="arrow"></i>
-<div class="node blue">LiveTxt<span>POST /v1/run</span></div><i class="arrow"></i>
+<div class="node">Phone call</div><i class="arrow"></i><div class="node">LiveKit room</div><i class="arrow"></i>
+<div class="node ink shared"><small>One Python worker</small><strong>Your Agent</strong><span>Instructions · Tools<br>Handoffs</span></div>
+<div class="node blue">Web chat</div><i class="arrow"></i><div class="node blue">LiveTxt HTTP API</div><i class="arrow"></i>
 </div>
 </div>
-<footer>LiveTxt runs a fresh roomless SDK session for each message. Your backend keeps the conversation between requests.</footer>
-<template>Start with the right-hand block. Both paths use the same Agent definitions. They have separate session instances. The voice deployment stays as it is. The text path can start from a compatible worker or an explicit Agent factory.</template>
+<footer>Write the agent once. LiveTxt lets your app send text messages to the same code you already run on calls.</footer>
+<template>Imagine your team ships a phone agent on Monday. On Tuesday someone asks for that agent in the website chat. Which parts would you expect to have to build again? Both arrows end at the same source file. Each conversation has its own session.</template>
 </article>
 <article hidden>
-<header>Session lifetime <span>02 / 07</span></header>
-<h1>What stays alive between messages?</h1>
+<header>The integration problem <span>02 / 07</span></header>
+<h1>What if the message arrives by webhook?</h1>
 <div class="stage">
-<div><small>Voice · one Python process</small><div class="node ink">AgentSession<span>history &nbsp; + &nbsp; userdata &nbsp; + &nbsp; current agent</span></div></div>
-<div><small>Text · two Python processes</small>
-<div class="flow">
-<div class="node">Turn A<span>“add 3”</span></div><i class="arrow"></i>
-<div class="node blue">Caller stores state<span>1 hour passes</span></div><i class="arrow"></i>
-<div class="node">Turn B<span>“account”</span></div>
-</div></div>
+<div class="split">
+<div class="panel"><small>During a call</small><h2>“Add three, please.”</h2>
+<div class="line">A room is open.</div><div class="line">The session knows the cart.</div><div class="line">The agent calls <code>add(3)</code></div></div>
+<div class="panel blue"><small>In your chat app</small><h2>“Add three, please.”</h2>
+<div class="line">Your backend gets a POST.</div><div class="line">The last reply was an hour ago.</div><div class="line">How do you call that same tool?</div></div>
 </div>
-<footer>Process A exits. Process B can start on another machine with the same worker configuration and signing key.</footer>
-<template>The text service itself can stay up. There is no process assigned to an idle conversation. The hour is illustrative. Ask what information a new process needs to answer the next message.</template>
+</div>
+<footer>LiveTxt turns each incoming message into a LiveKit Agents turn. You can close the process between messages.</footer>
+<template>LiveKit already supports text in a room. The use case here is an existing inbox, SMS webhook or web app that owns the conversation. There is no active room when a message arrives. The app still connects to the messaging channel.</template>
 </article>
 <article hidden>
-<header>Inside POST /v1/run <span>03 / 07</span></header>
-<h1>Who executes <code>add(3)</code>?</h1>
+<header>Developer experience <span>03 / 07</span></header>
+<h1>Keep the worker. Add an endpoint.</h1>
+<div class="stage">
+<div class="split">
+<div class="panel ink"><small>Already in worker.py</small>
+<pre>class Assistant(Agent):
+    @function_tool()
+    async def add(…):
+        …
+
+    @function_tool
+    async def transfer(…):
+        return Specialist()</pre></div>
+<div class="panel blue"><small>From your terminal</small>
+<pre>livetxt check worker.py
+livetxt dev worker.py</pre>
+<div class="line">Your app calls</div>
+<pre>POST /v1/run
+{conversation, id, input}</pre></div>
+</div>
+</div>
+<footer>The voice deployment stays in place. For a compatible worker, there’s no second prompt, tool registry or routing implementation to maintain.</footer>
+<template>This is an abbreviated view of the included worker. The static check flags known problems. Dev starts a local text endpoint. The first request needs a conversation, message ID and input. Later requests also include the signed state.</template>
+</article>
+<article hidden>
+<header>One business rule <span>04 / 07</span></header>
+<h1>Tomorrow the shop sets a two-item limit</h1>
+<div class="stage">
+<div class="panel ink"><small>One change inside Assistant.add</small>
+<pre>if context.userdata.count + amount &gt; 2:
+    raise llm.ToolError("Limit is 2")</pre></div>
+<div class="track"><b>Voice</b><i class="arrow"></i><code>add(3)</code><i class="arrow"></i><b class="note">Rejected · count 0</b></div>
+<div class="track"><b>Text</b><i class="arrow"></i><code>add(3)</code><i class="arrow"></i><b class="note">Rejected · count 0</b></div>
+</div>
+<footer>One edit to the tool changes what customers can do by phone and in chat.</footer>
+<template>Show the before and after traces. One guard goes into the existing function tool in a temporary worker copy. Both channels execute that file. The tool enforces the rule even if the model asks for three. This is a deterministic local test with synthetic audio.</template>
+</article>
+<article hidden>
+<header>Under the hood <span>05 / 07</span></header>
+<h1>Where does LiveTxt fit?</h1>
 <div class="stage">
 <div class="flow">
-<div class="node">Your backend<span>“add 3” + state</span></div><i class="arrow"></i>
+<div class="node">Your backend<span>message + state</span></div><i class="arrow"></i>
 <div class="node blue">LiveTxt<span>verify + restore</span></div><i class="arrow"></i>
 <div class="node ink">LiveKit SDK<span>start(agent=…)<br>run(user_input=…)</span></div>
 </div>
-<div class="focus">@function_tool &nbsp;→&nbsp; userdata.count += 3</div>
+<div class="focus">Your Agent &nbsp;·&nbsp; your model &nbsp;·&nbsp; your tools</div>
 <div class="flow reverse">
-<div class="node">Your backend<span>save next state</span></div><i class="arrow left"></i>
+<div class="node">Your backend<span>reply + save state</span></div><i class="arrow left"></i>
 <div class="node blue">LiveTxt<span>snapshot + sign</span></div><i class="arrow left"></i>
-<div class="node ink">LiveKit SDK<span>“Result 3”</span></div>
+<div class="node ink">LiveKit SDK<span>messages + events</span></div>
 </div>
 </div>
-<footer>The SDK runs the model, tools and handoffs. LiveTxt returns messages, ordered events and signed state.</footer>
-<template>Follow the top row to the right and the bottom row to the left. LiveTxt starts AgentSession without an RTC connection and calls session.run(user_input=...). The demo uses a deterministic llm_node. The real SDK dispatches the tool.</template>
+<footer>Your app handles delivery and storage. LiveTxt restores the conversation. The SDK runs the agent in a fresh process without joining a room.</footer>
+<template>Follow the upper row to the right, then the lower row to the left. The snapshot includes the current agent, agent context, session history and supported userdata. Keep it server-side. Signing protects integrity, not confidentiality. A lost response can cause another execution, so deduplicate writes in your backend.</template>
 </article>
 <article hidden>
-<header>Handoff / cold restore <span>04 / 07</span></header>
-<h1>“Balance” goes straight to Specialist</h1>
+<header>Across messages <span>06 / 07</span></header>
+<h1>A handoff lasts beyond the HTTP request</h1>
+<div class="stage">
+<div class="flow"><div class="node">“account”<span>Ada · account help</span></div><i class="arrow"></i><div class="node ink">Assistant<span>transfer()</span></div><i class="arrow"></i><div class="node">Specialist<span>“Specialist joined”</span></div></div>
+<div class="rail">Saved state · Specialist + Ada</div>
+<div class="flow"><div class="node">“balance”<span>Ada · follow-up</span></div><i class="arrow"></i><div class="node blue">LiveTxt restores<span>Specialist</span></div><i class="arrow"></i><div class="node">Specialist<span>“Account for Ada”</span></div></div>
+</div>
+<footer>The next message goes straight to the specialist. Your chat app never needs to implement agent routing.</footer>
+<template>These are the last two turns of the shop demo. The text client sends the previous state back unchanged. The specialist’s greeting runs once. The example echoes the account holder and performs no financial lookup.</template>
+</article>
+<article hidden>
+<header>Try it on your agent <span>07 / 07</span></header>
+<h1>What would you still have to build?</h1>
 <div class="stage">
 <div class="split">
-<div class="panel">
-<small>Turn 3 · “account”</small><h2>Assistant</h2>
-<div class="line"><code>transfer()</code><b>↓</b></div>
-<div class="line">Specialist enters</div>
-<div class="line">“Specialist joined”</div>
-</div>
-<div class="panel blue">
-<small>Caller saves</small><h2>Signed snapshot</h2>
-<div class="line">Active agent <code>Specialist</code></div>
-<div class="line">Userdata <code>Ada · count 3</code></div>
-<div class="line">Agent context + session history</div>
-</div>
-</div>
-<div class="track"><b>Turn 4</b><i class="arrow"></i><code>Specialist</code><i class="arrow"></i><b>“Account for Ada”</b></div>
-</div>
-<footer>The next session starts with Specialist. It skips the greeting and the transfer call.</footer>
-<template>The agent context and the session history can differ after a handoff. Both travel in state. The specialist in this example simply echoes the account holder. There is no balance lookup. A signed snapshot is readable, so keep it server-side.</template>
-</article>
-<article hidden>
-<header>Live demo / worker.py <span>05 / 07</span></header>
-<h1>Restart Docker mid-conversation</h1>
-<div class="stage">
-<div class="rail">docker restart livetxt-demo</div>
-<div class="time">
-<div class="node"><small>01 · hello</small>Assistant<span>Welcome to<br>the shop</span><b>Ada said hello</b></div>
-<div class="node"><small>02 · add 3</small>Assistant<span>add(3)<br>count = 3</span><b>Result 3</b></div>
-<div class="node blue"><small>03 · account</small>Assistant<span>transfer()<br>↓</span><b>Specialist joined</b></div>
-<div class="node blue"><small>04 · balance</small>Specialist<span>sender<br>= Ada</span><b>Account for Ada</b></div>
-</div>
-<div class="focus">livetxt chat --demo --restart livetxt-demo</div>
-</div>
-<footer>After restart, the client retries turn 2 with its returned state and checks that the entire response matches.</footer>
-<template>Switch to the terminal here. Start the container ahead of time using the README. Watch for “Retry matched. Count remains 3.” Then look for the transfer tool and the specialist’s reply. The retry uses the snapshot returned by the completed turn.</template>
-</article>
-<article hidden>
-<header>Failure boundary <span>06 / 07</span></header>
-<h1>What if the response never arrives?</h1>
-<div class="stage">
-<div class="flow">
-<div class="node">Same request ID<span>latest result saved</span></div><i class="arrow"></i>
-<div class="node blue">Verify state<span>request matches</span></div><i class="arrow"></i>
-<div class="node ink">Return result<span>skip SDK execution</span></div>
-</div>
-<div class="flow">
-<div class="node">Same request ID<span>only older state</span></div><i class="arrow"></i>
-<div class="node">Cold server<span>tool may run again</span></div><i class="arrow"></i>
-<div class="node note">Dedupe writes<span>request_id()</span></div>
-</div>
-</div>
-<footer>Store the response with the conversation. For a write, pass a stable operation ID to the backend that commits it.</footer>
-<template>The top row is the demo. The bottom row is the lost-response case. A process cache can help but cannot give durability. Scope an operation to the authenticated caller and request. Distinguish multiple writes in the same request. Only the backend can attest to fulfillment.</template>
-</article>
-<article hidden>
-<header>Architecture boundary <span>07 / 07</span></header>
-<h1>Can the next process pick up here?</h1>
-<div class="stage">
-<div class="split">
-<div class="panel blue"><small>Yes · explicit handoff</small><h2>Return an Agent</h2>
-<div class="line"><code>return Specialist()</code></div>
-<div class="line">Save agent + typed data</div>
-<div class="line">Resume on the next message</div></div>
-<div class="panel"><small class="note">Stops · suspended task</small><h2>Wait inside a tool</h2>
-<div class="line"><code>await GetNameTask()</code></div>
-<div class="line">Parent coroutine still pending</div>
-<div class="line">Process exits → continuation lost</div></div>
+<div class="panel blue"><small>Reuse from voice</small><h2>Agent behavior</h2>
+<div class="line">Instructions and text model</div><div class="line">Function tools and validation</div><div class="line">Handoffs and typed userdata</div></div>
+<div class="panel"><small>Connect in your app</small><h2>Channel behavior</h2>
+<div class="line">Receive and send messages</div><div class="line">Store state per conversation</div><div class="line">Decide how to escalate in chat</div></div>
 </div>
 <div class="focus">livetxt check worker.py</div>
 </div>
-<footer>Which parts of a running AgentSession would the SDK need to export to resume a pending tool safely?</footer>
-<template>LiveTxt refuses a suspended task at the turn boundary with 422. It cannot recover a Python stack or repeat a tool safely. A worker can express the next step as a handoff and typed data. Close with the question and let the SDK team discuss the natural boundary.</template>
+<footer>Pick one tool your voice agent uses today. Can your chat app call it tomorrow without copying a line of business logic?</footer>
+<template>Good first candidates use a text model and explicit handoffs. Calling a phone number, recording audio or waiting inside a Python coroutine across messages needs a design decision. The check reports known blockers. Invite someone to try a real worker and compare a tool outcome on both channels.</template>
 </article>
 </main>
 <nav aria-label="Presentation">

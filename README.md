@@ -1,21 +1,40 @@
 # LiveTxt
 
-**Run a LiveKit Python agent one text message at a time.** A customer can come back an hour later, after the container has restarted, and pick up with the specialist they were handed to.
+**Write your LiveKit agent once. Use it for voice and text.**
 
-LiveTxt exposes `POST /v1/run` for compatible workers. Each turn gets a fresh, roomless `AgentSession`. LiveKit Agents runs the model, tools and handoffs. Your backend stores the signed state between turns. The voice worker keeps its existing entrypoint.
+You already have a Python voice agent that knows how to update a cart and hand off to an account specialist. Now your team wants the same behavior in web chat.
 
-[Seven-slide walkthrough](docs/livekit-deck.html) · [Three-minute demo](docs/livekit-pitch.md) · [Try your worker](#try-your-worker) · [Compatibility](#where-the-boundary-is)
+LiveTxt gives that worker an HTTP endpoint. Your chat backend sends a message and gets replies, tool events and the next conversation state. **The same Python functions enforce your business rules on both channels.**
 
 ```mermaid
 flowchart LR
-    A["Your backend"] -->|"message + prior state"| B["LiveTxt<br/>verify state"]
-    B --> C["Fresh Python process<br/>AgentSession.start(agent=…)"]
-    C --> D["session.run(user_input=…)<br/>model · tools · handoffs"]
-    D --> E["LiveTxt<br/>sign new state"]
-    E -->|"messages + events + state"| A
+    A["Phone call"] --> B["LiveKit room"]
+    C["Web chat or SMS"] --> D["Your backend"] --> E["LiveTxt · POST /v1/run"]
+    B --> F["Same worker.py<br/>Agent · tools · handoffs"]
+    E --> F
 ```
 
-## Restart the container between turns
+LiveKit already supports text in rooms. LiveTxt fits when messages arrive through your own API or webhook and you want to reuse your agent **without keeping a room or session open**. Your app handles delivery and stores signed state between messages. LiveTxt runs a fresh roomless `AgentSession` for each turn.
+
+[Seven-slide walkthrough](docs/livekit-deck.html) · [Three-minute demo](docs/livekit-pitch.md) · [Try your worker](#try-your-worker) · [Compatibility](#where-the-boundary-is)
+
+## Change one rule. Test both channels.
+
+Suppose the shop introduces a two-item limit. Add one check inside the existing [`add` tool](worker.py).
+
+```python
+if context.userdata.count + amount > 2:
+    raise llm.ToolError("Limit is 2")
+```
+
+| Same request, `add 3` | Before | After |
+| --- | --- | --- |
+| Voice · continuous SDK session | Cart has 3 items | Tool rejects the request. Cart stays empty. |
+| Text · LiveTxt | Cart has 3 items | Tool rejects the request. Cart stays empty. |
+
+The [reproducible comparison](tests/core/pitch_rule.py) makes this edit in a temporary copy, runs both channels before and after, then checks that the handoff still works. It uses synthesized audio and a deterministic model node. [Run it locally](docs/livekit-pitch.md#prepare-before-the-meeting).
+
+## Run the text channel in Docker
 
 The [shop worker](worker.py) uses a deterministic `llm_node` and the real SDK tool loop. No provider credentials or LiveKit room are needed. From a checkout, use Python 3.12, Docker and OpenSSL.
 

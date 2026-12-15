@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, patch
 
 from voice_loop import VAD, Sink, Source, Synth, Vocabulary, agents, demo, speech
 
+WORKER = Path(__file__).resolve().parents[2] / "worker.py"
 
-async def main():
+
+async def main(worker=WORKER, *, add_reply="Result 3", count=3):
     words = ["hello", "add 3", "account", "balance"]
     clips = {word: speech(word + " please thank you") for word in words}
     source, sink = Source(), Sink()
@@ -50,7 +52,7 @@ async def main():
         room=SimpleNamespace(metadata=""),
     )
     with patch.object(agents, "AgentSession", LocalAudio):
-        app = runpy.run_path(str(Path(__file__).resolve().parents[2] / "worker.py"))
+        app = runpy.run_path(str(worker))
         app["prewarm"](ctx.proc)
         await app["entrypoint"](ctx)
         (session,) = sessions
@@ -60,7 +62,7 @@ async def main():
                 [
                     "Welcome to the shop",
                     "Ada said hello",
-                    "Result 3",
+                    add_reply,
                     "Specialist joined",
                     "Account for Ada",
                 ],
@@ -74,7 +76,10 @@ async def main():
                 if not any(pcm) or text != expected:
                     raise RuntimeError(f"Unexpected audio reply {text!r}")
                 print("Voice>", text, len(pcm), "PCM bytes", flush=True)
-            if session.userdata.count != 3 or session.current_agent.id != "specialist":
+            if (
+                session.userdata.count != count
+                or session.current_agent.id != "specialist"
+            ):
                 raise RuntimeError("Voice tool or handoff failed")
         finally:
             await session.aclose()

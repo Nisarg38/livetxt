@@ -1,18 +1,26 @@
 # LiveTxt · LiveKit engineering demo
 
-Open the [seven-slide deck](livekit-deck.html) locally. Use the arrow keys to advance, **Notes** for presenter cues and **PDF** to print all slides. Keep the terminal ready for slide 5.
+Open the [seven-slide deck](livekit-deck.html) locally. Use the arrow keys to advance, **Notes** for presenter cues and **PDF** to print all slides. Keep the terminal ready for slide 4.
 
-**Opening question** — “If I kill the worker right after a handoff, what does the next process need to answer as the specialist?”
+**Opening question** — “You shipped a LiveKit voice agent last week. Today someone asks for it in web chat. How much of that agent should you have to write again?”
 
 ## Prepare before the meeting
 
-From the source checkout use Python 3.12, Docker and FFmpeg with the Flite filter. Use two terminals in the same checkout. Keep terminal A open for the client so it retains the bearer token. No provider account is needed.
+From the source checkout use Python 3.12, Docker and FFmpeg with the Flite filter. Run the shared-rule comparison before the meeting. Keep the output open beside the worker. The Docker demo is optional. No provider account is needed.
 
 ```sh
 python3.12 -m venv .pitch
 . .pitch/bin/activate
 python -m pip install '.[voice]' 'livekit-agents==1.9.2' 'livekit-plugins-silero==1.9.2'
 livetxt check worker.py
+python tests/core/pitch_rule.py
+```
+
+The comparison runs the original shop and a temporary copy with a two-item limit. Each version gets the same four inputs over synthesized local audio and cold text turns. Expect a tool error on each channel after the change. The test checks the resulting counts and the specialist replies. The audio harness uses a local participant fixture, fixed vocabulary and Silero. No live call is placed.
+
+For an optional interactive follow-up, start Docker in the same shell.
+
+```sh
 livetxt deploy worker.py --sdk 1.9.2 --out .livetxt/pitch
 export LIVETXT_KEY="$(openssl rand -hex 32)" LIVETXT_TOKEN="$(openssl rand -hex 32)"
 docker run -d --name livetxt-demo --read-only --tmpfs /tmp --cap-drop ALL \
@@ -24,22 +32,17 @@ Use a new output directory on each build. Docker builds locally with SDK 1.9.2 a
 
 ## Three minutes
 
-**0:00–0:35 · Slides 1–2.** Start with the opening question. Point to the shared Python agent. Trace a voice session across the call, then trace two HTTP turns separated by an hour. Ask where state lives during the gap.
+**0:00–0:30 · Slides 1–2.** Ask the opening question. Follow the two paths to one worker file. LiveKit supports text in a room. This customer already has a chat backend that receives a webhook long after the last session ended.
 
-**0:35–1:05 · Slides 3–4.** Follow `add(3)` through the SDK and back to the caller. Show [the tool and handoff](../worker.py) if someone wants the code. Point out that a handoff can change the active agent’s context while the full session history still contains the earlier conversation.
+**0:30–1:00 · Slide 3.** Show [worker.py](../worker.py). Point out `Assistant.add` and `transfer`. Ask the room to look for a second implementation of either tool. The worker imports LiveKit and has no LiveTxt dependency.
 
-**1:05–2:15 · Slide 5 and terminal.** In B, run `.pitch/bin/python tests/core/pitch_voice.py`. In A, run `livetxt chat --demo --restart livetxt-demo`. Both use the shop entrypoint and its deterministic model node. B runs a continuous SDK audio session with a local participant fixture, Silero, synthesized PCM and a fixed vocabulary. A prints completed SDK items over SSE. Watch the brief pause when Docker restarts after the second turn.
+**1:00–1:55 · Slide 4.** Show the comparison output. Find the two `Result 3` replies. Scroll to the two-line limit check, then the two `Limit is 2` outcomes. Both channels still reach Specialist. Explain that each deployment needs the updated file. The guard lives in one place.
 
-| Input | What to show |
-| --- | --- |
-| hello | Greeting and Ada's identity |
-| add 3 | SDK tool call, output 3, signed state |
-| account | Transfer tool returns the specialist |
-| balance | Specialist still knows Ada |
+**1:55–2:35 · Slides 5–6.** Trace one request through the SDK. The chat backend passes the state back unchanged. After `account`, the next turn starts with Specialist. The backend has no routing logic for that handoff.
 
-**2:15–2:40 · Slide 6.** The client retried with the returned state and compared the complete response. Ask what changes if the response is lost. With only older state, a cold server can execute the tool again. Show [backend deduplication](../examples/action_backend.py) if asked.
+**2:35–3:00 · Slide 7.** Ask which tool the team would try first. Keep the [comparison](sdk-gate.md), [migration](#diagnose-and-migrate) and [SDK integration notes](upstream.md) for questions.
 
-**2:40–3:00 · Slide 7.** A returned specialist is reconstructible. A parent tool waiting on a child task still has a live Python stack. Close by asking “What would the SDK need to export to resume that pending tool safely?” Keep the [comparison](sdk-gate.md), [migration](#diagnose-and-migrate) and [SDK integration notes](upstream.md) for questions.
+**Optional Docker follow-up.** Run `livetxt chat --demo --restart livetxt-demo` against the original worker. The retry uses the returned state. If the response is lost, a cold server with older state can execute a tool again. Show [backend deduplication](../examples/action_backend.py) if asked.
 
 Clean up with `docker rm -f livetxt-demo`. No remote deployment is required.
 
