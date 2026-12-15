@@ -38,7 +38,7 @@ Use a new output directory on each build. Docker builds locally with SDK 1.9.2 a
 
 **1:00–1:55 · Slide 4.** Show the comparison output. Find the two `Result 3` replies. Scroll to the two-line limit check, then the two `Limit is 2` outcomes. Both channels still reach Specialist. Explain that each deployment needs the updated file. The guard lives in one place.
 
-**1:55–2:35 · Slides 5–6.** Trace one request through the SDK. The chat backend passes the state back unchanged. After `account`, the next turn starts with Specialist. The backend has no routing logic for that handoff.
+**1:55–2:35 · Slides 5–6.** Trace one request through the SDK. On slide 6, point to `input` on the left, then `messages`, the handoff event and `state` on the right. The response is shortened for display. Send the complete state back with `m2` and `balance`. Specialist answers without the chat backend choosing an agent.
 
 **2:35–3:00 · Slide 7.** Ask which tool the team would try first. Keep the [comparison](sdk-gate.md), [migration](#diagnose-and-migrate) and [SDK integration notes](upstream.md) for questions.
 

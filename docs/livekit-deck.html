@@ -20,6 +20,10 @@ code{font: .92em var(--mono);letter-spacing:-.04em}
 .lead{font-size:5.75cqw}
 em{font-style:normal;color:var(--blue)}
 pre{font:1.87cqw/1.36 var(--mono);letter-spacing:-.042em;margin:1cqw 0 0}
+.exchange .split{grid-template-columns: 2fr 3fr;gap:2cqw}
+.exchange pre{font-size:1.83cqw;line-height:1.22}
+.exchange .panel{padding:1.6cqw 2cqw}
+.exchange .ink b{color:#a8d8ff}
 .stage{flex:1;display:flex;flex-direction:column;justify-content:center;gap:2cqw}
 .flow{display:grid;grid-template-columns:1fr 6cqw 1fr 6cqw 1fr;align-items:center;text-align:center}
 .node,.panel{padding:2cqw 1.4cqw;border:.13cqw solid var(--ink);border-radius:.65cqw}
@@ -60,6 +64,10 @@ button:disabled{opacity:.4;cursor:default}
  .stage{gap:4cqw}.split,.flow,.lanes{display:flex;flex-direction:column;gap:0;align-items:stretch}
  .split{gap:3cqw}
  .lead{font-size:8.2cqw}
+ .exchange pre{font-size:3.75cqw}
+ .exchange .panel{padding:3.3cqw}
+ .exchange .track{flex-direction:column;gap:1.5cqw}
+ .exchange .track i{display:none}
  pre{font-size:3.26cqw;white-space:pre-wrap}
   .node,.panel{padding:3.3cqw;font-size:4.6cqw}.node span,.panel span{font-size:3.7cqw}
  .line,.track,footer{font-size:4.3cqw}
@@ -125,7 +133,7 @@ button:disabled{opacity:.4;cursor:default}
 livetxt dev worker.py</pre>
 <div class="line">Your app calls</div>
 <pre>POST /v1/run
-{conversation, id, input}</pre></div>
+Content-Type: application/json</pre></div>
 </div>
 </div>
 <footer>The voice deployment stays in place. For a compatible worker, there’s no second prompt, tool registry or routing implementation to maintain.</footer>
@@ -164,15 +172,32 @@ livetxt dev worker.py</pre>
 <template>Follow the upper row to the right, then the lower row to the left. The snapshot includes the current agent, agent context, session history and supported userdata. Keep it server-side. Signing protects integrity, not confidentiality. A lost response can cause another execution, so deduplicate writes in your backend.</template>
 </article>
 <article hidden>
-<header>Across messages <span>06 / 07</span></header>
-<h1>A handoff lasts beyond the HTTP request</h1>
-<div class="stage">
-<div class="flow"><div class="node">“account”<span>Ada · account help</span></div><i class="arrow"></i><div class="node ink">Assistant<span>transfer()</span></div><i class="arrow"></i><div class="node">Specialist<span>“Specialist joined”</span></div></div>
-<div class="rail">Saved state · Specialist + Ada</div>
-<div class="flow"><div class="node">“balance”<span>Ada · follow-up</span></div><i class="arrow"></i><div class="node blue">LiveTxt restores<span>Specialist</span></div><i class="arrow"></i><div class="node">Specialist<span>“Account for Ada”</span></div></div>
+<header>POST /v1/run <span>06 / 07</span></header>
+<h1>One message in. A handoff comes back.</h1>
+<div class="stage exchange">
+<div class="split">
+<div class="panel ink"><small>Request → LiveTxt</small>
+<pre>{
+  "conversation": "shop-42",
+  "from": "Ada",
+  "id": "m1",
+  "input": <b>"account"</b>
+}</pre></div>
+<div class="panel blue"><small>Response → your app · excerpt</small>
+<pre>{
+  "messages": ["Welcome to the shop",
+               <b>"Specialist joined"</b>],
+  "events": [{
+    "type": "handoff",
+    "agent": <b>"specialist"</b>
+  }],
+  "state": {"version": 1, "id": "m1"}
+}</pre></div>
 </div>
-<footer>The next message goes straight to the specialist. Your chat app never needs to implement agent routing.</footer>
-<template>These are the last two turns of the shop demo. The text client sends the previous state back unchanged. The specialist’s greeting runs once. The example echoes the account holder and performs no financial lookup.</template>
+<div class="track"><b>Next request</b><i class="arrow"></i><code>“balance” + full state</code><i class="arrow"></i><b>“Account for Ada”</b></div>
+</div>
+<footer>Show the messages. Save the entire signed state. Send it back with a new message ID so the specialist continues the conversation.</footer>
+<template>This is a fresh conversation. The first response includes the welcome and the handoff greeting. We’ve shown one of seven events and two fields from state. The app passes the complete object back unchanged with the same conversation and sender, id m2 and input balance. The SDK resumes Specialist without a second transfer.</template>
 </article>
 <article hidden>
 <header>Try it on your agent <span>07 / 07</span></header>

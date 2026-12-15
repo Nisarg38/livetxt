@@ -67,9 +67,48 @@ Run `livetxt chat` for a new conversation. Try `add -1` to see a tool error. Cle
 
 For a quick local run without Docker, start `livetxt dev worker.py` in a clean shell and run `livetxt chat --demo` in another activated terminal. [Other packaging options](docs/cli.md) include a Cloudflare Containers dry run.
 
-## What crosses the process boundary?
+## What goes over HTTP?
 
-The caller sends one new message and the complete state returned by the previous turn. Here is the same operation through the Python library.
+Ada types `account`. Your backend sends this JSON to `POST /v1/run`.
+
+```json
+{
+  "conversation": "shop-42",
+  "from": "Ada",
+  "id": "m1",
+  "input": "account"
+}
+```
+
+**LiveTxt returns** the replies, SDK events and signed state. This excerpt shows the transfer and handoff. The full response also includes message events, the initial agent and the complete signed snapshot.
+
+```json
+{
+  "messages": ["Welcome to the shop", "Specialist joined"],
+  "events": [
+    {"type": "tool_call", "name": "transfer", "arguments": "{}", "call_id": "local"},
+    {"type": "tool_output", "name": "transfer", "output": "", "error": false, "call_id": "local"},
+    {"type": "handoff", "agent": "specialist"}
+  ],
+  "state": {"version": 1, "id": "m1"}
+}
+```
+
+**Next message.** Keep the same conversation and sender, use a new ID, and copy the **entire** returned `state` object into the request. The abbreviated object above cannot be used to resume. Here’s how to build the next JSON body in JavaScript.
+
+```js
+const next = {
+  conversation: "shop-42",
+  from: "Ada",
+  id: "m2",
+  input: "balance",
+  state: firstResponse.state
+}
+```
+
+The specialist replies `"Account for Ada"`. Your backend never has to choose which agent should answer.
+
+### The same two turns in Python
 
 ```python
 import os
