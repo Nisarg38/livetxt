@@ -8,7 +8,34 @@ Already have a LiveKit voice agent? LiveTxt gives compatible Python workers an H
 
 **[Read the seven slides on GitHub](docs/livekit-deck.pdf)** · [Download PowerPoint](https://github.com/Nisarg38/livetxt/raw/refs/heads/main/docs/livekit-deck.pptx) · [Presenter guide](docs/livekit-pitch.md)
 
-## Try it in Docker
+## Text your own LiveKit agent
+
+**Using Codex, Claude Code or another coding agent?** Open your LiveKit project and paste this prompt.
+
+```text
+Make my LiveKit voice agent work over text with https://github.com/Nisarg38/livetxt.
+Find my worker and try it unchanged first. Keep the same tools and handoffs.
+If a change is needed, explain it before editing and preserve voice behavior.
+Test two messages across a restart using safe test data and no production writes.
+Show me how to chat with my agent locally.
+```
+
+### Or run it yourself
+
+From **your agent’s repository**, activate its Python environment. Replace `worker.py` with the file that starts your LiveKit agent.
+
+```sh
+python -m pip install git+https://github.com/Nisarg38/livetxt.git
+livetxt check worker.py
+livetxt dev worker.py
+```
+
+In a second terminal, activate the same environment and run `livetxt chat`. Ask your agent something you’d normally ask on a call. Your worker uses its configured text model and tools, so use development credentials and test data.
+
+**Hit a blocker?** Run `livetxt doctor worker.py` for setup diagnostics or `livetxt fix worker.py` for a migration prompt. [See how to request a staged fix with Codex or Claude Code](docs/cli.md#livetxt-fix). If the worker requires a live phone call at startup, [start the shared Agent directly](docs/cli.md#run-the-agent-directly).
+
+<details>
+<summary>Don’t have a LiveKit worker handy? Try the sample shop with Docker.</summary>
 
 Run these commands with Git and Docker installed. The first build downloads the dependencies. You don’t need a provider key, a LiveKit account or a local Python installation.
 
@@ -31,7 +58,9 @@ At the **You>** prompt, type one message at a time.
 
 Prefer to watch? Run `docker run --rm livetxt-demo --demo` for the scripted conversation and retry check.
 
-The [demo worker](worker.py) uses a deterministic model node so you can see the real SDK tool loop without sending data to a provider. The terminal client calls the text API inside the container. [Expose the API locally](docs/livekit-pitch.md#prepare-before-the-meeting) or [try your own worker](#try-your-worker).
+The [demo worker](worker.py) uses a deterministic model node so you can see the real SDK tool loop without sending data to a provider. The terminal client calls the text API inside the container. [Expose the API locally](docs/livekit-pitch.md#prepare-before-the-meeting) for your own client.
+
+</details>
 
 ## Why share the agent?
 
@@ -127,16 +156,6 @@ With the latest returned state, an identical request can return the saved result
 [Persist responses by request ID](examples/durable_caller.py). Pass `livetxt.request_id()` to the [backend that commits a write](examples/action_backend.py) and distinguish separate operations within a turn. For a booking, show the status the backend actually recorded. A received request can still be pending.
 
 </details>
-
-## Try your worker
-
-From this checkout, run `python -m pip install .` in the environment that has your worker’s dependencies. Start with the file that calls `agents.cli.run_app(...)`.
-
-```sh
-livetxt check path/to/worker.py --json
-livetxt doctor path/to/worker.py
-livetxt dev path/to/worker.py
-```
 
 <details>
 <summary>Check compatibility and handle voice-only features</summary>
