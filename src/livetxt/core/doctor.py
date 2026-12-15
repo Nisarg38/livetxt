@@ -4,6 +4,7 @@ import ast
 import json
 import keyword
 import secrets
+import shlex
 import tempfile
 import tomllib
 from importlib.metadata import PackageNotFoundError, version
@@ -43,8 +44,8 @@ def environment_checks(worker):
         break
 
 
-def phone_edges(worker):
-    for path, tree in sources(worker):
+def phone_edges(worker, modules):
+    for path, tree in modules:
         if isinstance(tree, ast.Module):
             for n in ast.walk(tree):
                 if getattr(n, "attr", None) == "PARTICIPANT_KIND_SIP" or (
@@ -101,13 +102,20 @@ def probe(worker, args):
                 "fix": "No reply. Check the text model and entrypoint.",
             }
         state = result["state"]
-    return {"ok": True, "cold_turns": 2}
+    current = state["memory"]["chat_ctx"]["current"]
+    return {
+        "ok": True,
+        "cold_turns": 2,
+        "agent": current["id"],
+        "tools": current["tools"],
+    }
 
 
 def doctor(worker, args, policy):
     findings = diagnose(worker, policy, args.userdata_codec is not None)
     dependencies = sorted(environment_checks(worker))
-    sip = sorted(set(phone_edges(worker)))
+    modules = list(sources(worker))
+    sip = sorted(set(phone_edges(worker, modules)))
     result = probe(worker, args) if args.probe else None
     ok = not findings and not dependencies and (result is None or result["ok"])
     hints = []
@@ -115,12 +123,14 @@ def doctor(worker, args, policy):
         hints.append(
             "Install the worker project and LiveTxt together in one virtual environment."
         )
+    candidates = list(agent_candidates(worker, modules))
     if sip:
         hints.append(
-            "Text senders have STANDARD kind and no SIP attributes. Try --factory NAME to start a shared Agent directly. If the entrypoint "
-            "requires a phone call, use 'livetxt scaffold text_worker.py --from-worker agent.py' with your "
-            "existing agent and trusted account routing."
+            "Text senders have STANDARD kind and no SIP attributes. If dispatch requires a call, "
+            "use --factory or scaffold a text entrypoint with trusted account routing."
         )
+    if not args.factory and (sip or findings or (result and not result["ok"])):
+        hints.extend(startup_hints(args.worker, candidates))
     if sip and result and result.get("file") in {ref.rsplit(":", 1)[0] for ref in sip}:
         result["hint"] = (
             "This module inspects SIP participants. Check for a required call before session.start()."
@@ -134,6 +144,7 @@ def doctor(worker, args, policy):
                     "diagnostics": findings,
                     "dependencies": dependencies,
                     "phone_edges": sip,
+                    "agent_candidates": candidates,
                     "hints": hints,
                     "probe": result,
                 },
@@ -153,6 +164,8 @@ def doctor(worker, args, policy):
         if result is None:
             print("Static only. Use --probe on a trusted worker to run two cold turns.")
         elif result["ok"]:
+            print("Active agent:", result["agent"])
+            print("Registered tools:", ", ".join(result["tools"]) or "(none)")
             print(
                 "Two cold turns passed. Static findings still require review."
                 if not ok
@@ -169,26 +182,7 @@ def doctor(worker, args, policy):
         raise SystemExit(1)
 
 
-def shared_agent(source, output):
-    from .check import package_parts
-
-    source = source.resolve()
-    if source.parent != output.resolve().parent or source.suffix != ".py":
-        raise ValueError("Place the text entrypoint beside the source .py file")
-    parts = [*package_parts(source.parent), source.stem]
-    if not all(p.isidentifier() and not keyword.iskeyword(p) for p in parts):
-        raise ValueError("Use an importable module or specify --factory")
-    classes = [
-        n
-        for n in ast.parse(source.read_bytes()).body
-        if isinstance(n, ast.ClassDef)
-        and any(ast.unparse(b).split(".")[-1] == "Agent" for b in n.bases)
-    ]
-    if len(classes) != 1:
-        raise ValueError(
-            "Expected one top-level Agent subclass. Select the starting Agent with --factory module:build_agent"
-        )
-    cls = classes[0]
+def required_parameters(cls):
     init = next(
         (
             f
@@ -197,20 +191,116 @@ def shared_agent(source, output):
         ),
         None,
     )
-    if not init:
-        raise ValueError(
-            "Inherited Agent constructor needs instructions. Use --factory module:build_agent"
-        )
+    if not init or len(init.args.posonlyargs) > 1:
+        return None
     a = init.args
-    if len(a.posonlyargs) > 1:
-        raise ValueError(
-            "Positional-only dependencies need --factory module:build_agent"
-        )
     positional = a.posonlyargs + a.args
     required = [x.arg for x in positional[1 : len(positional) - len(a.defaults)]]
     required += [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
+    return required
+
+
+def agent_candidates(worker, modules):
+    """Inspect local definitions and direct construction sites without importing them."""
+    for path, tree in sorted(modules, key=lambda pair: pair[0]):
+        if not isinstance(tree, ast.Module):
+            continue
+        bases = {"Agent"}
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.module == "livekit.agents":
+                bases.update(
+                    a.asname or a.name for a in node.names if a.name == "Agent"
+                )
+        for cls in tree.body:
+            if not isinstance(cls, ast.ClassDef) or not any(
+                ast.unparse(base).split(".")[-1] in bases for base in cls.bases
+            ):
+                continue
+            sites = []
+            for fn in tree.body:
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for call in ast.walk(fn):
+                        if (
+                            isinstance(call, ast.Call)
+                            and isinstance(call.func, ast.Name)
+                            and call.func.id == cls.name
+                        ):
+                            sites.append({"function": fn.name, "line": call.lineno})
+            yield {
+                "file": path.relative_to(worker.parent).as_posix(),
+                "line": cls.lineno,
+                "name": cls.name,
+                "required": required_parameters(cls),
+                "constructed_in": sites,
+            }
+
+
+def startup_hints(worker, candidates):
+    for candidate in candidates:
+        src = worker.parent / candidate["file"]
+        name = candidate["name"]
+        required = candidate["required"]
+        detail = f"Shared Agent candidate {name} at {src}:{candidate['line']}."
+        for site in candidate["constructed_in"]:
+            detail += (
+                f" See {site['function']}() at line {site['line']} for existing setup."
+            )
+        yield detail
+        if required is None:
+            yield "Use an explicit --factory builder for this constructor."
+        else:
+            deps = [key for key in required if key not in ("ctx", "job_context")]
+            if deps:
+                yield "Supply trusted dependencies: " + ", ".join(deps) + "."
+            elif not name.startswith("_"):
+                yield shlex.join(
+                    ["livetxt", "doctor", str(src), "--factory", name, "--probe"]
+                )
+    if len(candidates) == 1 and candidates[0]["required"] is not None:
+        output = worker.with_name("text_worker.py")
+        if output.exists():
+            yield "Choose a new output file for scaffold. Existing files are never overwritten."
+            return
+        yield shlex.join(
+            ["livetxt", "scaffold", str(output), "--from-worker", str(worker)]
+        )
+    elif len(candidates) > 1:
+        yield "Select the starting Agent explicitly with a --factory builder."
+
+
+def shared_agent(source, output):
+    from .check import package_parts
+
+    source = source.resolve()
+    if source.suffix != ".py" or not source.is_file():
+        raise ValueError("Choose an existing Python worker")
+    candidates = list(agent_candidates(source, sources(source)))
+    # Preserve the explicit module choice when it already defines the Agent.
+    choices = [c for c in candidates if c["file"] == source.name] or candidates
+    if len(choices) != 1:
+        raise ValueError(
+            "Expected one top-level Agent subclass. Select the starting Agent with --factory module:build_agent"
+        )
+    candidate = choices[0]
+    source = source.parent / candidate["file"]
+    package = package_parts(source.parent)
+    if not package and source.parent != output.resolve().parent:
+        raise ValueError("Place the text entrypoint beside the source .py file")
+    parts = [*package, *([] if source.stem == "__init__" else [source.stem])]
+    if not parts or not all(
+        p.isidentifier() and not keyword.iskeyword(p) for p in parts
+    ):
+        raise ValueError("Use an importable module or specify --factory")
+    required = candidate["required"]
+    if required is None:
+        raise ValueError(
+            "Inherited or positional-only constructor needs --factory module:build_agent"
+        )
+    if source.parent != output.resolve().parent:
+        print("Install the source package in the text worker environment.")
+    name = candidate["name"]
     call = ", ".join(f"{k}={k}" for k in required)
-    setup = f"from {'.'.join(parts)} import {cls.name} as SharedAgent\n\n\nasync def build_agent(ctx):\n"
+    setup = f"from {'.'.join(parts)} import {name} as SharedAgent\n\n\nasync def build_agent(ctx):\n"
     unresolved = [k for k in required if k not in ("ctx", "job_context")]
     if "job_context" in required:
         setup += "    job_context = ctx\n"
@@ -223,6 +313,10 @@ def shared_agent(source, output):
         )
         setup += f"    return SharedAgent({call})\n\n\nasync def resolve_dependencies(ctx):\n"
         print("Required dependencies:", ", ".join(unresolved))
+        for site in candidate["constructed_in"]:
+            print(
+                f"Review {source}:{site['line']} in {site['function']}() for existing setup."
+            )
         return (
             setup
             + f'    raise NotImplementedError("Supply {", ".join(unresolved)} before starting the shared Agent")'

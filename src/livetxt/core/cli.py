@@ -259,7 +259,9 @@ def main():
         help="start a named Agent or factory in this module. For scaffold, use module:factory",
     )
     parser.add_argument(
-        "--from-worker", type=Path, help="scaffold from a sibling Agent definition"
+        "--from-worker",
+        type=Path,
+        help="scaffold from a worker or its imported Agent definition",
     )
     parser.add_argument(
         "--tool-schema",
@@ -356,6 +358,13 @@ def main():
                 return fix(args, worker, results)
             report(worker, results, args.json)
             if results:
+                if not args.json:
+                    import shlex
+
+                    print(
+                        "Inspect shared Agents and startup dependencies with",
+                        shlex.join(["livetxt", "doctor", str(args.worker)]),
+                    )
                 raise SystemExit(1)
             return
         preflight(worker, policy=policy)

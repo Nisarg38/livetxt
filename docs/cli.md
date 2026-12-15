@@ -126,7 +126,9 @@ If a tool performs the write, use `livetxt.request_id()` as the submission ID. S
 
 ### Start from a voice worker
 
-Run this beside the file that defines your Agent.
+Start at the Python launcher, even if it only imports the worker. `livetxt doctor voice.py` follows local imports without executing them. For room-dependent startup, it reports the Agent class, required constructor arguments and direct construction sites in the defining module. JSON reports expose these as `agent_candidates`. These are static hints. Review the original wiring before reusing it.
+
+For one unambiguous Agent, generate an entrypoint beside the launcher. For an installed Python package, you can also write it outside the package. Fill in any required application bindings before probing.
 
 ```sh
 livetxt scaffold text_worker.py --from-worker voice.py
@@ -134,6 +136,8 @@ livetxt doctor text_worker.py --probe
 ```
 
 If you prefer an editable file, the generator reads source without running it. It imports one top-level Agent subclass and supplies required `ctx` or `job_context` arguments. For other required arguments, implement the generated `resolve_dependencies(ctx)` to return a dictionary keyed by constructor argument. Resolve the authenticated account and approved capabilities there. Use `await livetxt.enter_context(manager)` for clients that must stay open during tool calls. The generator never invents a phone participant or a voice session ID. For multiple agents or custom construction, use `--factory` instead. The factory can return either the Agent or `(agent, typed_userdata)`.
+
+After two successful cold turns, `doctor --probe` lists the active agent and its registered top-level tool IDs. Compare this list to the capabilities your text channel should expose. The list alone does not verify tool execution, expand toolsets or prove handoff parity. Use an isolated test backend to [exercise a tool](#exercise-the-real-tool-locally).
 
 The default model uses LiveKit text inference. For a live OpenAI-compatible text provider install the SDK extra, then configure the generated worker in the server environment. Run the offline probe before enabling a provider. Its model override only covers LiveKit inference.
 

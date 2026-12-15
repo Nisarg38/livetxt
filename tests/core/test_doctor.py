@@ -202,3 +202,64 @@ def test_turn_resource_unwind():
         assert order == [2, 1]
 
     asyncio.run(exercise())
+
+
+def test_discover_imported_agent_without_loading_voice(tmp_path):
+    pkg = tmp_path / "src" / "shop"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").touch()
+    worker = pkg / "main.py"
+    worker.write_text("from .flow import serve\n")
+    (pkg / "flow.py").write_text("""from livekit.agents import Agent as Base
+raise RuntimeError("never run during discovery")
+class Clerk(Base):
+    def __init__(self, ctx, client, label="private", *, policy, locale=None): pass
+async def serve():
+    if rtc.ParticipantKind.PARTICIPANT_KIND_SIP:
+        return Clerk(ctx, db, policy=rules)
+""")
+    report = json.loads(cli("doctor", worker, "--json"))
+    assert report["agent_candidates"] == [
+        {
+            "file": "flow.py",
+            "name": "Clerk",
+            "line": 3,
+            "required": ["ctx", "client", "policy"],
+            "constructed_in": [{"function": "serve", "line": 7}],
+        }
+    ]
+    assert "private" not in str(report)
+    assert "client, policy" in str(report["hints"])
+    out = tmp_path / "chat.py"
+    cli("scaffold", out, "--from-worker", worker)
+    code = out.read_text()
+    assert "from shop.flow import Clerk as SharedAgent" in code
+    assert (
+        "ctx=ctx, client=dependencies['client'], policy=dependencies['policy']" in code
+    )
+    assert "NotImplementedError" in code
+    assert "private" not in code
+
+
+def test_imported_agent_scaffold_runs_cold_and_rejects_ambiguity(tmp_path):
+    worker = tmp_path / "launch.py"
+    worker.write_text("from shared import app\nraise RuntimeError('voice only')\n")
+    shared = tmp_path / "shared.py"
+    shared.write_text("""from livekit import agents
+class Desk(agents.Agent):
+    def __init__(self):
+        super().__init__(instructions="Help")
+    @agents.function_tool
+    async def lookup(self):
+        "Read a record."
+        raise AssertionError("Never auto-invoke a tool to discover its name")
+app = None
+""")
+    out = tmp_path / "text.py"
+    cli("scaffold", out, "--from-worker", worker)
+    probe = json.loads(cli("doctor", out, "--probe", "--json"))["probe"]
+    assert probe["ok"] and probe["tools"] == ["lookup"] and probe["agent"] == "desk"
+    shared.write_text(shared.read_text() + "class Sales(agents.Agent): pass\n")
+    alternate = tmp_path / "other.py"
+    cli("scaffold", alternate, "--from-worker", worker, status=2)
+    assert not alternate.exists()
